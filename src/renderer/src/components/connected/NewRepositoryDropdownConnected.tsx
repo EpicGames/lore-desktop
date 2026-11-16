@@ -1,0 +1,192 @@
+// SPDX-FileCopyrightText: 2026 Epic Games, Inc.
+// SPDX-License-Identifier: MIT
+
+import {
+  Button,
+  ChevronDownIcon,
+  EDSProvider,
+  ExclamationTriangleFilledIcon,
+  highDensityThemeClass,
+  Menu,
+  MenuItem,
+  MenuSection,
+  Modal,
+  ModalContent,
+  ModalFooter,
+  ModalHeader,
+  PlusIcon,
+  Text,
+  themeVars,
+  Tooltip,
+} from "@epicgames/eds-react";
+import { loreLoadRepository } from "@renderer/state/actions/loreLoadRepository";
+import { useAppDispatch, useAppSelector } from "@renderer/state/hooks";
+import { selectHasRemoteServers } from "@renderer/state/selectors/remoteServersSelector";
+import { spacing } from "@renderer/theme/spacing";
+import { type CssProps } from "@renderer/theme/styles";
+import { runtimeSettings } from "@renderer/utils/runtimeSettings";
+import { getErrorMessage, isUefnUnsupportedError } from "@shared/loreErrors";
+import { use, useCallback, useState } from "react";
+import { useTranslation } from "react-i18next";
+
+const splitStyle: CssProps = {
+  display: "flex",
+};
+
+const buttonStyle: CssProps = {
+  borderTopRightRadius: 0,
+  borderBottomRightRadius: 0,
+};
+
+const dropdownStyle: CssProps = {
+  borderTopLeftRadius: 0,
+  borderBottomLeftRadius: 0,
+  borderLeft: `${themeVars.size.borderWidth[1]} solid ${themeVars.color.foreground.inverse}`,
+};
+
+const errorContentStyle: CssProps = {
+  display: "flex",
+  alignItems: "flex-start",
+  gap: spacing(2),
+};
+
+interface Props {
+  onCreateNew: () => void;
+  onClone: () => void;
+  onImported?: () => void;
+}
+
+export function NewRepositoryDropdownConnected({
+  onCreateNew,
+  onClone,
+  onImported,
+}: Props) {
+  const { t } = useTranslation();
+  const dispatch = useAppDispatch();
+  const { token } = use(runtimeSettings);
+  const [isErrorOpen, setIsErrorOpen] = useState(false);
+  // Render-time safety net: uefnDialogMiddleware opens the UEFN dialog before
+  // this component's .unwrap() catch runs, so gating the generic dialog on it
+  // guarantees the two never stack even if the catch guard below races.
+  const isUefnDialogOpen = useAppSelector((state) => state.uefnDialog.open);
+  const hasRemotes = useAppSelector(selectHasRemoteServers);
+  const lastUsedLocation = useAppSelector(
+    (state) => state.global.lastUsedRepositoryLocation
+  );
+
+  const handleImport = useCallback(async () => {
+    // Open the picker at the same default as create/clone, not wherever the OS
+    // last browsed.
+    const defaultPath =
+      lastUsedLocation || (await window.api.getDefaultRepositoryLocation());
+    const result = await window.api.openDirectory(
+      "existing-repository",
+      defaultPath
+    );
+    if (result.canceled || !result.path) return;
+    try {
+      await dispatch(
+        loreLoadRepository({
+          path: result.path,
+          authToken: token,
+          forceCheckAuth: true,
+          showProgress: true,
+          activate: false,
+          isImport: true,
+        })
+      ).unwrap();
+      onImported?.();
+    } catch (error) {
+      // UEFN gets its own dialog (via middleware); skip the generic one.
+      // getErrorMessage is required because .unwrap() rejects with a
+      // SerializedError, not an Error instance.
+      if (isUefnUnsupportedError(getErrorMessage(error))) {
+        return;
+      }
+      setIsErrorOpen(true);
+    }
+  }, [token, onImported, dispatch, lastUsedLocation]);
+
+  const handleCloseError = useCallback(() => setIsErrorOpen(false), []);
+  const handleOpenChange = useCallback(
+    (open: boolean) => {
+      if (!open) handleCloseError();
+    },
+    [handleCloseError]
+  );
+
+  return (
+    <>
+      <div css={splitStyle}>
+        <Button
+          variant="cta"
+          size="md"
+          icon={<PlusIcon />}
+          css={buttonStyle}
+          onClick={onCreateNew}
+        >
+          {t("repositories.button.newRepository")}
+        </Button>
+        <Menu
+          trigger={
+            <Button
+              variant="cta"
+              size="md"
+              icon={<ChevronDownIcon />}
+              css={dropdownStyle}
+              aria-label="New repository options"
+            />
+          }
+        >
+          <MenuSection>
+            <MenuItem id="import-repository" onAction={handleImport}>
+              {t("repositories.menu.importRepository")}
+            </MenuItem>
+            <MenuItem
+              id="clone-repository"
+              onAction={onClone}
+              disabled={!hasRemotes}
+            >
+              <Tooltip
+                label={t("clone.noRemoteHint")}
+                disabled={hasRemotes}
+                side="top"
+              >
+                <span>{t("repositories.menu.cloneRepository")}</span>
+              </Tooltip>
+            </MenuItem>
+          </MenuSection>
+        </Menu>
+      </div>
+      <EDSProvider themeClass={highDensityThemeClass}>
+        <Modal
+          aria-label="import-error-dialog"
+          isOpen={isErrorOpen && !isUefnDialogOpen}
+          width={640}
+          onOpenChange={handleOpenChange}
+        >
+          <ModalHeader
+            eyebrow={t("repositories.importError.title")}
+            closeLabel="close-import-error-dialog"
+            close={handleCloseError}
+          />
+          <ModalContent>
+            <div css={errorContentStyle}>
+              <ExclamationTriangleFilledIcon color="warning" size={20} />
+              <Text variant="paragraphSM">
+                {t("repositories.importError.message")}
+              </Text>
+            </div>
+          </ModalContent>
+          <ModalFooter
+            submitButton={
+              <Button variant="cta" onClick={handleCloseError}>
+                {t("ok")}
+              </Button>
+            }
+          />
+        </Modal>
+      </EDSProvider>
+    </>
+  );
+}

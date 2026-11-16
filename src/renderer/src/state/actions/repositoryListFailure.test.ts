@@ -1,0 +1,121 @@
+// SPDX-FileCopyrightText: 2026 Epic Games, Inc.
+// SPDX-License-Identifier: MIT
+
+import { describe, expect, it } from "vitest";
+
+import { classifyRepositoryListFailure } from "./repositoryListFailure";
+
+describe("classifyRepositoryListFailure", () => {
+  it("classifies a transport failure as unreachable", () => {
+    const result = classifyRepositoryListFailure(
+      6,
+      "Disconnected from server\n  at /Users/ci-user/work/Lore/lore-transport/src/grpc/mod.rs:588:24"
+    );
+
+    expect(result.kind).toBe("unreachable");
+  });
+
+  // The status is raced and may never arrive, so classification has to stand up
+  // without it — otherwise the same failure behaves differently run to run.
+  it("still classifies an unreachable server when the status never arrived", () => {
+    const result = classifyRepositoryListFailure(
+      undefined,
+      "Disconnected from server"
+    );
+
+    expect(result.kind).toBe("unreachable");
+  });
+
+  it("classifies a missing token as needing login", () => {
+    const result = classifyRepositoryListFailure(
+      -1,
+      "Failed to connect to remote repository lores://example.net: No token stored\n  at /Users/ci-user/work/Lore/lore-transport/src/connection.rs:242 - loading user token"
+    );
+
+    expect(result.kind).toBe("needsLogin");
+  });
+
+  // Narrowing the login retry must not drop the auth statuses lore reports:
+  // missing one leaves a signed-out user at a dead end, not a login prompt.
+  it("treats a not-authenticated status as needing login", () => {
+    expect(classifyRepositoryListFailure(12, "request failed").kind).toBe(
+      "needsLogin"
+    );
+  });
+
+  it("treats a not-authorized status as needing login", () => {
+    expect(classifyRepositoryListFailure(7, "request failed").kind).toBe(
+      "needsLogin"
+    );
+  });
+
+  // loreLoadRepository keys on this wording instead, so matching only "no token
+  // stored" would break the login path on a lore upgrade — silently.
+  it("treats lore's other not-authenticated wording as needing login", () => {
+    expect(
+      classifyRepositoryListFailure(-1, "lorecore::error: not authenticated")
+        .kind
+    ).toBe("needsLogin");
+  });
+
+  // Unclassified, an expired token was a dead end: the list failed with no
+  // route back to authentication.
+  it("treats a refused credential as needing login", () => {
+    expect(
+      classifyRepositoryListFailure(
+        17,
+        "Lore error 17: Not authorized to access repository\n    at /Users/ci-user/work/Lore/lore-transport/src/connection.rs:367:32\n    at /Users/ci-user/work/Lore/lore-revision/src/repository/list.rs:33:6 (Failed to connect to remote repository lores://example.net)"
+      ).kind
+    ).toBe("needsLogin");
+  });
+
+  // COMPLETE is raced and routinely lost here, so 17 must classify from the
+  // message alone.
+  it("treats a refused credential as needing login without a status", () => {
+    expect(
+      classifyRepositoryListFailure(
+        undefined,
+        "Lore error 17: Not authorized to access repository"
+      ).kind
+    ).toBe("needsLogin");
+  });
+
+  // Bare "not authorized" would match these; a login fixes none of them.
+  it.each([
+    "caller not authorized for linked repository",
+    "not authorized for notifications",
+    "Operation not authorized at current processing stage",
+  ])("does not offer login for the unrelated error %j", (message) => {
+    expect(classifyRepositoryListFailure(-1, message).kind).not.toBe(
+      "needsLogin"
+    );
+  });
+
+  // Order matters: a dead server can report an auth failure it never got far
+  // enough to mean.
+  it("prefers unreachable over login when both fingerprints are present", () => {
+    expect(
+      classifyRepositoryListFailure(
+        6,
+        "Disconnected from server: Not authorized to access repository"
+      ).kind
+    ).toBe("unreachable");
+  });
+
+  it("does not offer login for a server with no auth configured", () => {
+    expect(
+      classifyRepositoryListFailure(18, "no auth endpoint available").kind
+    ).not.toBe("needsLogin");
+  });
+
+  it("strips the Rust source trail from the surfaced message", () => {
+    const result = classifyRepositoryListFailure(
+      -1,
+      "Failed to connect to remote repository lores://example.com/: code: 'Internal error', message: \"protocol error: received message with invalid compression flag: 60\"\n  at /Users/ci-user/work/Lore/lore-transport/src/error.rs:6:1\n  at /Users/ci-user/work/Lore/lore-revision/src/repository/list.rs:33 - Failed to connect"
+    );
+
+    expect(result.message).toBe(
+      "Failed to connect to remote repository lores://example.com/: code: 'Internal error', message: \"protocol error: received message with invalid compression flag: 60\""
+    );
+  });
+});

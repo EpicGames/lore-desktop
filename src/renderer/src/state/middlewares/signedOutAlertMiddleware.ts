@@ -1,0 +1,87 @@
+// SPDX-FileCopyrightText: 2026 Epic Games, Inc.
+// SPDX-License-Identifier: MIT
+
+import { Link } from "@epicgames/eds-react";
+import { type Middleware, type MiddlewareAPI } from "@reduxjs/toolkit";
+import i18nInstance from "@renderer/utils/i18n";
+import React from "react";
+
+import { NOT_AUTHENTICATED_ERROR_NAME } from "../actions/authResult";
+import { loreLoadRepository } from "../actions/loreLoadRepository";
+import { lastLoadedRepositorySelector } from "../selectors/lastLoadedRepositorySelector";
+import { addAlertBanner, removeAlertBanner } from "../slices/alertBannersSlice";
+
+import type { AppDispatch, RootState } from "../store";
+import type { LinkProps } from "@epicgames/eds-react";
+import type { ReactElement } from "react";
+
+export const SIGNED_OUT_ALERT_ID = "background-refresh-signed-out";
+
+export const isSignedOutAlertShowing = (state: RootState): boolean =>
+  state.alertBanners.alerts.some((alert) => alert.id === SIGNED_OUT_ALERT_ID);
+
+// A background load skips the browser login so it can't steal focus (ref 23020).
+// Without this banner the user would stay signed out with no way back in.
+export const signedOutAlertMiddleware: Middleware = (
+  storeApi: MiddlewareAPI<AppDispatch, RootState>
+) => {
+  return (next) => (action) => {
+    const result = next(action);
+
+    if (loreLoadRepository.fulfilled.match(action)) {
+      const { arg } = (
+        action as ReturnType<typeof loreLoadRepository.fulfilled>
+      ).meta;
+      // An activating load proves the session works, or moved to another repo.
+      if (
+        arg.activate !== false &&
+        isSignedOutAlertShowing(storeApi.getState())
+      ) {
+        storeApi.dispatch(removeAlertBanner(SIGNED_OUT_ALERT_ID));
+      }
+      return result;
+    }
+
+    if (!loreLoadRepository.rejected.match(action)) return result;
+    const rejected = action as ReturnType<typeof loreLoadRepository.rejected>;
+    const { arg } = rejected.meta;
+    if (
+      !arg.background ||
+      rejected.error.name !== NOT_AUTHENTICATED_ERROR_NAME
+    ) {
+      return result;
+    }
+
+    // A refresh that outlived a repo switch says nothing about the open repo.
+    const repository = lastLoadedRepositorySelector(storeApi.getState());
+    const repositoryPath = repository?.repositoryPath;
+    if (!repositoryPath || arg.path !== repositoryPath) return result;
+
+    storeApi.dispatch(
+      addAlertBanner({
+        id: SIGNED_OUT_ALERT_ID,
+        status: "warning",
+        message: i18nInstance.t("backgroundRefresh.banner.signedOut"),
+        link: React.createElement(
+          Link,
+          {
+            onClick: (e: React.MouseEvent) => {
+              e.preventDefault();
+              storeApi.dispatch(removeAlertBanner(SIGNED_OUT_ALERT_ID));
+              // Not background, so the browser login may open.
+              storeApi.dispatch(
+                loreLoadRepository({
+                  path: repositoryPath,
+                  forceCheckAuth: true,
+                })
+              );
+            },
+          },
+          i18nInstance.t("backgroundRefresh.banner.signIn")
+        ) as ReactElement<LinkProps>,
+      })
+    );
+
+    return result;
+  };
+};

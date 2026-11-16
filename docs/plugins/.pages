@@ -1,0 +1,13 @@
+title: Build plugins
+nav:
+  - getting-started.md
+  - manifest.md
+  - access-grants.md
+  - backend.md
+  - renderer-slots-and-pages.md
+  - renderer-react.md
+  - renderer-plain-js.md
+  - events-data-and-commands.md
+  - build-and-tsconfig.md
+  - worked-examples.md
+  - build-pack-and-install.md

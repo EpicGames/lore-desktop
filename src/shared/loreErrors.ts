@@ -1,0 +1,89 @@
+// SPDX-FileCopyrightText: 2026 Epic Games, Inc.
+// SPDX-License-Identifier: MIT
+
+// Strips the trailing " | <ErrorVariant>(...)" technical suffix the SDK
+// appends. Shared so both main (synthesizing errorMessage) and renderer
+// (parsing server errors) use the same logic.
+export function stripVariantSuffix(message: string): string {
+  const idx = message.indexOf(" | ");
+  return idx === -1 ? message : message.slice(0, idx);
+}
+
+// Strips the trailing Rust source location (" at ...create.rs:23:1").
+export function stripLocationSuffix(message: string): string {
+  return message.replace(/\s+at\s+\S+:\d+(?::\d+)?\s*$/, "");
+}
+
+// UEFN projects use Oodle compression (Lore moved to zstd), so reading their
+// staged state fails on import/open/status with one of two SDK messages:
+//   - "deserializing current and staged state: Failed to read state data"
+//   - "...encountered an Oodle compressed fragment but this client was built
+//      without Oodle support"
+// Detection is by message string because there's no SDK error-code enum for
+// this: the ERROR event only has { errorType, errorInner }, and errorType is a
+// generic 0xFFFFFFFF sentinel shared with unrelated failures. Matches how the
+// codebase discriminates other lore errors (auth, clone-abort).
+const UEFN_ERROR_FINGERPRINTS = ["oodle", "failed to read state data"] as const;
+
+// Extracts a message from any thrown/rejected value. RTK's .unwrap() rejects
+// with a SerializedError (plain { name, message }), NOT an Error instance, so
+// `instanceof Error` fails at .unwrap() catch sites. Read `.message`
+// structurally since both shapes expose it.
+export function getErrorMessage(error: unknown): string | undefined {
+  if (typeof error === "string") return error;
+  if (
+    error &&
+    typeof error === "object" &&
+    "message" in error &&
+    typeof (error as { message: unknown }).message === "string"
+  ) {
+    return (error as { message: string }).message;
+  }
+  return undefined;
+}
+
+export function isUefnUnsupportedError(message: string | undefined): boolean {
+  if (!message) return false;
+  const lower = message.toLowerCase();
+  return UEFN_ERROR_FINGERPRINTS.some((fingerprint) =>
+    lower.includes(fingerprint)
+  );
+}
+
+// The revision-history walk completes with "Not found" when a revision in a
+// branch's lineage isn't resolvable locally or on the relay (e.g. opening a
+// branch from the Branch Explorer whose history isn't fully present). The
+// streamed entries are still valid, so callers treat it as a partial result.
+export function isNotFoundError(message: string | undefined): boolean {
+  if (!message) return false;
+  return message.toLowerCase().includes("not found");
+}
+
+// Lore error 44: a locally changed file differs from the incoming revision.
+// Fingerprinted by message because it reaches callers as Rust source paths.
+export function isLocalModificationsError(
+  message: string | undefined
+): boolean {
+  if (!message) return false;
+  return message
+    .toLowerCase()
+    .includes("local modifications prevent synchronization");
+}
+
+// A long clone's transport can drop mid-stream (idle/keepalive lapse) rather
+// than the server rejecting the call; the same call would likely succeed a
+// moment later, so unlike auth or not-found failures it is worth retrying.
+const TRANSIENT_CONNECTION_FINGERPRINTS = [
+  "not connected to remote",
+  "failed sending command",
+] as const;
+
+export function isTransientConnectionError(
+  message: string | undefined
+): boolean {
+  if (!message) return false;
+  const lower = message.toLowerCase();
+  return TRANSIENT_CONNECTION_FINGERPRINTS.some((fingerprint) =>
+    lower.includes(fingerprint)
+  );
+}

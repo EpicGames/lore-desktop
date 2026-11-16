@@ -1,0 +1,233 @@
+// SPDX-FileCopyrightText: 2026 Epic Games, Inc.
+// SPDX-License-Identifier: MIT
+
+import { LoreEventTag } from "@lore-vcs/sdk/types/enums";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { loreRepositoryScan } from "./loreRepositoryScan";
+
+import type { LoreEvent } from "@lore-vcs/sdk/types/events";
+import type { AwaitLoreInvokeOptions } from "@renderer/utils/awaitLoreInvoke";
+
+const REPO_PATH = "/repo";
+const REPO_ID = "repo-1";
+
+const fileEvent = (path: string): LoreEvent =>
+  ({
+    tag: LoreEventTag.REPOSITORY_STATUS_FILE,
+    data: { path },
+  }) as unknown as LoreEvent;
+
+const filterExcludeEvent = (path: string): LoreEvent =>
+  ({
+    tag: LoreEventTag.FILTER_EXCLUDE,
+    data: { reason: false, path },
+  }) as unknown as LoreEvent;
+
+const viewExcludeEvent = (path: string): LoreEvent =>
+  ({
+    tag: LoreEventTag.FILTER_EXCLUDE,
+    data: { reason: true, path },
+  }) as unknown as LoreEvent;
+
+const awaitLoreInvokeMock = vi.fn();
+
+vi.mock("@renderer/utils/awaitLoreInvoke", () => ({
+  awaitLoreInvoke: (options: AwaitLoreInvokeOptions<unknown>) =>
+    awaitLoreInvokeMock(options),
+}));
+
+// Resolve like the real awaitLoreInvoke: replay events through onEvent, then
+// resolve with { status: 0 }.
+const resolveWith = (events: LoreEvent[]) => {
+  awaitLoreInvokeMock.mockImplementation(
+    (options: AwaitLoreInvokeOptions<unknown>) => {
+      for (const event of events) {
+        options.onEvent?.(event);
+      }
+      return Promise.resolve({ status: 0 });
+    }
+  );
+};
+
+// Reject like the real awaitLoreInvoke does on non-zero status.
+const rejectWith = (message: string) => {
+  awaitLoreInvokeMock.mockRejectedValue(new Error(message));
+};
+
+beforeEach(() => {
+  awaitLoreInvokeMock.mockReset();
+});
+
+afterEach(() => {
+  vi.clearAllMocks();
+});
+
+const run = async () => {
+  const dispatch = vi.fn();
+  const getState = vi.fn();
+  return loreRepositoryScan({
+    repositoryPath: REPO_PATH,
+    repositoryId: REPO_ID,
+    showProgress: true,
+  })(dispatch, getState, undefined);
+};
+
+describe("loreRepositoryScan", () => {
+  it("invokes repositoryStatus with scan:true and returns the parsed status files", async () => {
+    resolveWith([fileEvent("a.txt"), fileEvent("b.txt")]);
+
+    const action = await run();
+
+    expect(awaitLoreInvokeMock).toHaveBeenCalledTimes(1);
+    const { args } = awaitLoreInvokeMock.mock.calls[0][0];
+    expect(args.loreLibCall).toBe("repositoryStatus");
+    expect(args.loreLibArgs).toEqual({ staged: true, scan: true });
+
+    expect(loreRepositoryScan.fulfilled.match(action)).toBe(true);
+    expect(action.payload).toEqual({
+      repositoryPath: REPO_PATH,
+      repositoryId: REPO_ID,
+      statusFiles: [{ path: "a.txt" }, { path: "b.txt" }],
+      ignoredPaths: [],
+      outOfViewPaths: [],
+    });
+  });
+
+  it("returns an empty statusFiles array when no file events are present", async () => {
+    resolveWith([]);
+
+    const action = await run();
+
+    expect(loreRepositoryScan.fulfilled.match(action)).toBe(true);
+    expect(action.payload.statusFiles).toEqual([]);
+    expect(action.payload.ignoredPaths).toEqual([]);
+  });
+
+  it("collects FILTER_EXCLUDE events into ignoredPaths", async () => {
+    resolveWith([
+      fileEvent("a.txt"),
+      filterExcludeEvent("node_modules"),
+      filterExcludeEvent("dist"),
+      fileEvent("b.txt"),
+    ]);
+
+    const action = await run();
+
+    expect(loreRepositoryScan.fulfilled.match(action)).toBe(true);
+    expect(action.payload.statusFiles).toEqual([
+      { path: "a.txt" },
+      { path: "b.txt" },
+    ]);
+    expect(action.payload.ignoredPaths).toEqual(["node_modules", "dist"]);
+  });
+
+  it("collects FILTER_EXCLUDE events with reason: view into outOfViewPaths, separately from ignoredPaths", async () => {
+    resolveWith([
+      fileEvent("a.txt"),
+      filterExcludeEvent("node_modules"),
+      viewExcludeEvent("weapons"),
+      viewExcludeEvent("characters"),
+    ]);
+
+    const action = await run();
+
+    expect(loreRepositoryScan.fulfilled.match(action)).toBe(true);
+    expect(action.payload.ignoredPaths).toEqual(["node_modules"]);
+    expect(action.payload.outOfViewPaths).toEqual(["weapons", "characters"]);
+  });
+
+  it("produces a rejected action when the command fails", async () => {
+    rejectWith("Error during repository scan");
+
+    const action = await run();
+
+    expect(loreRepositoryScan.rejected.match(action)).toBe(true);
+    expect(action.error?.message).toBe("Error during repository scan");
+  });
+});
+
+// Cancel is the kind of code that looks right until someone hits Stop at the
+// wrong moment, so pin the wiring: abort must reach loreCancel with the exact
+// id the scan was invoked under, and an ordinary failure must still reject as
+// a failure rather than being misread as a cancel.
+describe("loreRepositoryScan cancellation", () => {
+  let loreCancelMock: ReturnType<typeof vi.fn>;
+
+  // Not async: the caller needs the thunk promise itself, which carries
+  // .abort() and .meta — an async wrapper would hand back a bare Promise.
+  // Each test uses its own repo path so loreQueue keys never collide, which
+  // would otherwise make one test's unsettled call block the next.
+  const start = (repositoryPath: string) =>
+    loreRepositoryScan({
+      repositoryPath,
+      repositoryId: REPO_ID,
+      showProgress: true,
+    })(vi.fn(), vi.fn(), undefined);
+
+  beforeEach(() => {
+    loreCancelMock = vi.fn();
+    (window as unknown as { api: { loreCancel: unknown } }).api = {
+      loreCancel: loreCancelMock,
+    };
+  });
+
+  it("cancels the in-flight command when the thunk is aborted", async () => {
+    let capturedCommandId: string | undefined;
+    let rejectInvoke: ((err: Error) => void) | undefined;
+    awaitLoreInvokeMock.mockImplementation(
+      (options: AwaitLoreInvokeOptions<unknown>) => {
+        capturedCommandId = options.args.commandId;
+        return new Promise((_resolve, reject) => {
+          rejectInvoke = reject;
+        });
+      }
+    );
+
+    const promise = start("/repo-abort");
+    await Promise.resolve();
+
+    promise.abort();
+
+    expect(capturedCommandId).toBeTruthy();
+    expect(loreCancelMock).toHaveBeenCalledWith(capturedCommandId);
+
+    // Killing the worker surfaces as a failed invoke; the thunk turns that into
+    // an AbortError rather than a scan failure.
+    rejectInvoke?.(new Error("aborted (worker terminated)"));
+    const action = await promise;
+
+    expect(loreRepositoryScan.rejected.match(action)).toBe(true);
+    expect(action.error?.name).toBe("AbortError");
+  });
+
+  // The store publishes this id so any mount of the banner can stop a scan it
+  // didn't start; it has to be the id the command actually ran under.
+  it("invokes under the thunk's requestId so the store can cancel it", async () => {
+    resolveWith([]);
+
+    const action = await start("/repo-request-id");
+
+    expect(awaitLoreInvokeMock.mock.calls[0][0].args.commandId).toBe(
+      action.meta.requestId
+    );
+  });
+
+  it("does not fire loreCancel when the scan completes normally", async () => {
+    resolveWith([fileEvent("a.txt")]);
+
+    await start("/repo-normal");
+
+    expect(loreCancelMock).not.toHaveBeenCalled();
+  });
+
+  it("still rejects as a plain failure when the command fails without an abort", async () => {
+    rejectWith("Error during repository scan");
+
+    const action = await start("/repo-plain-failure");
+
+    expect(loreRepositoryScan.rejected.match(action)).toBe(true);
+    expect(action.error?.name).not.toBe("AbortError");
+    expect(action.error?.message).toBe("Error during repository scan");
+  });
+});

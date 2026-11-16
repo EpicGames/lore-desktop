@@ -1,0 +1,73 @@
+{
+  "extends": "@electron-toolkit/tsconfig/tsconfig.web.json",
+  "include": [
+    "src/renderer/src/env.d.ts",
+    "src/renderer/src/**/*",
+    "src/renderer/src/**/*.tsx",
+    "src/preload/*.d.ts",
+    "src/shared/**/*",
+    "src/preload/types.ts",
+    // Pure per-namespace factories + the single createBridge function live
+    // in src/main/plugins/bridge/. Their only imports are SDK types — no
+    // electron, no node APIs — so they bundle cleanly into the renderer and
+    // let both processes share one composition layer. Only the files under
+    // bridge/ are opt-in; nothing else from src/main is visible here.
+    "src/main/plugins/bridge/**/*",
+  ],
+  "exclude": ["**/*.test.ts", "**/*.test.tsx", "setup/**/*.ts"],
+  "compilerOptions": {
+    "composite": true,
+    "jsx": "react-jsx",
+    "baseUrl": ".",
+    "moduleResolution": "bundler",
+    "paths": {
+      "@renderer/*": [
+        "src/renderer/src/*"
+      ],
+      "@shared/*": [
+        "src/shared/*"
+      ],
+      "@epicgames/eds-react/dist/*": ["./node_modules/@epicgames/eds-react/dist/*"],
+      // Explicit alias for EDS icon component subpaths. Used by
+      // iconRegistry.tsx's import.meta.glob so the dependency on the
+      // node_modules layout is named rather than encoded in a brittle
+      // 5-levels-up relative path.
+      "@edsIcons/*": ["./node_modules/@epicgames/eds-react/dist/icons/*"],
+      // Deep-import of the SDK's React context seed. Intentionally NOT in
+      // the package's public `exports` map so plugin authors can't reach
+      // it — only the host consumes it, to wire a per-plugin bridge into
+      // plugin surface subtrees rendered through PluginSurfaceRenderer.
+      "@lore-vcs/desktop-plugins-sdk/internal": [
+        "packages/plugin-sdk/src/react/_internal"
+      ],
+      // Process-agnostic helpers used by the renderer bridge.
+      // Authoring surface is private.
+      "@lore-vcs/desktop-plugins-sdk/_internal/*": [
+        "packages/plugin-sdk/src/_internal/*"
+      ],
+      // Point the three public SDK entry-points at TypeScript source so
+      // the renderer typecheck resolves the same files the Vite alias
+      // does at bundle time. Without these, bare `@lore-vcs/desktop-plugins-sdk`,
+      // `/react`, and `/renderer` fall through to the package exports
+      // map → stale dist/*.d.ts. More-specific subpath entries above
+      // take precedence over these shorter prefixes.
+      "@lore-vcs/desktop-plugins-sdk/renderer": [
+        "packages/plugin-sdk/src/renderer.ts"
+      ],
+      "@lore-vcs/desktop-plugins-sdk/react": [
+        "packages/plugin-sdk/src/react.ts"
+      ],
+      "@lore-vcs/desktop-plugins-sdk": [
+        "packages/plugin-sdk/src/index.ts"
+      ],
+      // The per-namespace factories + single createBridge live physically
+      // under src/main/plugins/bridge/ (kept next to the main-side wiring
+      // they were factored out of), but the code itself is pure composition
+      // over SDK types — no process-specific imports — so both processes
+      // use this alias to reach the same implementation.
+      "@pluginBridge/*": [
+        "src/main/plugins/bridge/*"
+      ],
+    },
+  }
+}

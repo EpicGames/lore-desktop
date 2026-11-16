@@ -1,0 +1,260 @@
+// SPDX-FileCopyrightText: 2026 Epic Games, Inc.
+// SPDX-License-Identifier: MIT
+
+import {
+  EDGE_VARS,
+  NODE_INTERACTIVE_CLASS,
+  GRAPH_STYLE_RULES,
+  graphRootClass,
+  LABEL_VARS,
+  renderStyleRules,
+} from "./graphStyles";
+import {
+  ARCHIVE_ICON_HOVER_COLOR,
+  BASE_SCALE,
+} from "../../utils/graph/constants";
+
+import type { IStyleRule } from "./graphStyles";
+
+const isBaseDeclaration = (value: string, variable: string) =>
+  value === `var(${variable})` || value.startsWith(`var(${variable},`);
+
+const declarationsUsing = (rules: IStyleRule[], variable: string) =>
+  rules.flatMap((rule) =>
+    Object.values(rule.declarations).filter((value) =>
+      isBaseDeclaration(value, variable)
+    )
+  );
+
+const baseDeclarationCount = (variable: string) =>
+  variable === "--label-text" ? 2 : 1;
+
+const SELECTED_HEX = "#00ffff";
+
+const effectRulesFor = (state: "data-selected", hex: string): IStyleRule[] => [
+  {
+    selector: `[${state}] .edge, .edge[${state}]`,
+    declarations: {
+      stroke: hex,
+      "stroke-width": "calc(var(--edge-width) * 3)",
+    },
+  },
+  {
+    selector: `[${state}] .pos circle`,
+    declarations: { stroke: hex, "stroke-width": "4" },
+  },
+  {
+    selector: `[${state}] .label rect`,
+    declarations: { fill: hex },
+  },
+];
+
+const EFFECT_VERIFICATION_RULES: IStyleRule[] = [
+  ...effectRulesFor("data-selected", SELECTED_HEX),
+];
+
+const BARE_G = /(^|[\s>+~,])g($|[\s>+~,.:#[])/;
+
+describe("graphStyles", () => {
+  it("every helper variable has exactly one base declaration, except --label-text which also drives the synced check stroke; no node colour rule; every selector is scoped under graphRootClass and none contains svg, :root, * or a bare g; no transition declaration; animation only on data-pulse; no rule sets transform", () => {
+    expect(graphRootClass).toMatch(/^[a-z][\w-]*$/i);
+    expect(GRAPH_STYLE_RULES.length).toBeGreaterThan(0);
+
+    for (const variable of [...EDGE_VARS, ...LABEL_VARS]) {
+      expect(
+        declarationsUsing(GRAPH_STYLE_RULES, variable),
+        variable
+      ).toHaveLength(baseDeclarationCount(variable));
+    }
+
+    const edgeRule = GRAPH_STYLE_RULES.find(
+      (rule) => rule.selector === ".edge"
+    );
+    expect(edgeRule?.declarations).toEqual({
+      stroke: "var(--edge-color)",
+      "stroke-width": "var(--edge-width)",
+      "stroke-dasharray": "var(--edge-dash, none)",
+      fill: "none",
+    });
+    const hitRule = GRAPH_STYLE_RULES.find(
+      (rule) => rule.selector === ".edge-hit"
+    );
+    expect(hitRule?.declarations).toEqual({
+      stroke: "transparent",
+      "stroke-width": String(10 / BASE_SCALE),
+      fill: "none",
+    });
+    expect(
+      GRAPH_STYLE_RULES.find((rule) => rule.selector === ".label rect")
+        ?.declarations
+    ).toEqual({ fill: "var(--label-fill)" });
+    expect(
+      GRAPH_STYLE_RULES.find((rule) => rule.selector === ".label text")
+        ?.declarations
+    ).toEqual({ fill: "var(--label-text)" });
+    expect(
+      GRAPH_STYLE_RULES.find((rule) => rule.selector === ".label .label-check")
+        ?.declarations
+    ).toEqual({ stroke: "var(--label-text)" });
+    expect(GRAPH_STYLE_RULES).toHaveLength(14);
+
+    for (const rule of GRAPH_STYLE_RULES) {
+      expect(rule.selector, rule.selector).not.toMatch(/circle|\.pos/);
+      expect(rule.selector, rule.selector).not.toMatch(/svg|:root|\*/);
+      expect(rule.selector, rule.selector).not.toMatch(BARE_G);
+      for (const [property, value] of Object.entries(rule.declarations)) {
+        expect(property, rule.selector).not.toMatch(/transition|transform/);
+        expect(value, rule.selector).not.toMatch(/transition/);
+        if (rule.selector !== "[data-pulse]") {
+          expect(property, rule.selector).not.toMatch(/animation/);
+          expect(value, rule.selector).not.toMatch(/animation|keyframes/);
+        }
+      }
+    }
+
+    const css = renderStyleRules(GRAPH_STYLE_RULES, graphRootClass);
+    const selectors = [...css.matchAll(/([^{}]+)\{/g)].map((match) =>
+      match[1].trim()
+    );
+    expect(selectors).toHaveLength(GRAPH_STYLE_RULES.length);
+    for (const selector of selectors) {
+      expect(selector.startsWith(`.${graphRootClass} `), selector).toBe(true);
+    }
+    expect(css).not.toMatch(/@keyframes|transition|transform/);
+    expect(css.match(/animation:/g)).toHaveLength(1);
+    expect(css).toContain(`.${graphRootClass} .edge {`);
+    expect(css).toContain("stroke-dasharray: var(--edge-dash, none);");
+  });
+
+  it("appending the effect verification rules keeps exactly one base declaration per variable, adds ancestor and element forms for selected that reference only base variables, and adds no transform or transition rule", () => {
+    const combined = [...GRAPH_STYLE_RULES, ...EFFECT_VERIFICATION_RULES];
+    const baseVariables = [...EDGE_VARS, ...LABEL_VARS] as string[];
+    for (const variable of baseVariables) {
+      expect(declarationsUsing(combined, variable), variable).toHaveLength(
+        baseDeclarationCount(variable)
+      );
+    }
+
+    for (const state of ["data-selected"] as const) {
+      const forState = EFFECT_VERIFICATION_RULES.filter((rule) =>
+        rule.selector.includes(`[${state}]`)
+      );
+      expect(forState.length, state).toBe(3);
+      const edgeRule = forState.find((rule) => rule.selector.includes(".edge"));
+      const forms =
+        edgeRule?.selector.split(",").map((part) => part.trim()) ?? [];
+      expect(forms, state).toContain(`[${state}] .edge`);
+      expect(forms, state).toContain(`.edge[${state}]`);
+      expect(
+        forState.some((rule) => rule.selector.includes(".pos circle")),
+        state
+      ).toBe(true);
+      expect(
+        forState.some((rule) => rule.selector.includes(".label rect")),
+        state
+      ).toBe(true);
+    }
+
+    for (const rule of EFFECT_VERIFICATION_RULES) {
+      for (const [property, value] of Object.entries(rule.declarations)) {
+        expect(property, rule.selector).not.toMatch(
+          /transition|animation|transform/
+        );
+        expect(value, rule.selector).not.toMatch(
+          /transition|animation|keyframes/
+        );
+        for (const match of value.matchAll(/var\((--[\w-]+)/g)) {
+          expect(baseVariables, `${rule.selector} ${value}`).toContain(
+            match[1]
+          );
+        }
+      }
+      expect(rule.selector, rule.selector).not.toMatch(/svg|:root|\*/);
+      expect(rule.selector, rule.selector).not.toMatch(BARE_G);
+    }
+
+    const css = renderStyleRules(combined, graphRootClass);
+    expect(css).not.toMatch(/@keyframes|transition|transform/);
+    const selectors = [...css.matchAll(/([^{}]+)\{/g)].map((match) =>
+      match[1].trim()
+    );
+    for (const selector of selectors) {
+      expect(selector.startsWith(`.${graphRootClass} `), selector).toBe(true);
+    }
+    expect(css).toContain(
+      `.${graphRootClass} [data-selected] .edge, .edge[data-selected] {`
+    );
+  });
+
+  it("on hover the archive icon's box stroke and glyph fill turn white with no glow, scoped under graphRootClass", () => {
+    const boxRule = GRAPH_STYLE_RULES.find(
+      (rule) => rule.selector === ".archive-icon:hover .archive-box"
+    );
+    const glyphRule = GRAPH_STYLE_RULES.find(
+      (rule) => rule.selector === ".archive-icon:hover .archive-glyph path"
+    );
+    expect(boxRule?.declarations).toEqual({ stroke: ARCHIVE_ICON_HOVER_COLOR });
+    expect(glyphRule?.declarations).toEqual({ fill: ARCHIVE_ICON_HOVER_COLOR });
+    expect(ARCHIVE_ICON_HOVER_COLOR).toBe("#FFFFFF");
+    const css = renderStyleRules(GRAPH_STYLE_RULES, graphRootClass);
+    expect(css).toContain(
+      `.${graphRootClass} .archive-icon:hover .archive-box { stroke: #FFFFFF; }`
+    );
+    expect(css).toContain(
+      `.${graphRootClass} .archive-icon:hover .archive-glyph path { fill: #FFFFFF; }`
+    );
+    expect(css).not.toContain("drop-shadow");
+  });
+
+  it("interactive nodes get a white ring and a faint divider on hover, the pill divider has a default colour, a selected pill dims its divider, and non-interactive nodes get no hover rule", () => {
+    const declarationsFor = (selector: string) =>
+      GRAPH_STYLE_RULES.find((rule) => rule.selector === selector)
+        ?.declarations;
+    expect(NODE_INTERACTIVE_CLASS).toBe("node-interactive");
+    expect(
+      declarationsFor(`.${NODE_INTERACTIVE_CLASS}:hover .node-shape`)
+    ).toEqual({ stroke: "#fff" });
+    expect(
+      declarationsFor(`.${NODE_INTERACTIVE_CLASS}:hover .pill-divider`)
+    ).toEqual({ stroke: "rgba(255,255,255,0.15)" });
+    expect(declarationsFor(".pill-divider")).toEqual({ stroke: "#222222" });
+    expect(declarationsFor("[data-selected-node] .pill-divider")).toEqual({
+      stroke: "rgba(255,255,255,0.15)",
+    });
+    const hoverSelectors = GRAPH_STYLE_RULES.map(
+      (rule) => rule.selector
+    ).filter(
+      (selector) =>
+        selector.includes(":hover") && selector.includes(".node-shape")
+    );
+    expect(
+      hoverSelectors.every((selector) =>
+        selector.startsWith(`.${NODE_INTERACTIVE_CLASS}:hover`)
+      )
+    ).toBe(true);
+  });
+
+  it("only an interactive label gets the pointer and brightens on hover, a data-pulse element runs a 1.1 s animation, all scoped under graphRootClass", () => {
+    const hoverRule = GRAPH_STYLE_RULES.find(
+      (rule) => rule.selector === ".label[data-interactive]:hover"
+    );
+    const cursorRule = GRAPH_STYLE_RULES.find(
+      (rule) => rule.selector === ".label[data-interactive]"
+    );
+    expect(cursorRule?.declarations).toEqual({ cursor: "pointer" });
+    expect(
+      GRAPH_STYLE_RULES.some((rule) => rule.selector === ".label:hover")
+    ).toBe(false);
+    const pulseRule = GRAPH_STYLE_RULES.find(
+      (rule) => rule.selector === "[data-pulse]"
+    );
+    expect(hoverRule?.declarations).toEqual({ filter: "brightness(1.135)" });
+    expect(Object.keys(pulseRule?.declarations ?? {})).toEqual(["animation"]);
+    expect(pulseRule?.declarations.animation).toContain("1.1s");
+    const css = renderStyleRules(GRAPH_STYLE_RULES, graphRootClass);
+    expect(css).toContain(
+      `.${graphRootClass} .label[data-interactive]:hover { filter: brightness(1.135); }`
+    );
+    expect(css).toContain(`.${graphRootClass} [data-pulse] { animation:`);
+  });
+});

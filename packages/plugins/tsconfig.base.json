@@ -1,0 +1,28 @@
+{
+  // Extended by every in-tree plugin's tsconfig.json, which adds only what that
+  // plugin needs. esbuild emits every tier, so this only type-checks; bundler
+  // resolution is what lets it check renderer code. ${configDir} is the
+  // extending plugin's directory. The options match the out-of-tree scaffold's
+  // (pinned by scripts/__tests__/pluginTypecheck.test.ts).
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "lib": ["ES2022", "DOM"],
+    "jsx": "react-jsx",
+    "types": ["node"],
+    "noEmit": true,
+    "strict": true,
+    "skipLibCheck": true,
+    "esModuleInterop": true,
+    "forceConsistentCasingInFileNames": true,
+    "resolveJsonModule": true,
+    "isolatedModules": true
+  },
+  "include": ["${configDir}/src/**/*"],
+  "exclude": [
+    "${configDir}/dist",
+    "${configDir}/node_modules",
+    "${configDir}/**/__tests__"
+  ]
+}

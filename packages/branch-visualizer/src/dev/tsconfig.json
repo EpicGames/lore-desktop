@@ -1,0 +1,14 @@
+{
+  "extends": "../../tsconfig.dev.json",
+  "compilerOptions": {
+    "composite": false,
+    "incremental": false
+  },
+  "include": [
+    "./**/*",
+    "../**/*.ts",
+    "../**/*.tsx",
+    "../**/*.d.ts",
+    "../**/*.json"
+  ]
+}

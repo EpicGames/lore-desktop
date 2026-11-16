@@ -1,0 +1,5 @@
+{
+  // The shared check-only settings, and which files are checked, come from the
+  // base; add this plugin's own options here.
+  "extends": "../../tsconfig.base.json"
+}

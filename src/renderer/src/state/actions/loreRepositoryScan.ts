@@ -1,0 +1,135 @@
+// SPDX-FileCopyrightText: 2026 Epic Games, Inc.
+// SPDX-License-Identifier: MIT
+
+import { LoreEventTag } from "@lore-vcs/sdk/types/enums";
+import { createAsyncThunk } from "@reduxjs/toolkit";
+import {
+  awaitLoreInvoke,
+  createAbortError,
+} from "@renderer/utils/awaitLoreInvoke";
+import { classifyFilterExcludeEvent } from "@renderer/utils/classifyFilterExcludeEvent";
+import { enqueueLoreCall } from "@renderer/utils/loreQueue";
+import { repositoryStatusKey } from "@renderer/utils/repositoryStatusKey";
+
+import type { LoreRepositoryStatusArgs } from "@lore-vcs/sdk/types/args";
+import type {
+  LoreRepositoryStatusFileEvent,
+  LoreRepositoryStatusFileEventData,
+} from "@lore-vcs/sdk/types/events";
+
+export interface LoreRepositoryScanRequest {
+  repositoryPath: string;
+  repositoryId: string;
+  // Absolute path to limit the scan to (single folder). Matches the
+  // absolute-path form used by stage/reset/unstage.
+  folderPath?: string;
+  // Repo-relative form of folderPath. Drives reducer merge logic and banner.
+  folderRelativePath?: string;
+  // Shows a "Scanning repository" entry in the status bar.
+  showProgress?: boolean;
+}
+
+export interface LoreRepositoryScanResult {
+  repositoryPath: string;
+  repositoryId: string;
+  statusFiles: LoreRepositoryStatusFileEventData[];
+  ignoredPaths: string[];
+  outOfViewPaths: string[];
+  // Echoed so the reducer can pick replace vs merge.
+  folderRelativePath?: string;
+}
+
+// On-demand FS scan; loreLoadRepository no longer scans on load. Runs in its own
+// killable worker, so loreCancel actually stops the native traversal.
+export const loreRepositoryScan = createAsyncThunk<
+  LoreRepositoryScanResult,
+  LoreRepositoryScanRequest
+>(
+  "lore/repositoryScan",
+  async (
+    { repositoryPath, repositoryId, folderPath, folderRelativePath },
+    { signal, requestId }
+  ) => {
+    // The key is built from these flags, so scans with different flags/paths
+    // stay distinct.
+    const statusArgs: LoreRepositoryStatusArgs = {
+      staged: true,
+      scan: true,
+      // SDK expects absolute paths here.
+      ...(folderPath ? { paths: [folderPath] } : {}),
+    };
+
+    // requestId, not a fresh ulid, so the pending reducer publishes the same id
+    // to the store with no extra plumbing. force:true below keeps each scan its
+    // own command: dedup would coalesce a follower onto a leader's run, leaving
+    // the follower's id unsent and its Stop a no-op.
+    const commandId = requestId;
+    const onAbort = () => window.api.loreCancel(commandId);
+    signal.addEventListener("abort", onAbort);
+
+    try {
+      // force:true — each scan runs its own command (no in-flight dedup) so its
+      // commandId reaches the worker and stays cancellable.
+      const { statusFiles, ignoredPaths, outOfViewPaths } =
+        await enqueueLoreCall<{
+          statusFiles: LoreRepositoryStatusFileEventData[];
+          ignoredPaths: string[];
+          outOfViewPaths: string[];
+        }>(
+          repositoryStatusKey(repositoryPath, statusArgs),
+          async () => {
+            const collected: LoreRepositoryStatusFileEventData[] = [];
+            const collectedIgnored: string[] = [];
+            const collectedOutOfView: string[] = [];
+            await awaitLoreInvoke<LoreRepositoryStatusArgs>({
+              args: {
+                commandId,
+                loreLibCall: "repositoryStatus",
+                repositoryPath,
+                loreLibArgs: statusArgs,
+              },
+              onEvent: (event) => {
+                if (event.tag === LoreEventTag.REPOSITORY_STATUS_FILE) {
+                  collected.push((event as LoreRepositoryStatusFileEvent).data);
+                } else {
+                  // Covers both .loreignore/.urcignore matches and
+                  // view-excluded paths; see classifyFilterExcludeEvent.
+                  const excluded = classifyFilterExcludeEvent(event);
+                  if (excluded) {
+                    (excluded.isOutOfView
+                      ? collectedOutOfView
+                      : collectedIgnored
+                    ).push(excluded.path);
+                  }
+                }
+              },
+              errorFallback: "Error during repository scan",
+            });
+            return {
+              statusFiles: collected,
+              ignoredPaths: collectedIgnored,
+              outOfViewPaths: collectedOutOfView,
+            };
+          },
+          { force: true }
+        );
+
+      return {
+        repositoryPath,
+        repositoryId,
+        statusFiles,
+        ignoredPaths,
+        outOfViewPaths,
+        folderRelativePath,
+      };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Scan failed";
+      if (signal.aborted || message.toLowerCase().includes("abort")) {
+        throw createAbortError();
+      }
+      throw err;
+    } finally {
+      signal.removeEventListener("abort", onAbort);
+    }
+  }
+);

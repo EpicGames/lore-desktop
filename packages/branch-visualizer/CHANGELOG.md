@@ -1,0 +1,104 @@
+# Changelog
+
+All notable changes to `@lore-vcs/branch-visualizer`. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the package uses semantic versioning. Changes wait under `Unreleased` until a release CR gives them a version, and each entry sits under the version it was published in. **Breaking** marks a change that forces the host to change its own code: a removed or renamed export, prop, action or command, or a changed callback payload or event shape. Dependency and styling changes are not breaking.
+
+## [Unreleased]
+
+### Changed
+
+- **Breaking:** Renamed the package from `@ucs/branch-visualizer` to `@lore-vcs/branch-visualizer`; hosts change the dependency name and every import specifier.
+
+### Added
+
+- Added an empty-state message to the graph: a repository with no revisions, including one that reports no branches yet, now shows "No revisions yet. Check-in your changes and create your first revision." instead of a blank canvas.
+- Added an optional `onBranchLabelClick(branchId)` prop, with its `BranchLabelClickHandler` type. A host that passes it gets a primary click on any branch label, revealed archived ones included: the click selects that branch's lane without panning, so a double-click still reaches `onSwitchBranchRequest`, and then calls the handler. Labels show a pointer cursor while the prop is set. Without the prop a label click does nothing, as before.
+- Added the `onRevisionSelected` prop with the `SelectedRevision` and `RevisionSelectedHandler` types. A left-click on a revision node reports its branch and revision, a left-click on a branch label selects the branch's lane and reports the branch with a `null` revision, and a background click that clears either selection reports `null`. Nodes and labels are clickable whenever the prop is set, with or without `onMenuTrigger`. Clicks on other users' personal branches report nothing, and a personal branch reports nothing until the current user is known.
+
+### Fixed
+
+- Fixed a `focusRevision` arriving within 150 ms of the previous one being dropped, which left the previous branch selected in the graph; the newest request in a burst now lands once the window closes, and each visualizer store keeps its own window.
+- Fixed a focus request still in flight moving the focus back after a newer focus or a label click had replaced it, whether it was waiting for its revision to load, queued at the end of the 150 ms window, or set in the frame before the graph rendered it.
+
+## [1.9.0] - 2026-11-09
+
+### Changed
+
+- Reverted the revision popover to the behaviour from before 1.7.0: a left-click on a node selects it and opens the host's menu at the cursor, and hovering opens nothing. The hover preview is parked until a host panel takes the node actions over.
+
+## [1.8.0] - 2026-11-06
+
+### Added
+
+- Added `isTrackedBranch` to the node menu context's `branchDetails`, so a host can offer Sync to Revision on the branch a personal branch tracks as well as on the current branch. Optional for consumers built before 1.8.0; absent means false.
+
+### Changed
+
+- Changed the `@lore-vcs/sdk` peer dependency to 0.13.0, so the event parser and enums match the editor.
+
+## [1.7.5] - 2026-11-05
+
+### Added
+
+- Added this changelog, shipped inside the package.
+
+## [1.7.4] - 2026-11-05
+
+No user-facing changes. The workspace moved to TypeScript 5.9 and the lockfile was deduplicated.
+
+## [1.7.3] - 2026-11-04
+
+### Added
+
+- Added a permanent branch label before the root branch's first revision, with the same menu, hover and double-click behaviour as other labels.
+
+### Fixed
+
+- Fixed the branch-load progress pill covering the zoom and focus buttons.
+- Fixed double-clicking the label of a revealed archived branch, which now switches to it.
+
+## [1.7.2] - 2026-11-04
+
+### Fixed
+
+- Fixed the startup freeze and panning lag on large repositories by bounding every history walk to the current branch's cutoff date or a length cap. Hidden archived merge parents now load one dated step per progressive round instead of a full walk.
+
+## [1.7.1] - 2026-11-04
+
+### Added
+
+- Animated focus pans over 320 ms, keeping the zoom level and cancelling when the user scrolls or drags. Added a `pulseBranch` action that lights a branch up once, and made hovering a branch label brighten it.
+
+## [1.7.0] - 2026-11-03
+
+### Changed
+
+- Changed the revision popover to a read-only preview that opens after hovering a node for half a second and closes when the cursor leaves. Left-click now only selects the node. The menu callback contract is unchanged.
+
+### Removed
+
+- Removed Sync to Revision, Restore as Latest and Load Backup from the revision popover; the editor offers them in its own panel.
+
+## [1.6.0] - 2026-11-02
+
+### Added
+
+- Added a pill with both icons at full size for revisions that are both a branch point and a merge. Clickable nodes show a hover ring, and left-click sets a graph-local selected state.
+- Added the Branch List's checkmark to the synced branch's origin label.
+
+### Changed
+
+- Changed the archive icon to a rounded square on a solid connector that whitens on hover.
+
+## [1.5.1] - 2026-10-29
+
+### Fixed
+
+- Fixed loading of remote-only revisions of a branch whose local copy is behind, and of holes below a moved tip.
+
+## [1.5.0] - 2026-10-28
+
+### Changed
+
+- Changed the `@lore-vcs/sdk` peer dependency to 0.12.0.
+
+Releases before 1.5.0 predate this file.

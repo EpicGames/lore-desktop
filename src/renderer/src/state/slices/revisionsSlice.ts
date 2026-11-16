@@ -1,0 +1,205 @@
+// SPDX-FileCopyrightText: 2026 Epic Games, Inc.
+// SPDX-License-Identifier: MIT
+
+import { createSlice, prepareAutoBatched } from "@reduxjs/toolkit";
+
+import { loreBranchSwitch } from "../actions/loreBranchSwitch";
+import { loreLoadRepository } from "../actions/loreLoadRepository";
+import { loreRevisionCommit } from "../actions/loreRevisionCommit";
+import { loreRevisionHistory } from "../actions/loreRevisionHistory";
+import { loreRevisionSync } from "../actions/loreRevisionSync";
+
+import type { RevisionHistoryMetadata } from "../actions/loreRevisionHistory";
+import type { LoreRevisionHistoryEntryEventData } from "@lore-vcs/sdk/types/events";
+import type { PayloadAction } from "@reduxjs/toolkit";
+
+export type RevisionHistoryEntriesPayload = {
+  entries: Array<{
+    event: LoreRevisionHistoryEntryEventData;
+    metadata: RevisionHistoryMetadata;
+  }>;
+};
+
+export interface IInitialStateType {
+  list: {
+    [repositoryId: string]: {
+      [branchId: string]: {
+        [revisionHash: string]: LoreRevisionHistoryEntryEventData & {
+          metadata: RevisionHistoryMetadata;
+        };
+      };
+    };
+  };
+  // Tracks fresh revision hashes during a stale refresh so stale-only entries
+  // can be pruned atomically once the fetch completes (no empty-list flash).
+  staleBranches: Record<string, Record<string, true>>;
+  selectedRevisionsBranchId?: string | null;
+  // Repo the dropdown override belongs to, so a same-repo reload keeps it.
+  selectedRevisionsRepositoryId?: string | null;
+  isCommitting: boolean;
+  isSyncing: boolean;
+  isLoadingMore: boolean;
+}
+
+export const initialState: IInitialStateType = {
+  list: {},
+  staleBranches: {},
+  selectedRevisionsBranchId: null,
+  selectedRevisionsRepositoryId: null,
+  isCommitting: false,
+  isSyncing: false,
+  isLoadingMore: false,
+};
+
+const revisionsSlice = createSlice({
+  name: "revisionsSlice",
+  initialState,
+  reducers: {
+    selectRevisionsBranch: (state, action: PayloadAction<string | null>) => {
+      state.selectedRevisionsBranchId = action.payload;
+    },
+    // Empty a branch's revision bucket synchronously. Dispatched before an
+    // onlyBranch refetch so full-ancestry entries left by earlier
+    // non-onlyBranch fetches don't linger (the entry reducer only upserts, and
+    // its writes are auto-batched, so a prune-after-fetch can't reliably clear
+    // them).
+    clearBranchRevisions: (
+      state,
+      action: PayloadAction<{ repositoryId: string; branchId: string }>
+    ) => {
+      const { repositoryId, branchId } = action.payload;
+      const branchMap = state.list[repositoryId]?.[branchId];
+      if (branchMap) {
+        for (const hash of Object.keys(branchMap)) {
+          delete branchMap[hash];
+        }
+      }
+    },
+    markBranchRevisionsStale: (
+      state,
+      action: PayloadAction<{ repositoryId: string; branchId: string }>
+    ) => {
+      const { repositoryId, branchId } = action.payload;
+      state.staleBranches[`${repositoryId}:${branchId}`] = {};
+    },
+    pruneStaleBranchRevisions: (
+      state,
+      action: PayloadAction<{ repositoryId: string; branchId: string }>
+    ) => {
+      const { repositoryId, branchId } = action.payload;
+      const staleKey = `${repositoryId}:${branchId}`;
+      const freshRevisions = state.staleBranches[staleKey];
+      if (!freshRevisions) return;
+
+      // A failed refetch (e.g. "not found" when the branch isn't locally
+      // resolvable) streams no entries, leaving the fresh set empty. Don't
+      // prune then — it would wipe the whole cached list. Keep the stale data
+      // until a successful refetch replaces it.
+      const branchMap = state.list[repositoryId]?.[branchId];
+      if (branchMap && Object.keys(freshRevisions).length > 0) {
+        for (const hash of Object.keys(branchMap)) {
+          if (!freshRevisions[hash]) {
+            delete branchMap[hash];
+          }
+        }
+      }
+
+      delete state.staleBranches[staleKey];
+    },
+    // One action per IPC flush rather than per revision. Each entry carries its
+    // own metadata because loreMiddleware folds trailing METADATA events into
+    // the entry they amend.
+    loreRevisionHistoryEntries: {
+      prepare: prepareAutoBatched<RevisionHistoryEntriesPayload>(),
+      reducer(state, action: PayloadAction<RevisionHistoryEntriesPayload>) {
+        for (const { event, metadata } of action.payload.entries) {
+          const { repositoryId, branchKey: branchKeyMeta, branch } = metadata;
+          const { revision } = event;
+
+          // Inherited revisions report their original branch via
+          // metadata.branch, so key by the viewed branch (branchKey) to keep
+          // storage and selector lookups in sync.
+          const branchKey = branchKeyMeta ?? branch;
+          if (!branchKey) continue;
+
+          const staleKey = `${repositoryId}:${branchKey}`;
+          if (state.staleBranches[staleKey]) {
+            state.staleBranches[staleKey][revision] = true;
+          }
+
+          const repoMap = (state.list[repositoryId] ??= {});
+          const branchMap = (repoMap[branchKey] ??= {});
+
+          branchMap[revision] = {
+            ...event,
+            metadata,
+          };
+        }
+      },
+    },
+  },
+  extraReducers(builder) {
+    // Reset manual branch override whenever the global branch changes so the
+    // revisions tab stays in sync with the rest of the UI.
+    builder.addMatcher(loreBranchSwitch.pending.match, (state) => {
+      state.selectedRevisionsBranchId = null;
+    });
+    builder.addMatcher(loreLoadRepository.fulfilled.match, (state, action) => {
+      const { payload, meta } = action as ReturnType<
+        typeof loreLoadRepository.fulfilled
+      >;
+      // Import loads don't make a repo active; keep the current selection.
+      if (meta.arg.activate === false) return;
+      // Clear the override only when the active repo actually changes, so
+      // same-repo background refreshes keep the user's branch selection.
+      const loadedRepositoryId = payload.id;
+      if (state.selectedRevisionsRepositoryId !== loadedRepositoryId) {
+        state.selectedRevisionsBranchId = null;
+        state.selectedRevisionsRepositoryId = loadedRepositoryId;
+      }
+    });
+    builder.addMatcher(loreRevisionCommit.pending.match, (state) => {
+      state.isCommitting = true;
+    });
+    builder.addMatcher(loreRevisionCommit.fulfilled.match, (state) => {
+      state.isCommitting = false;
+    });
+    builder.addMatcher(loreRevisionCommit.rejected.match, (state) => {
+      state.isCommitting = false;
+    });
+    builder.addMatcher(loreRevisionSync.pending.match, (state) => {
+      state.isSyncing = true;
+    });
+    builder.addMatcher(loreRevisionSync.fulfilled.match, (state) => {
+      state.isSyncing = false;
+    });
+    builder.addMatcher(loreRevisionSync.rejected.match, (state) => {
+      state.isSyncing = false;
+    });
+    // Only track progress for remote (showProgress) load-more calls
+    builder.addMatcher(loreRevisionHistory.pending.match, (state, action) => {
+      if (action.meta.arg.showProgress) {
+        state.isLoadingMore = true;
+      }
+    });
+    builder.addMatcher(loreRevisionHistory.fulfilled.match, (state, action) => {
+      if (action.meta.arg.showProgress) {
+        state.isLoadingMore = false;
+      }
+    });
+    builder.addMatcher(loreRevisionHistory.rejected.match, (state, action) => {
+      if (action.meta.arg.showProgress) {
+        state.isLoadingMore = false;
+      }
+    });
+  },
+});
+
+export const {
+  selectRevisionsBranch,
+  clearBranchRevisions,
+  markBranchRevisionsStale,
+  pruneStaleBranchRevisions,
+  loreRevisionHistoryEntries,
+} = revisionsSlice.actions;
+export default revisionsSlice.reducer;

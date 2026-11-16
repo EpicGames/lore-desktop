@@ -1,0 +1,83 @@
+// SPDX-FileCopyrightText: 2026 Epic Games, Inc.
+// SPDX-License-Identifier: MIT
+
+import { sep as PATH_SEP } from "path";
+
+import { describe, expect, it } from "vitest";
+
+import { squashByAncestry } from "../watchRepo";
+
+const p = (...segments: string[]) => PATH_SEP + segments.join(PATH_SEP);
+
+describe("squashByAncestry", () => {
+  it("returns short batches untouched", () => {
+    expect(squashByAncestry([])).toEqual([]);
+    expect(squashByAncestry([p("a")])).toEqual([p("a")]);
+  });
+
+  it("dedupes repeated paths", () => {
+    expect(squashByAncestry([p("a"), p("a")])).toEqual([p("a")]);
+  });
+
+  it("drops a descendant when its parent is in the batch", () => {
+    expect(squashByAncestry([p("a"), p("a", "b")])).toEqual([p("a")]);
+  });
+
+  it("drops a descendant regardless of input order", () => {
+    expect(squashByAncestry([p("a", "b"), p("a")])).toEqual([p("a")]);
+  });
+
+  it("drops a deep descendant of a kept ancestor", () => {
+    expect(squashByAncestry([p("a", "b", "c", "d"), p("a")])).toEqual([p("a")]);
+  });
+
+  // Prefix matching must respect separator boundaries: "/a" is not an
+  // ancestor of "/ab".
+  it("does not treat a name prefix as an ancestor", () => {
+    expect(squashByAncestry([p("a"), p("ab")]).sort()).toEqual(
+      [p("a"), p("ab")].sort()
+    );
+    expect(squashByAncestry([p("a", "b"), p("a", "bc")]).sort()).toEqual(
+      [p("a", "b"), p("a", "bc")].sort()
+    );
+  });
+
+  it("keeps unrelated siblings", () => {
+    expect(squashByAncestry([p("x", "y"), p("a", "b")]).sort()).toEqual(
+      [p("a", "b"), p("x", "y")].sort()
+    );
+  });
+
+  it("keeps only the shallowest ancestor of a chain", () => {
+    expect(squashByAncestry([p("a", "b", "c"), p("a"), p("a", "b")])).toEqual([
+      p("a"),
+    ]);
+  });
+
+  it("collapses a large batch to one when the common ancestor is reported", () => {
+    const paths = [p("repo")];
+    for (let dir = 1; dir <= 20; dir++) {
+      for (let file = 1; file <= 50; file++) {
+        paths.push(p("repo", `d${dir}`, `f${file}.js`));
+      }
+    }
+
+    expect(squashByAncestry(paths)).toEqual([p("repo")]);
+  });
+
+  // `added` batches carry no parent directories: a directory already in the
+  // index lands in `modified` when its mtime changes, never in `added`. Nothing
+  // here is squashable, so the guard is that producing that answer stays cheap.
+  // The timeout is the assertion — an inline wall-clock expect is flaky under a
+  // parallel suite, and a reintroduced quadratic takes ~19 s at this size.
+  it("stays linear on 20k parentless paths", () => {
+    const paths: string[] = [];
+    for (let dir = 1; dir <= 200; dir++) {
+      for (let file = 1; file <= 100; file++) {
+        paths.push(p("repo", `d${dir}`, `sub${dir}`, `f${file}.js`));
+      }
+    }
+    expect(paths).toHaveLength(20_000);
+    expect(squashByAncestry(paths)).toHaveLength(20_000);
+  }, 10_000);
+});

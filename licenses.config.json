@@ -1,0 +1,11 @@
+{
+  "product": {
+    "name": "Lore Desktop"
+  },
+  "pnpm": {
+    "filter": "lore-desktop",
+    "cwd": ".",
+    "ignoredDependencies": [],
+    "ignoredPrefixes": ["@types/", "@lore/", "@lore-vcs/", "@esbuild/"]
+  }
+}

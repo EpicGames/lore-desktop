@@ -1,0 +1,27 @@
+{
+  // Typecheck only — tsdown.config.mjs drives emit. This config compiles the
+  // compile-only assertions in `src/__tests__/*.types.ts`, which the build
+  // excludes, including the `@lore-vcs/sdk` drift assertion that `postinstall`
+  // is the only reliable moment to run.
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "lib": ["ES2022", "DOM"],
+    "jsx": "react-jsx",
+    "noEmit": true,
+    "strict": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "forceConsistentCasingInFileNames": true,
+    "resolveJsonModule": true,
+    "isolatedModules": true
+  },
+  "include": ["src/**/*.ts", "src/**/*.tsx"],
+  "exclude": [
+    "dist",
+    "node_modules",
+    "src/**/*.test.ts",
+    "src/**/*.test.tsx"
+  ]
+}

@@ -1,0 +1,501 @@
+// SPDX-FileCopyrightText: 2026 Epic Games, Inc.
+// SPDX-License-Identifier: MIT
+
+import {
+  ArrowDownToBracketIcon,
+  ArrowTurnUpLeftIcon,
+  ArrowUpRightFromSquareIcon,
+  Button,
+  EyeSlashIcon,
+  FileMinusIcon,
+  FilePlusIcon,
+  ScanIcon,
+  Text,
+  themeVars,
+} from "@epicgames/eds-react";
+import { AttributeContextMenu } from "@renderer/components/AttributeContextMenu";
+import {
+  confirmationDialog,
+  ConfirmationDialogResponse,
+} from "@renderer/state/actions/confirmationDialog";
+import { filesTreeAddToIgnore } from "@renderer/state/actions/filesTreeAddToIgnore";
+import { filesTreeDownloadAsset } from "@renderer/state/actions/filesTreeDownloadAsset";
+import { loreFileReset } from "@renderer/state/actions/loreFileReset";
+import { loreFileStage } from "@renderer/state/actions/loreFileStage";
+import { loreFileUnstage } from "@renderer/state/actions/loreFileUnstage";
+import { loreLoadRepository } from "@renderer/state/actions/loreLoadRepository";
+import { loreRepositoryScan } from "@renderer/state/actions/loreRepositoryScan";
+import { useAppDispatch, useAppSelector } from "@renderer/state/hooks";
+import {
+  currentRepositoryIsScanInProgressSelector,
+  lastLoadedRepositoryIdSelector,
+  lastLoadedRepositoryIgnoredPathsSelector,
+  lastLoadedRepositoryOutOfViewPathsSelector,
+  lastLoadedRepositoryRepositoryPathSelector,
+  lastLoadedRepositoryStatusFilesSelector,
+} from "@renderer/state/selectors/lastLoadedRepositorySelector";
+import { selectLastLoadedRepositoryStatusFileIndexes } from "@renderer/state/selectors/lastLoadedRepositoryStatusFileIndexesSelector";
+import { spacing } from "@renderer/theme/spacing";
+import {
+  criticalDialogTextStyle,
+  zIndex,
+  type CssProps,
+} from "@renderer/theme/styles";
+import { createIsPathExcluded } from "@renderer/utils/createIsPathExcluded";
+import { isIgnoreRuleFile } from "@renderer/utils/isIgnoreRuleFile";
+import {
+  toRepositoryFullPath,
+  toRepositoryRelativePathOrNull,
+} from "@renderer/utils/toRepositoryRelativePaths";
+import {
+  buildSubmitFlowUrl,
+  matchSubmitFlowPath,
+} from "@renderer/utils/urlHelpers";
+import config from "@shared/config";
+import { isRepositoryMetadataPath } from "@shared/fs";
+import { useCallback, useMemo } from "react";
+import { useTranslation } from "react-i18next";
+import { generatePath } from "react-router-dom";
+import { push } from "redux-first-history";
+
+const contextMenuWrapperStyle: CssProps = {
+  position: "fixed",
+  display: "flex",
+  flexDirection: "column",
+  alignItems: "flex-start",
+  gap: spacing(1),
+  zIndex: zIndex.menuLevel,
+  background: themeVars.color.neutral[200],
+  borderRadius: themeVars.size.borderRadius[4],
+  border: `1px solid ${themeVars.color.border.subdued}`,
+  padding: spacing(),
+  minWidth: "200px",
+};
+
+const contextMenuItemStyle: CssProps = {
+  width: "100%",
+  justifyContent: "flex-start",
+};
+
+const contextMenuIconStyle: CssProps = {
+  width: "12px !important",
+  height: "12px !important",
+  marginRight: spacing(1.5),
+};
+export const contextMenuAttributeName = "data-context-menu-target";
+// FsNodeType of the right-clicked entry, read off `target` to gate
+// folder-only items ("Scan folder").
+export const contextMenuNodeTypeAttributeName = "data-context-menu-target-type";
+// True when the entry is its own separate Lore repository
+// (FsNode.isNestedRepository); gates stage/scan/revert off for it.
+export const contextMenuIsNestedRepositoryAttributeName =
+  "data-context-menu-target-is-nested-repository";
+
+export const FilesTreeContextMenuConnected = () => {
+  const { t } = useTranslation();
+  const dispatch = useAppDispatch();
+  const repositoryId = useAppSelector(lastLoadedRepositoryIdSelector);
+  const repositoryPath = useAppSelector(
+    lastLoadedRepositoryRepositoryPathSelector
+  );
+  const statusFiles = useAppSelector(lastLoadedRepositoryStatusFilesSelector);
+  const ignoredPaths = useAppSelector(lastLoadedRepositoryIgnoredPathsSelector);
+  const outOfViewPaths = useAppSelector(
+    lastLoadedRepositoryOutOfViewPathsSelector
+  );
+  const isScanInProgress = useAppSelector(
+    currentRepositoryIsScanInProgressSelector
+  );
+  const location = useAppSelector((state) => state.router.location);
+  // A staging change made mid-commit never reaches the commit and is then
+  // discarded with optimisticStaging, so staging is locked until it settles.
+  const isCommitting = useAppSelector((state) => state.revisions.isCommitting);
+  // Same lookup the tree draws its staged markers from, so the menu cannot
+  // contradict them; a local pass over statusFiles would miss optimisticStaging.
+  const statusFileIndexes = useAppSelector(
+    selectLastLoadedRepositoryStatusFileIndexes
+  );
+
+  const { conflictPaths, changedPaths } = useMemo(() => {
+    const conflict = new Set<string>();
+    const changed = new Set<string>();
+
+    for (const file of statusFiles ?? []) {
+      changed.add(file.path);
+      if (file.flagConflict) {
+        conflict.add(file.path);
+      }
+
+      // Propagate to ancestors so folder-level Revert is enabled when any
+      // descendant qualifies. Staged deliberately does not — see isStaged below.
+      const parts = file.path.split("/");
+      for (let i = 1; i < parts.length; i++) {
+        const dir = parts.slice(0, i).join("/");
+        changed.add(dir);
+        if (file.flagConflict) conflict.add(dir);
+      }
+    }
+
+    return {
+      conflictPaths: conflict,
+      changedPaths: changed,
+    };
+  }, [statusFiles]);
+
+  // fileStage/fileUnstage on a directory only act on descendants already flagged
+  // dirty; an explicit file path is always diffed against the filesystem.
+  const expandToFilePaths = useCallback(
+    (
+      relativePath: string,
+      isDirectory: boolean,
+      stagedOnly: boolean
+    ): string[] => {
+      if (!repositoryPath || !relativePath) return [];
+      if (!isDirectory) {
+        return [toRepositoryFullPath(repositoryPath, relativePath)];
+      }
+
+      const prefix = `${relativePath}/`;
+      const paths: string[] = [];
+      const include = (path: string): boolean =>
+        !stagedOnly || (statusFileIndexes?.stagedPathsSet.has(path) ?? false);
+
+      // A deleted directory carries a status entry of its own, with or without
+      // listed descendants, and it stages and unstages separately from them.
+      if (
+        statusFileIndexes?.statusByPath[relativePath] &&
+        include(relativePath)
+      ) {
+        paths.push(toRepositoryFullPath(repositoryPath, relativePath));
+      }
+      for (const file of statusFiles ?? []) {
+        if (!file.path.startsWith(prefix) || !include(file.path)) continue;
+        paths.push(toRepositoryFullPath(repositoryPath, file.path));
+      }
+
+      return paths;
+    },
+    [repositoryPath, statusFiles, statusFileIndexes]
+  );
+
+  const isPathIgnored = useMemo(
+    () => createIsPathExcluded(ignoredPaths),
+    [ignoredPaths]
+  );
+  // addIgnoredPaths has no out-of-view counterpart, so gate the same way or
+  // an already-out-of-view path ends up in both sets.
+  const isPathOutOfView = useMemo(
+    () => createIsPathExcluded(outOfViewPaths),
+    [outOfViewPaths]
+  );
+
+  const onAddToIgnoreClick = useCallback(
+    (relativePath: string, isDirectory: boolean, cb: () => void) => {
+      if (!repositoryPath || !relativePath) return;
+      dispatch(
+        filesTreeAddToIgnore({
+          repositoryPath,
+          relativePath,
+          isDirectory,
+        })
+      );
+      cb();
+    },
+    [dispatch, repositoryPath]
+  );
+
+  const onDownloadClick = useCallback(
+    async (fullPath: string, cb: () => void) => {
+      const path = fullPath.substring(repositoryPath?.length ?? 0);
+      await dispatch(filesTreeDownloadAsset({ path }));
+
+      cb();
+    },
+    [dispatch, repositoryPath]
+  );
+
+  const onRevertClick = useCallback(
+    async (path: string, cb: () => void) => {
+      const dialogResult = await dispatch(
+        confirmationDialog({
+          title: t("filesTree.dialog.reset.title"),
+          content: (
+            <div>
+              <Text variant="paragraphMD">
+                {t("filesTree.dialog.reset.primaryText")}
+              </Text>
+              <Text variant="paragraphMD" css={criticalDialogTextStyle}>
+                {t("filesTree.dialog.reset.criticalText")}
+              </Text>
+            </div>
+          ),
+        })
+      ).unwrap();
+
+      if (dialogResult.response === ConfirmationDialogResponse.CONFIRM) {
+        await dispatch(
+          loreFileReset({
+            paths: [path],
+            repositoryPath: repositoryPath ?? "",
+            repositoryId: repositoryId ?? "",
+            showProgress: true,
+          })
+        ).unwrap();
+
+        cb();
+      }
+    },
+    [dispatch, repositoryId, repositoryPath, t]
+  );
+
+  const onUnstageClick = useCallback(
+    async (relativePath: string, isDirectory: boolean, cb: () => void) => {
+      // Staged descendants only, so the batched optimistic update and the
+      // scoped status refresh that follows cover exactly what changed.
+      const paths = expandToFilePaths(relativePath, isDirectory, true);
+      if (!paths.length) {
+        cb();
+        return;
+      }
+
+      const matchSubmitFlow = matchSubmitFlowPath(location?.pathname ?? "");
+
+      await dispatch(
+        loreFileUnstage({
+          paths,
+          repositoryPath: repositoryPath ?? "",
+          repositoryId: repositoryId ?? "",
+          showProgress: true,
+        })
+      ).unwrap();
+
+      if (!matchSubmitFlow && repositoryId) {
+        dispatch(push(buildSubmitFlowUrl(repositoryId, "")));
+      }
+
+      cb();
+    },
+    [
+      dispatch,
+      expandToFilePaths,
+      location?.pathname,
+      repositoryId,
+      repositoryPath,
+    ]
+  );
+
+  const onStageClick = useCallback(
+    async (relativePath: string, isDirectory: boolean, cb: () => void) => {
+      const paths = expandToFilePaths(relativePath, isDirectory, false);
+      if (!paths.length) {
+        cb();
+        return;
+      }
+
+      const matchSubmitFlow = matchSubmitFlowPath(location?.pathname ?? "");
+
+      await dispatch(
+        loreFileStage({
+          paths,
+          repositoryPath: repositoryPath ?? "",
+          repositoryId: repositoryId ?? "",
+          showProgress: true,
+        })
+      ).unwrap();
+
+      if (!matchSubmitFlow && repositoryId) {
+        dispatch(push(buildSubmitFlowUrl(repositoryId, "")));
+      }
+
+      cb();
+    },
+    [
+      dispatch,
+      expandToFilePaths,
+      location?.pathname,
+      repositoryId,
+      repositoryPath,
+    ]
+  );
+
+  const onScanFolderClick = useCallback(
+    (folderFullPath: string, folderRelativePath: string, cb: () => void) => {
+      if (!repositoryPath || !repositoryId) return;
+      // Close the menu first; defer the dispatch so the close paints before
+      // the slice transition + IPC roundtrip.
+      cb();
+      setTimeout(() => {
+        dispatch(
+          loreRepositoryScan({
+            repositoryPath,
+            repositoryId,
+            // SDK expects absolute paths (matches stage/reset).
+            folderPath: folderFullPath,
+            folderRelativePath,
+            showProgress: true,
+          })
+        );
+      }, 0);
+    },
+    [dispatch, repositoryId, repositoryPath]
+  );
+
+  const onOpenAsRepositoryClick = useCallback(
+    (nestedRepositoryPath: string, cb: () => void) => {
+      // Close the menu first, same as Scan folder: the slice transition and
+      // IPC round trip shouldn't hold the menu open.
+      cb();
+      setTimeout(() => {
+        void (async () => {
+          try {
+            const loaded = await dispatch(
+              loreLoadRepository({ path: nestedRepositoryPath })
+            ).unwrap();
+            dispatch(
+              push(
+                generatePath(config.paths.frontend.repositoryFilesBrowser, {
+                  repositoryId: loaded.id,
+                  hashOrBranch: loaded.statusRevision.branchName,
+                  "*": "",
+                })
+              )
+            );
+          } catch {
+            // loreLoadRepository surfaces its own failure state; nothing
+            // further to do here.
+          }
+        })();
+      }, 0);
+    },
+    [dispatch]
+  );
+
+  return (
+    <AttributeContextMenu attributeName={contextMenuAttributeName}>
+      {({ x, y, attributeValue: fullPath, target, hide }) => {
+        // Empty when the path is outside the repository, which leaves the status
+        // lookups false and disables every item that would forward it to the SDK.
+        const relativePath = repositoryPath
+          ? (toRepositoryRelativePathOrNull(repositoryPath, fullPath) ?? "")
+          : "";
+        const isConflict = conflictPaths.has(relativePath);
+        const hasChanges = changedPaths.has(relativePath);
+        // Folder-only gate (file/symlink/missing fall through to false).
+        const nodeType = target.getAttribute(contextMenuNodeTypeAttributeName);
+        const isDirectory = nodeType === "directory";
+        const isNestedRepository =
+          target.getAttribute(contextMenuIsNestedRepositoryAttributeName) ===
+          "true";
+        // Mirrors the tree's marker: every changed descendant staged, or — for a
+        // directory with no changed descendants — its own status entry.
+        const isStaged = isDirectory
+          ? (statusFileIndexes?.directoryStagingMap[relativePath] ??
+            statusFileIndexes?.stagedPathsSet.has(relativePath) ??
+            false)
+          : (statusFileIndexes?.stagedPathsSet.has(relativePath) ?? false);
+        // Ignoring the ignore-rule file itself creates a confusing state, and
+        // ignoring the metadata folder writes an inert rule, so both get the
+        // same treatment as an already-ignored path.
+        const isIgnored = relativePath
+          ? isPathIgnored(relativePath) ||
+            isPathOutOfView(relativePath) ||
+            isIgnoreRuleFile(relativePath) ||
+            isRepositoryMetadataPath(relativePath)
+          : false;
+
+        return (
+          <div
+            css={contextMenuWrapperStyle}
+            style={{
+              top: y,
+              left: x,
+            }}
+          >
+            {isNestedRepository ? (
+              <Button
+                css={contextMenuItemStyle}
+                icon={<ArrowUpRightFromSquareIcon css={contextMenuIconStyle} />}
+                variant="ghost"
+                onClick={() => onOpenAsRepositoryClick(fullPath, hide)}
+              >
+                {t("filesTree.contextMenu.openAsRepository")}
+              </Button>
+            ) : (
+              <>
+                {isDirectory ? (
+                  <Button
+                    css={contextMenuItemStyle}
+                    icon={<ScanIcon css={contextMenuIconStyle} />}
+                    variant="ghost"
+                    disabled={isScanInProgress || !relativePath}
+                    onClick={() =>
+                      onScanFolderClick(fullPath, relativePath, hide)
+                    }
+                  >
+                    {t("filesTree.contextMenu.scanFolder")}
+                  </Button>
+                ) : null}
+                <Button
+                  css={contextMenuItemStyle}
+                  icon={<ArrowDownToBracketIcon css={contextMenuIconStyle} />}
+                  variant="ghost"
+                  onClick={() => onDownloadClick(fullPath, hide)}
+                >
+                  {t("download")}
+                </Button>
+                {!isIgnored ? (
+                  <Button
+                    css={contextMenuItemStyle}
+                    icon={<EyeSlashIcon css={contextMenuIconStyle} />}
+                    variant="ghost"
+                    disabled={!relativePath}
+                    onClick={() =>
+                      onAddToIgnoreClick(relativePath, isDirectory, hide)
+                    }
+                  >
+                    {t("filesTree.contextMenu.addToIgnore")}
+                  </Button>
+                ) : null}
+                <Button
+                  css={contextMenuItemStyle}
+                  icon={<ArrowTurnUpLeftIcon css={contextMenuIconStyle} />}
+                  variant="ghost"
+                  disabled={!hasChanges || isConflict}
+                  onClick={() => onRevertClick(fullPath, hide)}
+                >
+                  {t("revert.changes")}
+                </Button>
+
+                {isStaged ? (
+                  <Button
+                    css={contextMenuItemStyle}
+                    icon={<FileMinusIcon css={contextMenuIconStyle} />}
+                    variant="ghost"
+                    disabled={isConflict || isCommitting}
+                    onClick={() =>
+                      onUnstageClick(relativePath, isDirectory, hide)
+                    }
+                  >
+                    {t("unstage.changes")}
+                  </Button>
+                ) : (
+                  <Button
+                    css={contextMenuItemStyle}
+                    icon={<FilePlusIcon css={contextMenuIconStyle} />}
+                    variant="ghost"
+                    disabled={!hasChanges || isCommitting}
+                    onClick={() =>
+                      onStageClick(relativePath, isDirectory, hide)
+                    }
+                  >
+                    {t("stage.changes")}
+                  </Button>
+                )}
+              </>
+            )}
+          </div>
+        );
+      }}
+    </AttributeContextMenu>
+  );
+};

@@ -1,0 +1,380 @@
+// SPDX-FileCopyrightText: 2026 Epic Games, Inc.
+// SPDX-License-Identifier: MIT
+
+import { LoreBranchLocation } from "@lore-vcs/sdk/types/enums";
+import { configureStore } from "@reduxjs/toolkit";
+import { act, fireEvent, render } from "@testing-library/react";
+import { Provider } from "react-redux";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+
+import { RevisionsGraphConnected } from "./RevisionsGraphConnected";
+import { loreBranchListEnd } from "../../state/actions/branchList";
+import { frameBatchedNotificationsEnhancer } from "../../state/frameBatchedNotifications";
+import { createIPCMiddleware } from "../../state/middlewares/ipcMiddleware";
+import {
+  archivedBranchInfoReceived,
+  loreBranchListEntry,
+  visibleArchivedBranchesReceived,
+} from "../../state/slices/branchesSlice";
+import {
+  loreRevisionHistoryBatch,
+  revisionsForBranchLoaded,
+  setFocusTarget,
+  setPendingFocus,
+} from "../../state/slices/revisionsSlice";
+import { rootReducer } from "../../state/store";
+import { PlatformEventTag } from "../../types/platformEvents";
+import { createBranchStateController } from "../../utils/graph/branchStateController";
+import { GraphLayoutProviderConnected } from "../GraphLayoutProviderConnected/GraphLayoutProviderConnected";
+import { BranchStateControllerContext } from "../GraphViewport/BranchStateControllerContext";
+
+import type { IRevisionMetadata } from "../../state/actions/revisionHistory";
+import type { RootState } from "../../state/store";
+import type {
+  BranchLabelClickHandler,
+  SwitchBranchRequestHandler,
+} from "../../types/contextMenu";
+import type { IpcCallbackPayload } from "../../types/types";
+import type {
+  LoreBranchListEntryEventData,
+  LoreRevisionHistoryEntryEventData,
+} from "@lore-vcs/sdk/types/events";
+import type { Store } from "@reduxjs/toolkit";
+
+const branch = (
+  overrides: Partial<LoreBranchListEntryEventData>
+): LoreBranchListEntryEventData =>
+  ({
+    category: "",
+    latest: "",
+    stack: [],
+    creator: "user-1",
+    created: 1000,
+    isCurrent: false,
+    location: LoreBranchLocation.REMOTE,
+    archived: false,
+    ...overrides,
+  }) as unknown as LoreBranchListEntryEventData;
+
+const revision = (id: string, n: number, parent: string, branchId: string) => ({
+  event: {
+    revision: id,
+    revisionNumber: n,
+    parent: [parent, ""],
+  } as unknown as LoreRevisionHistoryEntryEventData,
+  metadata: {
+    branch: branchId,
+    timestamp: 1000 + n,
+    "committed-by": "user-1",
+  } as IRevisionMetadata,
+  location: LoreBranchLocation.REMOTE,
+});
+
+const makeStore = (
+  store: Store<RootState> = configureStore({ reducer: rootReducer })
+) => {
+  store.dispatch(
+    loreBranchListEntry(
+      branch({ id: "b1", name: "main", latest: "r2", isCurrent: true })
+    )
+  );
+  store.dispatch(
+    loreBranchListEntry(
+      branch({
+        id: "b3",
+        name: "feature",
+        latest: "r3",
+        stack: [{ branch: "b1", revision: "r1" }],
+        created: 1002,
+      })
+    )
+  );
+  store.dispatch(
+    loreRevisionHistoryBatch({
+      entries: [
+        revision("r1", 1, "", "b1"),
+        revision("r2", 2, "r1", "b1"),
+        revision("r3", 3, "r1", "b3"),
+      ],
+    })
+  );
+  store.dispatch(
+    archivedBranchInfoReceived(
+      branch({
+        id: "b2",
+        name: "archived-feature",
+        stack: [{ branch: "b1", revision: "r1" }],
+        created: 1001,
+        archived: true,
+      })
+    )
+  );
+  store.dispatch(visibleArchivedBranchesReceived({ branchIds: ["b2"] }));
+  return store;
+};
+
+const renderGraph = ({
+  onBranchLabelClick,
+  onSwitchBranchRequest,
+  fitNodesInViewport = vi.fn(),
+  store = makeStore(),
+}: {
+  onBranchLabelClick?: BranchLabelClickHandler;
+  onSwitchBranchRequest?: SwitchBranchRequestHandler;
+  fitNodesInViewport?: ReturnType<typeof vi.fn>;
+  store?: Store<RootState>;
+}) =>
+  render(
+    <Provider store={store}>
+      <BranchStateControllerContext.Provider
+        value={createBranchStateController()}
+      >
+        <GraphLayoutProviderConnected>
+          <svg>
+            <RevisionsGraphConnected
+              viewportDimensions={{ width: 800, height: 600 }}
+              viewport={{ x: 400, y: 300, scale: 1 }}
+              fitNodesInViewport={fitNodesInViewport}
+              setGraphBounds={vi.fn()}
+              onMenuTrigger={() => null}
+              onMenuStateChange={vi.fn()}
+              onSwitchBranchRequest={onSwitchBranchRequest}
+              onBranchLabelClick={onBranchLabelClick}
+            />
+          </svg>
+        </GraphLayoutProviderConnected>
+      </BranchStateControllerContext.Provider>
+    </Provider>
+  );
+
+// The label's hit area is the rect beside its text; the text itself ignores
+// pointer events.
+const labelHitTarget = (container: HTMLElement, name: string): Element => {
+  const texts = Array.from(container.querySelectorAll("text"));
+  // Exact first: "feature" is also a substring of "archived-feature".
+  const text =
+    texts.find((el) => el.textContent === name) ??
+    texts.find((el) => el.textContent?.includes(name));
+  const target = text?.parentElement?.querySelector(":scope > rect");
+  if (!target) throw new Error(`label for ${name} not found`);
+  return target;
+};
+
+const selectedLanes = (container: HTMLElement) =>
+  Array.from(
+    new Set(
+      Array.from(container.querySelectorAll("[data-selected]")).map((el) =>
+        el.getAttribute("data-branch-id")
+      )
+    )
+  );
+
+describe("RevisionsGraphConnected label click", () => {
+  beforeAll(() => {
+    Object.defineProperty(SVGElement.prototype, "getComputedTextLength", {
+      value: () => 40,
+      configurable: true,
+    });
+  });
+
+  it("a left-click on a label reports the branch and selects its lane without panning", () => {
+    const onBranchLabelClick = vi.fn();
+    const fitNodesInViewport = vi.fn();
+    const { container } = renderGraph({
+      onBranchLabelClick,
+      fitNodesInViewport,
+    });
+    const fitsBefore = fitNodesInViewport.mock.calls.length;
+
+    fireEvent.click(labelHitTarget(container, "feature"), { button: 0 });
+
+    expect(onBranchLabelClick).toHaveBeenCalledTimes(1);
+    expect(onBranchLabelClick).toHaveBeenCalledWith("b3");
+    expect(selectedLanes(container)).toEqual(["b3"]);
+    expect(fitNodesInViewport).toHaveBeenCalledTimes(fitsBefore);
+  });
+
+  it("selects a revealed archived branch's lane", () => {
+    const onBranchLabelClick = vi.fn();
+    const { container } = renderGraph({ onBranchLabelClick });
+
+    fireEvent.click(labelHitTarget(container, "archived-feature"), {
+      button: 0,
+    });
+
+    expect(onBranchLabelClick).toHaveBeenCalledWith("b2");
+    expect(selectedLanes(container)).toEqual(["b2"]);
+  });
+
+  it("drops a parked focus, so it cannot move the selection back when its revision arrives", () => {
+    const store = makeStore();
+    store.dispatch(setPendingFocus({ revisionId: "late", branchId: "b1" }));
+    const { container } = renderGraph({
+      onBranchLabelClick: vi.fn(),
+      store,
+    });
+
+    fireEvent.click(labelHitTarget(container, "feature"), { button: 0 });
+
+    expect(store.getState().revisionsSlice.pendingFocus).toBeNull();
+  });
+
+  it("ignores a non-primary button", () => {
+    const onBranchLabelClick = vi.fn();
+    const { container } = renderGraph({ onBranchLabelClick });
+
+    fireEvent.click(labelHitTarget(container, "feature"), { button: 1 });
+
+    expect(onBranchLabelClick).not.toHaveBeenCalled();
+    expect(selectedLanes(container)).toEqual([]);
+  });
+
+  it("selects nothing when the host passes no handler", () => {
+    const { container } = renderGraph({});
+
+    fireEvent.click(labelHitTarget(container, "feature"), { button: 0 });
+
+    expect(selectedLanes(container)).toEqual([]);
+  });
+
+  it("a double-click selects, then requests one switch, with no pan in between", () => {
+    const onBranchLabelClick = vi.fn();
+    const onSwitchBranchRequest = vi.fn();
+    const fitNodesInViewport = vi.fn();
+    const { container } = renderGraph({
+      onBranchLabelClick,
+      onSwitchBranchRequest,
+      fitNodesInViewport,
+    });
+    const fitsBefore = fitNodesInViewport.mock.calls.length;
+    const target = labelHitTarget(container, "feature");
+
+    fireEvent.click(target, { button: 0, detail: 1 });
+    fireEvent.click(target, { button: 0, detail: 2 });
+    fireEvent.doubleClick(target, { button: 0 });
+
+    expect(onBranchLabelClick).toHaveBeenCalledWith("b3");
+    expect(onSwitchBranchRequest).toHaveBeenCalledTimes(1);
+    expect(onSwitchBranchRequest).toHaveBeenCalledWith("b3");
+    expect(selectedLanes(container)).toEqual(["b3"]);
+    expect(fitNodesInViewport).toHaveBeenCalledTimes(fitsBefore);
+  });
+});
+
+describe("RevisionsGraphConnected label click against a throttled focus", () => {
+  beforeAll(() => {
+    Object.defineProperty(SVGElement.prototype, "getComputedTextLength", {
+      value: () => 40,
+      configurable: true,
+    });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  // A store with the real IPC middleware, so focusRevision platform events
+  // go through its throttle; the provider hands back the event sink.
+  const makeIpcStore = () => {
+    let emit: (payload: IpcCallbackPayload) => void = () => {};
+    const ipcProvider = {
+      send: vi.fn(),
+      on: (cb: (payload: IpcCallbackPayload) => void) => {
+        emit = cb;
+      },
+    };
+    const store = makeStore(
+      configureStore({
+        reducer: rootReducer,
+        middleware: (getDefaultMiddleware) =>
+          getDefaultMiddleware({
+            serializableCheck: false,
+            immutableCheck: false,
+            thunk: { extraArgument: { ipcProvider } },
+          }).concat(createIPCMiddleware(ipcProvider)),
+      })
+    );
+    for (const branchId of ["b1", "b3"]) {
+      store.dispatch(
+        revisionsForBranchLoaded({
+          location: LoreBranchLocation.REMOTE,
+          branchId,
+        })
+      );
+    }
+    for (const location of [
+      LoreBranchLocation.LOCAL,
+      LoreBranchLocation.REMOTE,
+    ])
+      store.dispatch(loreBranchListEnd({ location } as never));
+    const focus = (branchId: string, revisionId: string) =>
+      act(() => {
+        emit({
+          commandId: "focus",
+          commandName: "platform:event",
+          event: JSON.stringify({
+            tagName: PlatformEventTag.FOCUS_REVISION,
+            data: { branchId, revisionId },
+          }),
+        });
+      });
+    return { store, focus };
+  };
+
+  it("a label click cancels a focus still queued in the throttle window", () => {
+    vi.useFakeTimers();
+    const { store, focus } = makeIpcStore();
+    const fitNodesInViewport = vi.fn();
+    const { container } = renderGraph({
+      onBranchLabelClick: vi.fn(),
+      fitNodesInViewport,
+      store,
+    });
+
+    focus("b1", "r2");
+    expect(selectedLanes(container)).toEqual(["b1"]);
+    focus("b1", "r1");
+
+    fireEvent.click(labelHitTarget(container, "feature"), { button: 0 });
+    const fitsAfterClick = fitNodesInViewport.mock.calls.length;
+    act(() => {
+      vi.advanceTimersByTime(150);
+    });
+
+    expect(selectedLanes(container)).toEqual(["b3"]);
+    expect(fitNodesInViewport).toHaveBeenCalledTimes(fitsAfterClick);
+  });
+
+  // The real store notifies subscribers once per animation frame, so a focus
+  // target can sit in state for a frame before the graph renders and consumes it.
+  it("a label click supersedes a focus target the graph has not rendered yet", () => {
+    vi.useFakeTimers();
+    const store = makeStore(
+      configureStore({
+        reducer: rootReducer,
+        enhancers: (getDefaultEnhancers) =>
+          getDefaultEnhancers().concat(frameBatchedNotificationsEnhancer),
+      })
+    );
+    const fitNodesInViewport = vi.fn();
+    const { container } = renderGraph({
+      onBranchLabelClick: vi.fn(),
+      fitNodesInViewport,
+      store,
+    });
+    act(() => {
+      vi.runOnlyPendingTimers();
+    });
+
+    store.dispatch(setFocusTarget({ revisionId: "r2", branchId: "b1" }));
+    fireEvent.click(labelHitTarget(container, "feature"), { button: 0 });
+    const fitsAfterClick = fitNodesInViewport.mock.calls.length;
+    act(() => {
+      vi.runOnlyPendingTimers();
+    });
+
+    expect(selectedLanes(container)).toEqual(["b3"]);
+    expect(fitNodesInViewport).toHaveBeenCalledTimes(fitsAfterClick);
+    expect(store.getState().revisionsSlice.focusTarget).toBeNull();
+  });
+});

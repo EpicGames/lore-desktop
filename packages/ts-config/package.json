@@ -1,0 +1,13 @@
+{
+  "name": "@lore-vcs/ts-config",
+  "version": "1.0.0",
+  "description": "shared typescript configs, and shared tslib dependency",
+  "license": "MIT",
+  "private": true,
+  "dependencies": {
+    "tslib": "^2.6.2"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.3"
+  }
+}

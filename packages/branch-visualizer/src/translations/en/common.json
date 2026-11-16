@@ -1,0 +1,20 @@
+{
+  "error.title": "Error",
+  "error.reload": "Reload",
+  "loading.fetchingBranches": "Fetching branches...",
+  "loading.branchesProgress": "Loading branches {{current}} / {{total}}",
+  "loading.branchesUpdating": "Updating branches {{current}} / {{total}}",
+  "loading.parentsResolving": "Resolving history… {{done}}/{{total}}",
+  "loading.ariaLabel": "Loading",
+  "graph.noRevisions": "No revisions yet. Check-in your changes and create your first revision.",
+  "graph.unknownBranch": "Unknown branch",
+  "graph.unknownUser": "Unknown user",
+  "zoomControls.zoomIn": "Zoom in",
+  "zoomControls.zoomInDisabled": "Maximum zoom reached",
+  "zoomControls.zoomOut": "Zoom out",
+  "zoomControls.zoomOutDisabled": "Minimum zoom reached",
+  "zoomControls.graphFitsInView": "The entire graph already fits in the view",
+  "zoomControls.focusRevision": "Focus on revision",
+  "archive.displayName": "archived_{{name}}",
+  "dateAxis.weekOf": "Week of {{date}}"
+}

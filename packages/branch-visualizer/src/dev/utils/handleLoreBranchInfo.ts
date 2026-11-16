@@ -1,0 +1,46 @@
+// SPDX-FileCopyrightText: 2026 Epic Games, Inc.
+// SPDX-License-Identifier: MIT
+
+import { LoreEventTag } from "@lore-vcs/sdk/types/enums";
+
+import { getActiveFixture } from "./fixtures/registry.js";
+import { send, sendComplete } from "./mockBridge";
+
+interface ILoreBranchInfoCommandArgs {
+  Branch?: string;
+}
+
+export const handleLoreBranchInfo = (correlationId: string, args: string) => {
+  const { branches: mockBranches } = getActiveFixture();
+  const parsed = JSON.parse(args || "{}") as ILoreBranchInfoCommandArgs;
+  const branchId = parsed.Branch;
+  if (!branchId) {
+    sendComplete(correlationId, 1);
+    return;
+  }
+
+  const branch = mockBranches[branchId];
+  if (branch) {
+    send(correlationId, {
+      tag: LoreEventTag.BRANCH_INFO,
+      tagName: "branchInfo",
+      data: {
+        id: branch.id,
+        name: branch.name,
+        category: branch.category,
+        latest: branch.latest,
+        latestRemote: branch.latestRemote,
+        parent: branch.parentId,
+        branchPoint: branch.branchPoint,
+        creator: branch.createdBy.id,
+        created: branch.createdAt,
+        stack: branch.parentId
+          ? [{ branch: branch.parentId, revision: branch.branchPoint }]
+          : [],
+        archived: branch.deleted ?? false,
+      },
+    });
+  }
+
+  sendComplete(correlationId);
+};

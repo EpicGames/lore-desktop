@@ -1,0 +1,103 @@
+name: Bug report
+description: Report a defect in Lore Desktop
+labels: [bug, needs-triage]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please search existing issues first. Bugs in the Lore CLI, Lore Server, or a
+        Lore SDK belong in the [Lore issue tracker](https://github.com/EpicGames/lore/issues).
+        To report a security vulnerability, follow SECURITY.md instead of opening an issue.
+  - type: input
+    id: version
+    attributes:
+      label: Lore Desktop version
+      description: Open the settings menu and select **About / Updates**, or use the version in the installer's file name.
+      placeholder: 0.12.1
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: Installation method
+      options:
+        - Windows installer
+        - macOS disk image
+        - Linux AppImage
+        - Linux snap
+        - Linux deb
+        - Linux Flatpak
+        - Built from source
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system / architecture
+      options:
+        - Windows -- x64
+        - macOS -- Apple silicon
+        - Linux -- x64
+        - Linux -- Arm64
+        - Other
+    validations:
+      required: true
+  - type: dropdown
+    id: repository
+    attributes:
+      label: Repository type
+      description: Local-only repositories have no server; server repositories were cloned from or push to a Lore server.
+      options:
+        - Local-only repository
+        - Repository on a Lore server
+        - Happens without a repository open
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: >
+        The screens you visited and what you selected, in order. Helpful detail: does it
+        reproduce in a new repository, and on the latest release? For problems with
+        clone, sync, or push, note your network environment (VPN, proxy, firewall).
+      placeholder: |
+        1. Open the Branches tab and select List view
+        2. Select New Branch
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs actual behavior
+      description: What did you expect to happen, and what happened instead? Add a screenshot if it helps.
+    validations:
+      required: false
+  - type: textarea
+    id: plugins
+    attributes:
+      label: Plugins
+      description: >
+        List the plugins shown in **Plugins** (settings menu), with their versions and
+        whether they're enabled. Does the bug still happen with non-bundled plugins disabled?
+    validations:
+      required: false
+  - type: input
+    id: regression
+    attributes:
+      label: Regression?
+      description: Did this work in an earlier version of Lore Desktop? If so, which one?
+    validations:
+      required: false
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs or output
+      description: >
+        Expand the Console panel at the bottom of the window and copy the events around the
+        failure. Logs can contain repository paths, file names, and commit messages; redact
+        anything sensitive before posting. This is rendered as code automatically.
+      render: shell
+    validations:
+      required: false

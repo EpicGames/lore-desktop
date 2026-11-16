@@ -1,0 +1,2026 @@
+// SPDX-FileCopyrightText: 2026 Epic Games, Inc.
+// SPDX-License-Identifier: MIT
+
+import { mkdirSync, mkdtempSync, rmSync } from "fs";
+import { tmpdir } from "os";
+import path from "path";
+
+import { lore } from "@lore-vcs/sdk";
+import { LoreEventTag, LoreLogLevel } from "@lore-vcs/sdk/types/enums";
+import { ipcEvent } from "@shared/ipcEvents";
+import { isCancellable } from "@shared/loreWorker";
+import log from "electron-log";
+
+import { initLoreIPC } from "./lore";
+import { createTmpFilesDir, removeTmpFilesDir } from "../fs/tmpFilesDir";
+import { LORE_COMMAND_NAMES } from "../lore-allowlist";
+import { broadCastEventToViews } from "../utils/broadcastEventToViews";
+import {
+  clearInProgressCommands,
+  getInProgressCommands,
+  recordCommandEvents,
+  trackCommandStart,
+} from "../utils/inProgressCommands";
+
+import type { InvokeArguments, LoreInvokeResult } from "@shared/invoke";
+import type { IpcMainInvokeEvent } from "electron";
+
+// Mock external deps
+vi.mock("@lore-vcs/sdk", () => ({
+  lore: {
+    logConfigure: vi.fn(),
+    shutdown: vi.fn(),
+  },
+}));
+
+vi.mock("electron", () => ({
+  app: { getPath: () => "/tmp/logs" },
+}));
+
+vi.mock("electron-log", () => ({
+  default: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+}));
+
+vi.mock("../utils/broadcastEventToViews", () => ({
+  broadCastEventToViews: vi.fn(),
+}));
+
+const { runInWorkerMock, cancelMock, recycleWorkersMock } = vi.hoisted(() => ({
+  runInWorkerMock: vi.fn(),
+  cancelMock: vi.fn(),
+  recycleWorkersMock: vi.fn(),
+}));
+
+vi.mock("./loreWorkerManager", () => ({
+  runInWorker: runInWorkerMock,
+  cancel: cancelMock,
+  recycleWorkers: recycleWorkersMock,
+  shutdownLoreWorker: vi.fn(),
+  warmupLoreWorker: vi.fn(),
+}));
+
+const { beginCloneAttemptMock, endCloneAttemptMock } = vi.hoisted(() => ({
+  beginCloneAttemptMock: vi.fn(),
+  endCloneAttemptMock: vi.fn(),
+}));
+
+vi.mock("../fs/cloneTargets", () => ({
+  beginCloneAttempt: beginCloneAttemptMock,
+  endCloneAttempt: endCloneAttemptMock,
+}));
+
+const { admitAfterLoreSuccessMock, claimParentCapabilityMock } = vi.hoisted(
+  () => ({
+    admitAfterLoreSuccessMock: vi.fn(),
+    claimParentCapabilityMock: vi.fn(() => false),
+  })
+);
+
+vi.mock("../fs/repositoryRegistry", () => ({
+  admitAfterLoreSuccess: admitAfterLoreSuccessMock,
+  claimParentCapability: claimParentCapabilityMock,
+}));
+
+// A real directory carrying a repository marker: main's loaded repository for
+// every handler mounted below. It has to exist on disk because the invoke gate
+// refuses a renderer-targeted call (auth*, repositoryStatus) whose root is not
+// a repository, and a pinned call whose root is not the loaded one.
+const loadedRoot = mkdtempSync(path.join(tmpdir(), "lore-invoke-root-"));
+mkdirSync(path.join(loadedRoot, ".lore"), { recursive: true });
+const getLoadedRoot = () => loadedRoot;
+
+afterAll(() => {
+  rmSync(loadedRoot, { recursive: true, force: true });
+});
+
+const { writeViewFileMock, cleanupViewFileMock } = vi.hoisted(() => ({
+  writeViewFileMock: vi.fn(),
+  cleanupViewFileMock: vi.fn(),
+}));
+
+vi.mock("./viewFile", () => ({
+  writeViewFile: writeViewFileMock,
+  cleanupViewFile: cleanupViewFileMock,
+}));
+
+// Helpers
+function makeArgs(overrides: Partial<InvokeArguments> = {}): InvokeArguments {
+  return {
+    commandId: "cmd-1",
+    // branchInfo: a read isCancellable keeps in-process, so these tests
+    // exercise the in-process streaming path. Worker routing has its own
+    // describe below.
+    loreLibCall: "branchInfo" as InvokeArguments["loreLibCall"],
+    loreLibArgs: {},
+    repositoryPath: loadedRoot,
+    ...overrides,
+  };
+}
+
+let nextViewId = 1;
+
+function makeSender() {
+  return { id: nextViewId++, isDestroyed: () => false, send: vi.fn() };
+}
+
+function makeIpcEvent(sender = makeSender()): IpcMainInvokeEvent {
+  return { sender } as unknown as IpcMainInvokeEvent;
+}
+
+// Produce an async iterable from an array of events.
+async function* asyncIterFromEvents(
+  events: Array<{ tag: string; data: Record<string, unknown> }>
+) {
+  for (const e of events) {
+    yield e;
+  }
+}
+
+// Produce an async iterable that throws on first iteration.
+function throwingAsyncIter(error: Error) {
+  return {
+    [Symbol.asyncIterator]() {
+      return this;
+    },
+    next() {
+      return Promise.reject(error);
+    },
+  };
+}
+
+describe("initLoreIPC", () => {
+  let ipcMain: {
+    handle: ReturnType<typeof vi.fn>;
+    on: ReturnType<typeof vi.fn>;
+  };
+  let broadcastFn: ReturnType<typeof vi.fn>;
+  let handler: (
+    event: IpcMainInvokeEvent,
+    args: InvokeArguments
+  ) => Promise<LoreInvokeResult>;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+
+    broadcastFn = vi.fn();
+    vi.mocked(broadCastEventToViews).mockReturnValue(broadcastFn);
+
+    ipcMain = { handle: vi.fn(), on: vi.fn() };
+
+    initLoreIPC(
+      ipcMain as unknown as Electron.IpcMain,
+      () => [],
+      getLoadedRoot
+    );
+
+    // Extract the handler registered for LORE_INVOKE
+    handler = ipcMain.handle.mock.calls[0][1];
+  });
+
+  describe("credential-store changes recycle the long-lived workers", () => {
+    it.each([
+      "authLoginInteractive",
+      "authLoginWithToken",
+      "authLogout",
+      "authClear",
+    ])("recycles the workers after %s", async (loreLibCall) => {
+      vi.mocked(lore)[loreLibCall] = vi.fn().mockReturnValue({
+        asyncIter: () => asyncIterFromEvents([]),
+      });
+
+      await handler(
+        makeIpcEvent(),
+        makeArgs({ loreLibCall: loreLibCall as never })
+      );
+
+      expect(recycleWorkersMock).toHaveBeenCalledTimes(1);
+    });
+
+    // A failed login can still have written a token.
+    it("recycles even when the login stream throws", async () => {
+      vi.mocked(lore).authLoginInteractive = vi.fn().mockReturnValue({
+        asyncIter: () => throwingAsyncIter(new Error("boom")),
+      });
+
+      await handler(
+        makeIpcEvent(),
+        makeArgs({ loreLibCall: "authLoginInteractive" as never })
+      );
+
+      expect(recycleWorkersMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("leaves the workers alone for calls that do not touch credentials", async () => {
+      vi.mocked(lore).branchInfo = vi.fn().mockReturnValue({
+        asyncIter: () => asyncIterFromEvents([]),
+      });
+
+      await handler(makeIpcEvent(), makeArgs());
+
+      expect(recycleWorkersMock).not.toHaveBeenCalled();
+    });
+  });
+
+  it("sends LORE_EVENT to the caller via event.sender.send", async () => {
+    const sender = makeSender();
+    const event = makeIpcEvent(sender);
+    const args = makeArgs();
+
+    const events = [{ tag: LoreEventTag.COMPLETE, data: { status: 0 } }];
+    vi.mocked(lore).branchInfo = vi.fn().mockReturnValue({
+      asyncIter: () => asyncIterFromEvents(events),
+    });
+
+    await handler(event, args);
+
+    expect(sender.send).toHaveBeenCalledWith(ipcEvent.LORE_EVENT, {
+      commandId: "cmd-1",
+      events,
+    });
+  });
+
+  it("does NOT broadcast LORE_EVENT to all views", async () => {
+    const sender = makeSender();
+    const event = makeIpcEvent(sender);
+    const args = makeArgs();
+
+    const events = [{ tag: LoreEventTag.COMPLETE, data: { status: 0 } }];
+    vi.mocked(lore).branchInfo = vi.fn().mockReturnValue({
+      asyncIter: () => asyncIterFromEvents(events),
+    });
+
+    await handler(event, args);
+
+    // broadcast should be called for LORE_INVOKE and LORE_INVOKE_END, not LORE_EVENT
+    for (const [channel] of broadcastFn.mock.calls) {
+      expect(channel).not.toBe(ipcEvent.LORE_EVENT);
+    }
+  });
+
+  it("also sends LORE_EVENT to other broadcasting views (e.g. console when expanded)", async () => {
+    const sender = makeSender();
+    const event = makeIpcEvent(sender);
+    const consoleView = makeSender();
+    const args = makeArgs();
+
+    const events = [{ tag: LoreEventTag.COMPLETE, data: { status: 0 } }];
+    vi.mocked(lore).branchInfo = vi.fn().mockReturnValue({
+      asyncIter: () => asyncIterFromEvents(events),
+    });
+
+    // getBroadcastingViews returns the caller plus the console view (expanded).
+    const localIpcMain = { handle: vi.fn(), on: vi.fn() };
+    initLoreIPC(
+      localIpcMain as unknown as Electron.IpcMain,
+      () => [
+        sender as unknown as Electron.WebContents,
+        consoleView as unknown as Electron.WebContents,
+      ],
+      getLoadedRoot
+    );
+    const localHandler = localIpcMain.handle.mock.calls[0][1];
+
+    await localHandler(event, args);
+
+    // Caller gets exactly one copy (no double-send despite being in the list).
+    expect(sender.send).toHaveBeenCalledTimes(1);
+    // Console view gets its own copy.
+    expect(consoleView.send).toHaveBeenCalledWith(ipcEvent.LORE_EVENT, {
+      commandId: "cmd-1",
+      events,
+    });
+  });
+
+  it("does NOT send LORE_EVENT to the console when collapsed (no extra views)", async () => {
+    const sender = makeSender();
+    const event = makeIpcEvent(sender);
+    const args = makeArgs();
+
+    const events = [{ tag: LoreEventTag.COMPLETE, data: { status: 0 } }];
+    vi.mocked(lore).branchInfo = vi.fn().mockReturnValue({
+      asyncIter: () => asyncIterFromEvents(events),
+    });
+
+    // Collapsed: getBroadcastingViews returns only the caller.
+    const localIpcMain = { handle: vi.fn(), on: vi.fn() };
+    initLoreIPC(
+      localIpcMain as unknown as Electron.IpcMain,
+      () => [sender as unknown as Electron.WebContents],
+      getLoadedRoot
+    );
+    const localHandler = localIpcMain.handle.mock.calls[0][1];
+
+    await localHandler(event, args);
+
+    // Caller still gets exactly one copy, nothing duplicated.
+    expect(sender.send).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not abort status synthesis when a send throws mid-stream (TOCTOU)", async () => {
+    // sender passes isDestroyed() but throws on send — simulating the window
+    // being torn down between the check and the send. safeSend must swallow it
+    // so the stream still drains and the real COMPLETE status is synthesized.
+    const sender = {
+      id: nextViewId++,
+      isDestroyed: () => false,
+      send: vi.fn().mockImplementation(() => {
+        throw new Error("Render frame was disposed before WebContents.send");
+      }),
+    };
+    const event = makeIpcEvent(
+      sender as unknown as ReturnType<typeof makeSender>
+    );
+    const args = makeArgs();
+
+    vi.mocked(lore).branchInfo = vi.fn().mockReturnValue({
+      asyncIter: () =>
+        asyncIterFromEvents([
+          { tag: "BRANCH_LIST_ENTRY" as LoreEventTag, data: { name: "main" } },
+          { tag: LoreEventTag.COMPLETE, data: { status: 0 } },
+        ]),
+    });
+
+    const result = await handler(event, args);
+
+    // Throwing send is swallowed; terminal status is still synthesized.
+    expect(result).toEqual({ status: 0, errorMessage: undefined });
+  });
+
+  it("skips destroyed broadcasting views when sending LORE_EVENT", async () => {
+    const sender = makeSender();
+    const event = makeIpcEvent(sender);
+    const destroyedView = {
+      id: 999,
+      isDestroyed: () => true,
+      send: vi.fn(),
+    };
+    const args = makeArgs();
+
+    const events = [{ tag: LoreEventTag.COMPLETE, data: { status: 0 } }];
+    vi.mocked(lore).branchInfo = vi.fn().mockReturnValue({
+      asyncIter: () => asyncIterFromEvents(events),
+    });
+
+    const localIpcMain = { handle: vi.fn(), on: vi.fn() };
+    initLoreIPC(
+      localIpcMain as unknown as Electron.IpcMain,
+      () => [
+        sender as unknown as Electron.WebContents,
+        destroyedView as unknown as Electron.WebContents,
+      ],
+      getLoadedRoot
+    );
+    const localHandler = localIpcMain.handle.mock.calls[0][1];
+
+    await localHandler(event, args);
+
+    expect(destroyedView.send).not.toHaveBeenCalled();
+  });
+
+  it("broadcasts LORE_INVOKE and LORE_INVOKE_END to all views", async () => {
+    const sender = makeSender();
+    const event = makeIpcEvent(sender);
+    const args = makeArgs();
+
+    vi.mocked(lore).branchInfo = vi.fn().mockReturnValue({
+      asyncIter: () =>
+        asyncIterFromEvents([
+          { tag: LoreEventTag.COMPLETE, data: { status: 0 } },
+        ]),
+    });
+
+    await handler(event, args);
+
+    const broadcastChannels = broadcastFn.mock.calls.map(
+      ([channel]: [string]) => channel
+    );
+    expect(broadcastChannels).toContain(ipcEvent.LORE_INVOKE);
+    expect(broadcastChannels).toContain(ipcEvent.LORE_INVOKE_END);
+  });
+
+  it("includes metadata in event payload when present", async () => {
+    const sender = makeSender();
+    const event = makeIpcEvent(sender);
+    const args = makeArgs({ metadata: { source: "test" } });
+
+    const events = [{ tag: LoreEventTag.COMPLETE, data: { status: 0 } }];
+    vi.mocked(lore).branchInfo = vi.fn().mockReturnValue({
+      asyncIter: () => asyncIterFromEvents(events),
+    });
+
+    await handler(event, args);
+
+    expect(sender.send).toHaveBeenCalledWith(ipcEvent.LORE_EVENT, {
+      commandId: "cmd-1",
+      events,
+      metadata: { source: "test" },
+    });
+  });
+
+  it("synthesizes status from COMPLETE event", async () => {
+    const sender = makeSender();
+    const event = makeIpcEvent(sender);
+    const args = makeArgs();
+
+    vi.mocked(lore).branchInfo = vi.fn().mockReturnValue({
+      asyncIter: () =>
+        asyncIterFromEvents([
+          { tag: LoreEventTag.COMPLETE, data: { status: 0 } },
+        ]),
+    });
+
+    const result = await handler(event, args);
+    expect(result).toEqual({ status: 0, errorMessage: undefined });
+  });
+
+  it("prefers ERROR-level LOG over ERROR.errorInner", async () => {
+    const sender = makeSender();
+    const event = makeIpcEvent(sender);
+    const args = makeArgs();
+
+    vi.mocked(lore).branchInfo = vi.fn().mockReturnValue({
+      asyncIter: () =>
+        asyncIterFromEvents([
+          {
+            tag: LoreEventTag.ERROR,
+            data: { errorInner: "inner error" },
+          },
+          {
+            tag: LoreEventTag.LOG,
+            data: { level: LoreLogLevel.ERROR, message: "richer log error" },
+          },
+          { tag: LoreEventTag.COMPLETE, data: { status: 1 } },
+        ]),
+    });
+
+    const result = await handler(event, args);
+    expect(result).toEqual({ status: 1, errorMessage: "richer log error" });
+  });
+
+  it("falls back to ERROR.errorInner when no ERROR-level LOG", async () => {
+    const sender = makeSender();
+    const event = makeIpcEvent(sender);
+    const args = makeArgs();
+
+    vi.mocked(lore).branchInfo = vi.fn().mockReturnValue({
+      asyncIter: () =>
+        asyncIterFromEvents([
+          {
+            tag: LoreEventTag.ERROR,
+            data: { errorInner: "inner error" },
+          },
+          { tag: LoreEventTag.COMPLETE, data: { status: 1 } },
+        ]),
+    });
+
+    const result = await handler(event, args);
+    expect(result).toEqual({ status: 1, errorMessage: "inner error" });
+  });
+
+  it("strips variant suffix from ERROR-level LOG messages", async () => {
+    const sender = makeSender();
+    const event = makeIpcEvent(sender);
+    const args = makeArgs();
+
+    vi.mocked(lore).branchInfo = vi.fn().mockReturnValue({
+      asyncIter: () =>
+        asyncIterFromEvents([
+          {
+            tag: LoreEventTag.LOG,
+            data: {
+              level: LoreLogLevel.ERROR,
+              message: "error msg | Variant(details)",
+            },
+          },
+          { tag: LoreEventTag.COMPLETE, data: { status: 1 } },
+        ]),
+    });
+
+    const result = await handler(event, args);
+    expect(result.errorMessage).toBe("error msg");
+  });
+
+  it("returns failure status when stream terminates abnormally", async () => {
+    const sender = makeSender();
+    const event = makeIpcEvent(sender);
+    const args = makeArgs();
+
+    vi.mocked(lore).branchInfo = vi.fn().mockReturnValue({
+      asyncIter: () => throwingAsyncIter(new Error("stream crash")),
+    });
+
+    const result = await handler(event, args);
+    expect(result.status).toBe(1);
+  });
+
+  it("still broadcasts LORE_INVOKE_END on abnormal termination", async () => {
+    const sender = makeSender();
+    const event = makeIpcEvent(sender);
+    const args = makeArgs();
+
+    vi.mocked(lore).branchInfo = vi.fn().mockReturnValue({
+      asyncIter: () => throwingAsyncIter(new Error("stream crash")),
+    });
+
+    await handler(event, args);
+
+    const broadcastChannels = broadcastFn.mock.calls.map(
+      ([channel]: [string]) => channel
+    );
+    expect(broadcastChannels).toContain(ipcEvent.LORE_INVOKE_END);
+  });
+
+  it("throws on missing loreLibCall", async () => {
+    const event = makeIpcEvent();
+    const args = makeArgs({
+      loreLibCall: "" as InvokeArguments["loreLibCall"],
+    });
+
+    await expect(handler(event, args)).rejects.toThrow("Invalid lore method");
+  });
+
+  describe("command allow-list", () => {
+    let onCommandStart: ReturnType<typeof vi.fn>;
+    let gatedHandler: typeof handler;
+    const sdkMembers = [
+      "storageGetFile",
+      "storagePutFile",
+      "repositoryDelete",
+      "logConfigure",
+      "shutdown",
+    ];
+
+    beforeEach(() => {
+      onCommandStart = vi.fn();
+      const localIpcMain = { handle: vi.fn(), on: vi.fn() };
+      initLoreIPC(
+        localIpcMain as unknown as Electron.IpcMain,
+        () => [],
+        getLoadedRoot,
+        onCommandStart
+      );
+      gatedHandler = localIpcMain.handle.mock.calls[0][1];
+      // initLoreIPC calls logConfigure itself; only calls after this count.
+      for (const name of sdkMembers) {
+        vi.mocked(lore)[name] = vi.fn().mockReturnValue({
+          asyncIter: () => asyncIterFromEvents([]),
+        });
+      }
+      vi.mocked(log.info).mockClear();
+    });
+
+    it.each<[string, unknown]>([
+      ...sdkMembers.map((name): [string, unknown] => [name, name]),
+      ["constructor", "constructor"],
+      ["__proto__", "__proto__"],
+      ["an unknown name", "notARealLoreCommand"],
+      ["a non-string", { toString: () => "branchInfo" }],
+      ["an empty name", ""],
+    ])("refuses %s before any side effect", async (_label, loreLibCall) => {
+      await expect(
+        gatedHandler(
+          makeIpcEvent(),
+          makeArgs({ loreLibCall: loreLibCall as never })
+        )
+      ).rejects.toThrow("Invalid lore method");
+
+      for (const name of sdkMembers) {
+        expect(vi.mocked(lore)[name]).not.toHaveBeenCalled();
+      }
+      expect(broadcastFn).not.toHaveBeenCalled();
+      expect(onCommandStart).not.toHaveBeenCalled();
+      expect(runInWorkerMock).not.toHaveBeenCalled();
+      expect(beginCloneAttemptMock).not.toHaveBeenCalled();
+      expect(log.info).not.toHaveBeenCalled();
+      expect(log.warn).toHaveBeenCalledWith(
+        expect.stringContaining("Refused lore invoke")
+      );
+    });
+
+    it("names the refused call in the warning", async () => {
+      await expect(
+        gatedHandler(
+          makeIpcEvent(),
+          makeArgs({ loreLibCall: "storageGetFile" as never })
+        )
+      ).rejects.toThrow();
+
+      expect(log.warn).toHaveBeenCalledWith(
+        expect.stringContaining('"storageGetFile"')
+      );
+    });
+  });
+
+  it("overrides a renderer-supplied repositoryPath on the global args", async () => {
+    const sdkCall = vi.fn().mockReturnValue({
+      asyncIter: () =>
+        asyncIterFromEvents([
+          { tag: LoreEventTag.COMPLETE, data: { status: 0 } },
+        ]),
+    });
+    vi.mocked(lore).branchInfo = sdkCall;
+
+    await handler(
+      makeIpcEvent(),
+      makeArgs({
+        loreGlobalArgs: {
+          repositoryPath: "/evil",
+        } as InvokeArguments["loreGlobalArgs"],
+      })
+    );
+
+    expect(sdkCall.mock.calls[0][0].repositoryPath).toBe(loadedRoot);
+  });
+
+  // "" is never a real path, and the native binding would search for it from
+  // the process cwd (the install dir when packaged) and log a spurious
+  // "Repository not found".
+  // authUserInfo: an in-process call the gate lets run with no repository.
+  it("normalizes an empty repositoryPath to undefined", async () => {
+    const sdkCall = vi.fn().mockReturnValue({
+      asyncIter: () =>
+        asyncIterFromEvents([
+          { tag: LoreEventTag.COMPLETE, data: { status: 0 } },
+        ]),
+    });
+    vi.mocked(lore).authUserInfo = sdkCall;
+
+    await handler(
+      makeIpcEvent(),
+      makeArgs({
+        loreLibCall: "authUserInfo" as InvokeArguments["loreLibCall"],
+        repositoryPath: "",
+      })
+    );
+
+    expect(sdkCall.mock.calls[0][0].repositoryPath).toBeUndefined();
+  });
+
+  it("calls onCommandStart and onCommandEnd callbacks", async () => {
+    vi.clearAllMocks();
+
+    const onCommandStart = vi.fn();
+    const onCommandEnd = vi.fn();
+    broadcastFn = vi.fn();
+    vi.mocked(broadCastEventToViews).mockReturnValue(broadcastFn);
+
+    const localIpcMain = { handle: vi.fn(), on: vi.fn() };
+    initLoreIPC(
+      localIpcMain as unknown as Electron.IpcMain,
+      () => [],
+      getLoadedRoot,
+      onCommandStart,
+      onCommandEnd
+    );
+
+    const localHandler = localIpcMain.handle.mock.calls[0][1];
+    const sender = makeSender();
+    const event = makeIpcEvent(sender);
+    const args = makeArgs();
+
+    vi.mocked(lore).branchInfo = vi.fn().mockReturnValue({
+      asyncIter: () =>
+        asyncIterFromEvents([
+          { tag: LoreEventTag.COMPLETE, data: { status: 0 } },
+        ]),
+    });
+
+    await localHandler(event, args);
+
+    expect(onCommandStart).toHaveBeenCalledWith(args);
+    expect(onCommandEnd).toHaveBeenCalledWith("cmd-1");
+  });
+
+  it("coalesces a whole stream into ONE ordered batch message", async () => {
+    const sender = makeSender();
+    const event = makeIpcEvent(sender);
+    const args = makeArgs();
+
+    const events = [
+      { tag: "BRANCH_LIST_BEGIN" as LoreEventTag, data: {} },
+      { tag: "BRANCH_LIST_ENTRY" as LoreEventTag, data: { name: "main" } },
+      { tag: "BRANCH_LIST_END" as LoreEventTag, data: {} },
+      { tag: LoreEventTag.COMPLETE, data: { status: 0 } },
+    ];
+    vi.mocked(lore).branchInfo = vi.fn().mockReturnValue({
+      asyncIter: () => asyncIterFromEvents(events),
+    });
+
+    await handler(event, args);
+
+    expect(sender.send).toHaveBeenCalledTimes(1);
+    expect(sender.send).toHaveBeenCalledWith(ipcEvent.LORE_EVENT, {
+      commandId: "cmd-1",
+      events,
+    });
+  });
+
+  it("drops LOG noise from the caller batch but keeps it for the console", async () => {
+    const sender = makeSender();
+    const consoleView = makeSender();
+    const event = makeIpcEvent(sender);
+    const args = makeArgs();
+
+    const debugLog = {
+      tag: LoreEventTag.LOG,
+      data: { level: LoreLogLevel.DEBUG, message: "chatter", location: "x" },
+    };
+    const entry = {
+      tag: "BRANCH_LIST_ENTRY" as LoreEventTag,
+      data: { name: "main" },
+    };
+    const complete = { tag: LoreEventTag.COMPLETE, data: { status: 0 } };
+
+    vi.mocked(lore).branchInfo = vi.fn().mockReturnValue({
+      asyncIter: () => asyncIterFromEvents([debugLog, entry, complete]),
+    });
+
+    const localIpcMain = { handle: vi.fn(), on: vi.fn() };
+    initLoreIPC(
+      localIpcMain as unknown as Electron.IpcMain,
+      () => [
+        sender as unknown as Electron.WebContents,
+        consoleView as unknown as Electron.WebContents,
+      ],
+      getLoadedRoot
+    );
+    const localHandler = localIpcMain.handle.mock.calls[0][1];
+
+    await localHandler(event, args);
+
+    expect(sender.send).toHaveBeenCalledWith(ipcEvent.LORE_EVENT, {
+      commandId: "cmd-1",
+      events: [entry, complete],
+    });
+    expect(consoleView.send).toHaveBeenCalledWith(ipcEvent.LORE_EVENT, {
+      commandId: "cmd-1",
+      events: [debugLog, entry, complete],
+    });
+  });
+
+  it("keeps the LOG events renderer auth logic reads", async () => {
+    const sender = makeSender();
+    const event = makeIpcEvent(sender);
+    const args = makeArgs();
+
+    const grpcLog = {
+      tag: LoreEventTag.LOG,
+      data: {
+        level: LoreLogLevel.DEBUG,
+        message: "connecting",
+        location: "lore_transport::grpc::client",
+      },
+    };
+    const notAuthed = {
+      tag: LoreEventTag.LOG,
+      data: {
+        level: LoreLogLevel.INFO,
+        message: "Not authenticated",
+        location: "lorecore::error",
+      },
+    };
+    const complete = { tag: LoreEventTag.COMPLETE, data: { status: 0 } };
+
+    vi.mocked(lore).branchInfo = vi.fn().mockReturnValue({
+      asyncIter: () => asyncIterFromEvents([grpcLog, notAuthed, complete]),
+    });
+
+    await handler(event, args);
+
+    expect(sender.send).toHaveBeenCalledWith(ipcEvent.LORE_EVENT, {
+      commandId: "cmd-1",
+      events: [grpcLog, notAuthed, complete],
+    });
+  });
+
+  // The sync-progress toast is driven entirely off these three tags. They are
+  // non-LOG, so the caller filter must pass them through untouched — a filter
+  // that ever narrowed to an allowlist would silently leave the bar spinning.
+  it("delivers the sync-progress events a branch switch streams", async () => {
+    const sender = makeSender();
+    const event = makeIpcEvent(sender);
+    const args = makeArgs({
+      loreLibCall: "branchSwitch" as InvokeArguments["loreLibCall"],
+    });
+
+    const target = {
+      tag: "REVISION_SYNC_TARGET" as LoreEventTag,
+      data: { branchName: "main", targetRevisionNumber: 42 },
+    };
+    const progress = {
+      tag: "REVISION_SYNC_PROGRESS" as LoreEventTag,
+      data: {
+        fileUpdate: 3,
+        fileUpdateTotal: 10,
+        bytesUpdate: 30,
+        bytesUpdateTotal: 100,
+        discoveryComplete: true,
+      },
+    };
+    const switchEnd = {
+      tag: "BRANCH_SWITCH_END" as LoreEventTag,
+      data: { branch: {} },
+    };
+    const debugLog = {
+      tag: LoreEventTag.LOG,
+      data: {
+        level: LoreLogLevel.DEBUG,
+        message: "realizing",
+        location: "lorecore::sync",
+      },
+    };
+    const complete = { tag: LoreEventTag.COMPLETE, data: { status: 0 } };
+
+    vi.mocked(lore).branchSwitch = vi.fn().mockReturnValue({
+      asyncIter: () =>
+        asyncIterFromEvents([target, progress, debugLog, switchEnd, complete]),
+    });
+
+    await handler(event, args);
+
+    // One batch, LOG noise dropped, every progress event kept in order.
+    expect(sender.send).toHaveBeenCalledWith(ipcEvent.LORE_EVENT, {
+      commandId: "cmd-1",
+      events: [target, progress, switchEnd, complete],
+    });
+  });
+
+  // Acceptance: cold branchList sent 735 IPC messages (649 entries + 80 LOG +
+  // lifecycle). The 500-event cap is the only flush trigger when a stream
+  // drains in microtasks, so the count is deterministic here.
+  it("cuts a 729-event stream from 729 sends to 2 (>10x)", async () => {
+    const sender = makeSender();
+    const event = makeIpcEvent(sender);
+    const args = makeArgs();
+
+    const stream = [
+      ...Array.from({ length: 649 }, (_, i) => ({
+        tag: "BRANCH_LIST_ENTRY" as LoreEventTag,
+        data: { id: `b-${i}`, name: `b-${i}` },
+      })),
+      ...Array.from({ length: 79 }, (_, i) => ({
+        tag: LoreEventTag.LOG,
+        data: { level: LoreLogLevel.DEBUG, message: `log ${i}` },
+      })),
+      { tag: LoreEventTag.COMPLETE, data: { status: 0 } },
+    ];
+    vi.mocked(lore).branchInfo = vi.fn().mockReturnValue({
+      asyncIter: () => asyncIterFromEvents(stream),
+    });
+
+    await handler(event, args);
+
+    expect(sender.send).toHaveBeenCalledTimes(2);
+
+    // Identical final content: every event the caller is entitled to, in order.
+    const delivered = sender.send.mock.calls.flatMap(
+      ([, payload]: [string, { events: unknown[] }]) => payload.events
+    );
+    expect(delivered).toEqual(stream.filter((e) => e.tag !== LoreEventTag.LOG));
+  });
+
+  it("flushes the batch before broadcasting LORE_INVOKE_END", async () => {
+    const order: string[] = [];
+    const sender = {
+      id: nextViewId++,
+      isDestroyed: () => false,
+      send: vi.fn(() => order.push("events")),
+    };
+    const event = makeIpcEvent(
+      sender as unknown as ReturnType<typeof makeSender>
+    );
+    const args = makeArgs();
+
+    broadcastFn.mockImplementation((channel: string) => {
+      if (channel === ipcEvent.LORE_INVOKE_END) order.push("invoke-end");
+    });
+
+    vi.mocked(lore).branchInfo = vi.fn().mockReturnValue({
+      asyncIter: () =>
+        asyncIterFromEvents([
+          { tag: LoreEventTag.COMPLETE, data: { status: 0 } },
+        ]),
+    });
+
+    await handler(event, args);
+
+    expect(order).toEqual(["events", "invoke-end"]);
+  });
+});
+
+// ref 24760: the console is not a broadcasting view while collapsed, so a
+// command's events have to reach the replay buffer regardless — otherwise
+// expanding the console mid-branch-switch shows an empty row.
+describe("initLoreIPC — console replay buffer", () => {
+  let handler: (
+    event: IpcMainInvokeEvent,
+    args: InvokeArguments
+  ) => Promise<LoreInvokeResult>;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    clearInProgressCommands();
+    vi.mocked(broadCastEventToViews).mockReturnValue(vi.fn());
+
+    const ipcMain = { handle: vi.fn(), on: vi.fn() };
+    // No onCommandEnd: the assertions stand in for a replay requested while
+    // the command is still running, which is the reported case.
+    initLoreIPC(
+      ipcMain as unknown as Electron.IpcMain,
+      () => [],
+      getLoadedRoot,
+      trackCommandStart,
+      undefined,
+      recordCommandEvents
+    );
+    handler = ipcMain.handle.mock.calls[0][1];
+  });
+
+  it("records a collapsed console's missed events for the replay", async () => {
+    const events = [
+      { tag: "BRANCH_SWITCH_BEGIN" as LoreEventTag, data: {} },
+      { tag: "BRANCH_SWITCH_PROGRESS" as LoreEventTag, data: { done: 1 } },
+    ];
+    vi.mocked(lore).branchSwitch = vi.fn().mockReturnValue({
+      asyncIter: () => asyncIterFromEvents(events),
+    });
+
+    await handler(
+      makeIpcEvent(),
+      makeArgs({
+        loreLibCall: "branchSwitch" as InvokeArguments["loreLibCall"],
+      })
+    );
+
+    const [command] = getInProgressCommands();
+    expect(command.args.commandId).toBe("cmd-1");
+    expect(command.events).toEqual(events);
+  });
+
+  it("buffers the unfiltered batch, not just the caller-relevant events", async () => {
+    const debugLog = {
+      tag: LoreEventTag.LOG,
+      data: { level: LoreLogLevel.DEBUG, message: "chatter", location: "x" },
+    };
+    const complete = { tag: LoreEventTag.COMPLETE, data: { status: 0 } };
+    vi.mocked(lore).branchSwitch = vi.fn().mockReturnValue({
+      asyncIter: () => asyncIterFromEvents([debugLog, complete]),
+    });
+
+    await handler(
+      makeIpcEvent(),
+      makeArgs({
+        loreLibCall: "branchSwitch" as InvokeArguments["loreLibCall"],
+      })
+    );
+
+    expect(getInProgressCommands()[0].events).toEqual([debugLog, complete]);
+  });
+});
+
+// The worker-vs-in-process fork in initLoreIPC had no coverage of its own: the
+// tests above all exercise branchInfo, which isCancellable always routes
+// in-process. These pin the branch the cancel feature hinges on.
+describe("initLoreIPC — worker routing", () => {
+  let ipcMain: {
+    handle: ReturnType<typeof vi.fn>;
+    on: ReturnType<typeof vi.fn>;
+  };
+  let broadcastFn: ReturnType<typeof vi.fn>;
+  let handler: (
+    event: IpcMainInvokeEvent,
+    args: InvokeArguments
+  ) => Promise<LoreInvokeResult>;
+
+  // repositoryStatus with scan:true — the long filesystem scan, not the count.
+  function scanArgs(overrides: Partial<InvokeArguments> = {}): InvokeArguments {
+    return makeArgs({
+      loreLibCall: "repositoryStatus" as InvokeArguments["loreLibCall"],
+      loreLibArgs: { scan: true },
+      ...overrides,
+    });
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    broadcastFn = vi.fn();
+    vi.mocked(broadCastEventToViews).mockReturnValue(broadcastFn);
+    ipcMain = { handle: vi.fn(), on: vi.fn() };
+    initLoreIPC(
+      ipcMain as unknown as Electron.IpcMain,
+      () => [],
+      getLoadedRoot
+    );
+    handler = ipcMain.handle.mock.calls[0][1];
+  });
+
+  it("routes a scanning repositoryStatus to the worker, not the in-process SDK", async () => {
+    const sdkCall = vi.fn();
+    vi.mocked(lore).repositoryStatus = sdkCall;
+    runInWorkerMock.mockResolvedValue({ status: 0, errorMessage: undefined });
+
+    await handler(makeIpcEvent(), scanArgs());
+
+    expect(runInWorkerMock).toHaveBeenCalledTimes(1);
+    expect(runInWorkerMock.mock.calls[0][0]).toMatchObject({
+      loreLibCall: "repositoryStatus",
+      commandId: "cmd-1",
+    });
+    expect(sdkCall).not.toHaveBeenCalled();
+  });
+
+  it("keeps a non-cancellable call in-process", async () => {
+    vi.mocked(lore).branchInfo = vi.fn().mockReturnValue({
+      asyncIter: () =>
+        asyncIterFromEvents([
+          { tag: LoreEventTag.COMPLETE, data: { status: 0 } },
+        ]),
+    });
+
+    await handler(makeIpcEvent(), makeArgs());
+
+    expect(runInWorkerMock).not.toHaveBeenCalled();
+  });
+
+  it("maps the worker's result onto { status, errorMessage }", async () => {
+    runInWorkerMock.mockResolvedValue({
+      status: 3,
+      errorMessage: "scan exploded",
+    });
+
+    const result = await handler(makeIpcEvent(), scanArgs());
+
+    expect(result).toEqual({ status: 3, errorMessage: "scan exploded" });
+  });
+
+  // Worker-routed events must go through the same batcher and caller-relevance
+  // filter as in-process ones, or the LORE_EVENT contract differs by lane.
+  it("delivers worker events to the caller through the same batched path", async () => {
+    const sender = makeSender();
+    const events = [{ tag: LoreEventTag.COMPLETE, data: { status: 0 } }];
+    runInWorkerMock.mockImplementation(
+      async (_args: InvokeArguments, onEvent: (e: unknown) => void) => {
+        for (const e of events) onEvent(e);
+        return { status: 0, errorMessage: undefined };
+      }
+    );
+
+    await handler(makeIpcEvent(sender), scanArgs());
+
+    expect(sender.send).toHaveBeenCalledWith(ipcEvent.LORE_EVENT, {
+      commandId: "cmd-1",
+      events,
+    });
+  });
+
+  it("wires LORE_INVOKE_CANCEL to the worker manager's cancel", () => {
+    const [channel, listener] = ipcMain.on.mock.calls[0];
+    expect(channel).toBe(ipcEvent.LORE_INVOKE_CANCEL);
+
+    listener(undefined, "cmd-42");
+
+    expect(cancelMock).toHaveBeenCalledWith("cmd-42");
+  });
+});
+
+// The ticket's hard constraint: stage, unstage, commit, merge, push and resolve
+// must always run to completion. It holds because cancel() resolves a commandId
+// through the worker manager's ownership map and only isCancellable calls ever
+// reach a worker — so this pins the allowlist itself. The uncancellable set is
+// derived from the REAL command list minus the cancellable reads, so a command
+// added to LORE_COMMAND_NAMES or miscategorized in isCancellable fails here
+// instead of slipping through a hand-picked subset.
+describe("isCancellable — writes are never cancellable", () => {
+  // Mirrors the switch in isCancellable. If this drifts from the
+  // implementation, the derived list below flags the difference.
+  const cancellableReads = new Set<string>([
+    "repositoryClone",
+    "repositoryList",
+    "repositoryInfo",
+    "fileDiff",
+    "fileHistory",
+    "branchList",
+    "revisionHistory",
+    "repositoryStatus",
+  ]);
+
+  // Every non-read command — stage, unstage, commit, sync, branchSwitch
+  // (realizes the target branch into the working tree; cancelling mid-flight
+  // would leave files half-switched), merge, push and the rest — must be
+  // uncancellable.
+  const writes = LORE_COMMAND_NAMES.filter(
+    (name) => !cancellableReads.has(name)
+  );
+
+  it.each(writes)("keeps %s uncancellable", (loreLibCall) => {
+    expect(
+      isCancellable(
+        makeArgs({ loreLibCall: loreLibCall as InvokeArguments["loreLibCall"] })
+      )
+    ).toBe(false);
+  });
+
+  // Guards the other direction too: a typo in the allowlist that silently
+  // stopped routing reads to a worker would disable cancellation everywhere.
+  it("keeps the cancellable reads cancellable", () => {
+    for (const loreLibCall of cancellableReads) {
+      expect(
+        isCancellable(
+          makeArgs({
+            loreLibCall: loreLibCall as InvokeArguments["loreLibCall"],
+          })
+        )
+      ).toBe(true);
+    }
+  });
+
+  // Every repositoryStatus is cancellable, scan or not — the scan flag only
+  // decides whether it gets a killable dedicated worker (usesDedicatedWorker).
+  it("cancels a repositoryStatus whether or not it scans", () => {
+    const status = (loreLibArgs: Record<string, unknown>) =>
+      isCancellable(makeArgs({ loreLibCall: "repositoryStatus", loreLibArgs }));
+
+    expect(status({ staged: true, scan: true })).toBe(true);
+    expect(status({ staged: true, checkDirty: true })).toBe(true);
+    expect(status({ count: true })).toBe(true);
+  });
+});
+
+// The registration is what authorises CLEANUP_PARTIAL_CLONE later, so it has to
+// happen before the clone writes anything and survive a failed attempt.
+describe("initLoreIPC — clone target bookkeeping", () => {
+  let handler: (
+    event: IpcMainInvokeEvent,
+    args: InvokeArguments
+  ) => Promise<LoreInvokeResult>;
+
+  function cloneArgs(): InvokeArguments {
+    return makeArgs({
+      loreLibCall: "repositoryClone" as InvokeArguments["loreLibCall"],
+      loreLibArgs: { repositoryUrl: "lores://host/org/repo" },
+      repositoryPath: "/clones/repo",
+      metadata: { cloneOwner: "owner-a" },
+    });
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(broadCastEventToViews).mockReturnValue(vi.fn());
+    const ipcMain = { handle: vi.fn(), on: vi.fn() };
+    initLoreIPC(
+      ipcMain as unknown as Electron.IpcMain,
+      () => [],
+      getLoadedRoot
+    );
+    handler = ipcMain.handle.mock.calls[0][1];
+  });
+
+  it("registers the target before the clone runs", async () => {
+    runInWorkerMock.mockImplementation(() => {
+      expect(beginCloneAttemptMock).toHaveBeenCalledWith(
+        "/clones/repo",
+        "owner-a"
+      );
+      return Promise.resolve({ status: 0, errorMessage: undefined });
+    });
+
+    await handler(makeIpcEvent(), cloneArgs());
+
+    expect(runInWorkerMock).toHaveBeenCalled();
+  });
+
+  it("releases the target once the clone succeeds", async () => {
+    runInWorkerMock.mockResolvedValue({ status: 0, errorMessage: undefined });
+
+    await handler(makeIpcEvent(), cloneArgs());
+
+    expect(endCloneAttemptMock).toHaveBeenCalledWith(
+      "/clones/repo",
+      "owner-a",
+      true
+    );
+  });
+
+  it.each([
+    ["fails", { status: 1, errorMessage: "dropped" }],
+    ["is cancelled", { status: 0, cancelled: true }],
+  ])("keeps cleanup authorised when the clone %s", async (_label, result) => {
+    runInWorkerMock.mockResolvedValue(result);
+
+    await handler(makeIpcEvent(), cloneArgs());
+
+    expect(endCloneAttemptMock).toHaveBeenCalledWith(
+      "/clones/repo",
+      "owner-a",
+      false
+    );
+  });
+
+  it("fails without running the clone when another request owns the target", async () => {
+    beginCloneAttemptMock.mockReturnValueOnce("Another clone is busy");
+
+    const result = await handler(makeIpcEvent(), cloneArgs());
+
+    expect(runInWorkerMock).not.toHaveBeenCalled();
+    expect(endCloneAttemptMock).not.toHaveBeenCalled();
+    expect(result).toEqual({
+      status: 1,
+      errorMessage: "Another clone is busy",
+    });
+  });
+
+  it("does not register a target for other commands", async () => {
+    vi.mocked(lore).branchInfo = vi.fn().mockReturnValue({
+      asyncIter: () =>
+        asyncIterFromEvents([
+          { tag: LoreEventTag.COMPLETE, data: { status: 0 } },
+        ]),
+    });
+
+    await handler(makeIpcEvent(), makeArgs());
+
+    expect(beginCloneAttemptMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("initLoreIPC — repository registry", () => {
+  let handler: (
+    event: IpcMainInvokeEvent,
+    args: InvokeArguments
+  ) => Promise<LoreInvokeResult>;
+
+  const createArgs = () =>
+    makeArgs({
+      loreLibCall: "repositoryCreate" as InvokeArguments["loreLibCall"],
+      loreLibArgs: { repositoryUrl: "lores://localhost/new" },
+      repositoryPath: "/repos/new",
+    });
+
+  const cloneArgs = () =>
+    makeArgs({
+      loreLibCall: "repositoryClone" as InvokeArguments["loreLibCall"],
+      loreLibArgs: { repositoryUrl: "lores://host/org/repo" },
+      repositoryPath: "/clones/repo",
+    });
+
+  function completeWith(status: number) {
+    vi.mocked(lore).repositoryCreate = vi.fn().mockReturnValue({
+      asyncIter: () =>
+        asyncIterFromEvents([{ tag: LoreEventTag.COMPLETE, data: { status } }]),
+    });
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(broadCastEventToViews).mockReturnValue(vi.fn());
+    const ipcMain = { handle: vi.fn(), on: vi.fn() };
+    initLoreIPC(
+      ipcMain as unknown as Electron.IpcMain,
+      () => [],
+      getLoadedRoot
+    );
+    handler = ipcMain.handle.mock.calls[0][1];
+  });
+
+  it.each([true, false])(
+    "reports a successful create with the parent capability it held (%s)",
+    async (held) => {
+      claimParentCapabilityMock.mockReturnValueOnce(held);
+      completeWith(0);
+      await handler(makeIpcEvent(), createArgs());
+      expect(admitAfterLoreSuccessMock).toHaveBeenCalledExactlyOnceWith(
+        "repositoryCreate",
+        "/repos/new",
+        held
+      );
+    }
+  );
+
+  // The handler swallows a throw from inside the command, so the order is
+  // recorded and asserted afterwards.
+  it("claims the parent capability before the create runs", async () => {
+    let claimsWhenRun: unknown[][] = [];
+    vi.mocked(lore).repositoryCreate = vi.fn().mockImplementation(() => {
+      claimsWhenRun = [...claimParentCapabilityMock.mock.calls];
+      return { asyncIter: () => asyncIterFromEvents([]) };
+    });
+    await handler(makeIpcEvent(), createArgs());
+    expect(claimsWhenRun).toEqual([["/repos/new"]]);
+  });
+
+  it("claims the parent capability before the clone runs", async () => {
+    let claimsWhenRun: unknown[][] = [];
+    runInWorkerMock.mockImplementation(() => {
+      claimsWhenRun = [...claimParentCapabilityMock.mock.calls];
+      return Promise.resolve({ status: 0 });
+    });
+    await handler(makeIpcEvent(), cloneArgs());
+    expect(claimsWhenRun).toEqual([["/clones/repo"]]);
+  });
+
+  it("does not claim a parent capability for other commands", async () => {
+    vi.mocked(lore).branchInfo = vi.fn().mockReturnValue({
+      asyncIter: () =>
+        asyncIterFromEvents([
+          { tag: LoreEventTag.COMPLETE, data: { status: 0 } },
+        ]),
+    });
+    await handler(makeIpcEvent(), makeArgs());
+    expect(claimParentCapabilityMock).not.toHaveBeenCalled();
+    expect(admitAfterLoreSuccessMock).toHaveBeenCalledWith(
+      "branchInfo",
+      loadedRoot,
+      false
+    );
+  });
+
+  it("does not report a failed create", async () => {
+    completeWith(1);
+    await handler(makeIpcEvent(), createArgs());
+    expect(admitAfterLoreSuccessMock).not.toHaveBeenCalled();
+  });
+
+  it("reports a successful clone with the parent capability it held", async () => {
+    claimParentCapabilityMock.mockReturnValueOnce(true);
+    runInWorkerMock.mockResolvedValue({ status: 0 });
+    await handler(makeIpcEvent(), cloneArgs());
+    expect(admitAfterLoreSuccessMock).toHaveBeenCalledExactlyOnceWith(
+      "repositoryClone",
+      "/clones/repo",
+      true
+    );
+  });
+
+  it.each([
+    ["fails", { status: 1 }],
+    ["is cancelled", { status: 0, cancelled: true }],
+  ])("does not report a clone that %s", async (_label, result) => {
+    runInWorkerMock.mockResolvedValue(result);
+    await handler(makeIpcEvent(), cloneArgs());
+    expect(admitAfterLoreSuccessMock).not.toHaveBeenCalled();
+  });
+
+  it("neither claims nor reports a clone refused for a busy target", async () => {
+    beginCloneAttemptMock.mockReturnValueOnce("Another clone is busy");
+    await handler(makeIpcEvent(), cloneArgs());
+    expect(claimParentCapabilityMock).not.toHaveBeenCalled();
+    expect(admitAfterLoreSuccessMock).not.toHaveBeenCalled();
+  });
+});
+
+// The policy strips these before anything happens, so they must be absent from
+// everything downstream of it: the LORE_INVOKE broadcast (which every view
+// receives, console included), the SDK's global args and the worker's copy of
+// the invoke.
+describe("initLoreIPC — untrusted global args", () => {
+  let broadcastFn: ReturnType<typeof vi.fn>;
+  let handler: (
+    event: IpcMainInvokeEvent,
+    args: InvokeArguments
+  ) => Promise<LoreInvokeResult>;
+
+  const untrusted = () =>
+    ({
+      workingDirectory: "/tmp/elsewhere",
+      trustRemote: true,
+      identityToken: "id-token-secret",
+      accessToken: "access-token-secret",
+      offline: true,
+    }) as unknown as InvokeArguments["loreGlobalArgs"];
+
+  const broadcastGlobals = (): unknown =>
+    broadcastFn.mock.calls.find(
+      ([channel]) => channel === ipcEvent.LORE_INVOKE
+    )?.[1].loreGlobalArgs;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    broadcastFn = vi.fn();
+    vi.mocked(broadCastEventToViews).mockReturnValue(broadcastFn);
+    const ipcMain = { handle: vi.fn(), on: vi.fn() };
+    initLoreIPC(
+      ipcMain as unknown as Electron.IpcMain,
+      () => [],
+      getLoadedRoot
+    );
+    handler = ipcMain.handle.mock.calls[0][1];
+  });
+
+  it("keeps them out of the LORE_INVOKE broadcast and the SDK call", async () => {
+    vi.mocked(lore).branchInfo = vi.fn().mockReturnValue({
+      asyncIter: () => asyncIterFromEvents([]),
+    });
+
+    await handler(makeIpcEvent(), makeArgs({ loreGlobalArgs: untrusted() }));
+
+    expect(broadcastGlobals()).toEqual({ offline: true });
+    expect(vi.mocked(lore).branchInfo.mock.calls[0][0]).toEqual({
+      offline: true,
+      repositoryPath: loadedRoot,
+    });
+  });
+
+  it("keeps them out of a worker-routed invoke", async () => {
+    runInWorkerMock.mockResolvedValue({ status: 0 });
+
+    await handler(
+      makeIpcEvent(),
+      makeArgs({
+        loreLibCall: "repositoryList" as InvokeArguments["loreLibCall"],
+        repositoryPath: "",
+        loreGlobalArgs: untrusted(),
+      })
+    );
+
+    expect(runInWorkerMock.mock.calls[0][0].loreGlobalArgs).toEqual({
+      offline: true,
+    });
+    expect(broadcastGlobals()).toEqual({ offline: true });
+  });
+});
+
+// The renderer names both the command and the repository, and plugins share
+// its window.api — so these pin the gate that stops a compromised caller
+// running a command against a repository main never opened, or aiming a path
+// outside it. Every refusal must leave the call unstarted: no broadcast, no
+// command tracking, no clone registration, no dispatch.
+describe("initLoreIPC — command and repository gate", () => {
+  let broadcastFn: ReturnType<typeof vi.fn>;
+  let onCommandStart: ReturnType<typeof vi.fn>;
+  let otherRepo: string;
+  let plainDir: string;
+
+  function mount(getRoot: () => string = getLoadedRoot) {
+    const ipcMain = { handle: vi.fn(), on: vi.fn() };
+    initLoreIPC(
+      ipcMain as unknown as Electron.IpcMain,
+      () => [],
+      getRoot,
+      onCommandStart
+    );
+    return ipcMain.handle.mock.calls[0][1] as (
+      event: IpcMainInvokeEvent,
+      args: InvokeArguments
+    ) => Promise<LoreInvokeResult>;
+  }
+
+  function completes() {
+    return vi.fn().mockReturnValue({
+      asyncIter: () =>
+        asyncIterFromEvents([
+          { tag: LoreEventTag.COMPLETE, data: { status: 0 } },
+        ]),
+    });
+  }
+
+  function expectNothingStarted(sdkCall?: ReturnType<typeof vi.fn>) {
+    if (sdkCall) expect(sdkCall).not.toHaveBeenCalled();
+    expect(runInWorkerMock).not.toHaveBeenCalled();
+    expect(broadcastFn).not.toHaveBeenCalled();
+    expect(onCommandStart).not.toHaveBeenCalled();
+    expect(beginCloneAttemptMock).not.toHaveBeenCalled();
+    expect(log.warn).toHaveBeenCalledWith(
+      expect.stringContaining("Refused lore invoke")
+    );
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    broadcastFn = vi.fn();
+    onCommandStart = vi.fn();
+    vi.mocked(broadCastEventToViews).mockReturnValue(broadcastFn);
+    runInWorkerMock.mockResolvedValue({ status: 0 });
+    otherRepo = mkdtempSync(path.join(tmpdir(), "lore-other-repo-"));
+    mkdirSync(path.join(otherRepo, ".lore"));
+    plainDir = mkdtempSync(path.join(tmpdir(), "lore-not-a-repo-"));
+  });
+
+  afterEach(() => {
+    rmSync(otherRepo, { recursive: true, force: true });
+    rmSync(plainDir, { recursive: true, force: true });
+  });
+
+  describe("repository-pinned commands", () => {
+    it("refuses one naming another repository, starting nothing", async () => {
+      const sdkCall = completes();
+      vi.mocked(lore).fileStage = sdkCall;
+
+      await expect(
+        mount()(
+          makeIpcEvent(),
+          makeArgs({
+            loreLibCall: "fileStage" as InvokeArguments["loreLibCall"],
+            repositoryPath: otherRepo,
+            loreLibArgs: { paths: ["a.txt"] },
+          })
+        )
+      ).rejects.toThrow("fileStage: repository is not the one loaded");
+
+      expectNothingStarted(sdkCall);
+    });
+
+    it("refuses a worker-routed one naming another repository", async () => {
+      await expect(
+        mount()(
+          makeIpcEvent(),
+          makeArgs({
+            loreLibCall: "branchList" as InvokeArguments["loreLibCall"],
+            repositoryPath: otherRepo,
+          })
+        )
+      ).rejects.toThrow("branchList: repository is not the one loaded");
+
+      expectNothingStarted();
+    });
+
+    it("refuses one naming no repository", async () => {
+      const sdkCall = completes();
+      vi.mocked(lore).branchInfo = sdkCall;
+
+      await expect(
+        mount()(makeIpcEvent(), makeArgs({ repositoryPath: "" }))
+      ).rejects.toThrow("branchInfo: repository is not the one loaded");
+
+      expectNothingStarted(sdkCall);
+    });
+
+    it("refuses one when main has no repository loaded", async () => {
+      const sdkCall = completes();
+      vi.mocked(lore).fileStage = sdkCall;
+
+      await expect(
+        mount(() => "")(
+          makeIpcEvent(),
+          makeArgs({
+            loreLibCall: "fileStage" as InvokeArguments["loreLibCall"],
+            loreLibArgs: { paths: ["a.txt"] },
+          })
+        )
+      ).rejects.toThrow("fileStage: no repository is loaded");
+
+      expectNothingStarted(sdkCall);
+    });
+
+    it("hands the SDK the loaded root when the caller names it", async () => {
+      const sdkCall = completes();
+      vi.mocked(lore).branchInfo = sdkCall;
+
+      await mount()(makeIpcEvent(), makeArgs());
+
+      expect(sdkCall.mock.calls[0][0].repositoryPath).toBe(loadedRoot);
+    });
+
+    // Main's CLI startup path is stored raw, so the compare must not depend on
+    // both sides being spelled the same.
+    it("hands the SDK the loaded root when the caller spells it differently", async () => {
+      const sdkCall = completes();
+      vi.mocked(lore).branchInfo = sdkCall;
+
+      await mount()(
+        makeIpcEvent(),
+        makeArgs({ repositoryPath: `${loadedRoot}${path.sep}.` })
+      );
+
+      expect(sdkCall.mock.calls[0][0].repositoryPath).toBe(loadedRoot);
+    });
+
+    it("hands the worker the loaded root too", async () => {
+      await mount()(
+        makeIpcEvent(),
+        makeArgs({
+          loreLibCall: "branchList" as InvokeArguments["loreLibCall"],
+          repositoryPath: `${loadedRoot}${path.sep}`,
+        })
+      );
+
+      expect(runInWorkerMock).toHaveBeenCalledTimes(1);
+      expect(runInWorkerMock.mock.calls[0][0].repositoryPath).toBe(loadedRoot);
+    });
+
+    it("refuses a path argument that leaves the loaded root, starting nothing", async () => {
+      const sdkCall = completes();
+      vi.mocked(lore).fileStage = sdkCall;
+
+      await expect(
+        mount()(
+          makeIpcEvent(),
+          makeArgs({
+            loreLibCall: "fileStage" as InvokeArguments["loreLibCall"],
+            loreLibArgs: { paths: ["../escape.txt"] },
+          })
+        )
+      ).rejects.toThrow("fileStage:");
+
+      expectNothingStarted(sdkCall);
+    });
+
+    // fileDiff is pinned AND worker-routed (isCancellable), which the
+    // in-process fileStage case above cannot reach: the refusal has to land
+    // before runInWorker, or the escaping path is handed to a process that
+    // outlives the rejected invoke.
+    it.each([
+      ["a traversal segment", "../escape.txt"],
+      ["an absolute path outside the root", "/etc/passwd"],
+    ])(
+      "refuses a worker-routed command whose path argument is %s, starting nothing",
+      async (_label, candidate) => {
+        const sdkCall = completes();
+        vi.mocked(lore).fileDiff = sdkCall;
+
+        await expect(
+          mount()(
+            makeIpcEvent(),
+            makeArgs({
+              loreLibCall: "fileDiff" as InvokeArguments["loreLibCall"],
+              loreLibArgs: { paths: [candidate] },
+            })
+          )
+        ).rejects.toThrow("fileDiff:");
+
+        expectNothingStarted(sdkCall);
+      }
+    );
+  });
+
+  describe("pinned-or-remote commands", () => {
+    const remoteStore = {
+      inMemory: true,
+      hasRemoteConfig: true,
+      remoteConfig: { remoteUrl: "lores://server.example/team/game" },
+    };
+
+    it("refuses a no-root storageOpen to a non-Lore URL, starting nothing", async () => {
+      const sdkCall = completes();
+      vi.mocked(lore).storageOpen = sdkCall;
+
+      await expect(
+        mount()(
+          makeIpcEvent(),
+          makeArgs({
+            loreLibCall: "storageOpen" as InvokeArguments["loreLibCall"],
+            repositoryPath: "",
+            loreLibArgs: {
+              ...remoteStore,
+              remoteConfig: { remoteUrl: "https://169.254.169.254/" },
+            },
+          })
+        )
+      ).rejects.toThrow(/may only open an in-memory store bound to a remote/);
+
+      expectNothingStarted(sdkCall);
+    });
+
+    it("dispatches a no-root remote storageOpen without skipVerify", async () => {
+      const sdkCall = completes();
+      vi.mocked(lore).storageOpen = sdkCall;
+
+      await mount(() => "")(
+        makeIpcEvent(),
+        makeArgs({
+          loreLibCall: "storageOpen" as InvokeArguments["loreLibCall"],
+          repositoryPath: "",
+          loreLibArgs: { ...remoteStore, skipVerify: true },
+        })
+      );
+
+      const dispatched = [
+        ...sdkCall.mock.calls.map((call) => call[1]),
+        ...runInWorkerMock.mock.calls.map(
+          (call) => (call[0] as InvokeArguments).loreLibArgs
+        ),
+      ];
+      expect(dispatched).toEqual([remoteStore]);
+    });
+  });
+
+  describe("renderer-targeted reads", () => {
+    it("lets one run with no repository named and none loaded", async () => {
+      await mount(() => "")(
+        makeIpcEvent(),
+        makeArgs({
+          loreLibCall: "repositoryList" as InvokeArguments["loreLibCall"],
+          repositoryPath: "",
+          loreLibArgs: { url: "lores://host" },
+        })
+      );
+
+      expect(runInWorkerMock.mock.calls[0][0].repositoryPath).toBe("");
+    });
+
+    it("lets one read a marked repository main has not loaded", async () => {
+      await mount()(
+        makeIpcEvent(),
+        makeArgs({
+          loreLibCall: "repositoryStatus" as InvokeArguments["loreLibCall"],
+          repositoryPath: otherRepo,
+          loreLibArgs: { staged: true, scan: false },
+        })
+      );
+
+      expect(runInWorkerMock.mock.calls[0][0].repositoryPath).toBe(otherRepo);
+    });
+
+    // The delete dialog's uncommitted-work warning.
+    it("lets the delete dialog scan a marked repository main has not loaded", async () => {
+      await mount()(
+        makeIpcEvent(),
+        makeArgs({
+          loreLibCall: "repositoryStatus" as InvokeArguments["loreLibCall"],
+          repositoryPath: otherRepo,
+          loreLibArgs: { staged: true, scan: true },
+        })
+      );
+
+      expect(runInWorkerMock.mock.calls[0][0]).toMatchObject({
+        repositoryPath: otherRepo,
+        loreLibArgs: { staged: true, scan: true },
+      });
+    });
+
+    it.each(["checkDirty", "reset"])(
+      "refuses %s against a repository main has not loaded",
+      async (flag) => {
+        await expect(
+          mount()(
+            makeIpcEvent(),
+            makeArgs({
+              loreLibCall: "repositoryStatus" as InvokeArguments["loreLibCall"],
+              repositoryPath: otherRepo,
+              loreLibArgs: { [flag]: true },
+            })
+          )
+        ).rejects.toThrow("state-persisting flags");
+
+        expectNothingStarted();
+      }
+    );
+
+    // A renderer-targeted read names its own repository, but the paths that
+    // SCOPE it are still confined to the root main loaded — and `scan` walks
+    // the filesystem under each one, so an unconfined path is a walk of any
+    // directory on the machine reported back to the caller. This is the last
+    // lane: worker-routed and renderer-targeted at once.
+    it.each([
+      ["a traversal segment", "Sub/../../escape"],
+      ["an absolute path outside the root", "/etc"],
+    ])(
+      "refuses a scoped read whose paths contain %s, starting nothing",
+      async (_label, candidate) => {
+        const sdkCall = completes();
+        vi.mocked(lore).repositoryStatus = sdkCall;
+
+        await expect(
+          mount()(
+            makeIpcEvent(),
+            makeArgs({
+              loreLibCall: "repositoryStatus" as InvokeArguments["loreLibCall"],
+              repositoryPath: loadedRoot,
+              loreLibArgs: { staged: true, scan: true, paths: [candidate] },
+            })
+          )
+        ).rejects.toThrow("repositoryStatus:");
+
+        expectNothingStarted(sdkCall);
+      }
+    );
+
+    it.each<[string, () => string, string]>([
+      [
+        "a folder with no repository marker",
+        () => plainDir,
+        "not a repository",
+      ],
+      ["a relative path", () => "repo", "invalid repository path"],
+      [
+        "a traversal segment",
+        () => `${otherRepo}${path.sep}..${path.sep}${path.basename(otherRepo)}`,
+        "invalid repository path",
+      ],
+    ])("refuses %s", async (_label, candidate, refusal) => {
+      await expect(
+        mount()(
+          makeIpcEvent(),
+          makeArgs({
+            loreLibCall: "repositoryStatus" as InvokeArguments["loreLibCall"],
+            repositoryPath: candidate(),
+          })
+        )
+      ).rejects.toThrow(`repositoryStatus: ${refusal}`);
+
+      expectNothingStarted();
+    });
+  });
+
+  // deferred: clone and create still take the renderer's target — there is no
+  // repository there yet to check.
+  describe("target-creating commands", () => {
+    it("leaves repositoryClone's target alone", async () => {
+      await mount()(
+        makeIpcEvent(),
+        makeArgs({
+          loreLibCall: "repositoryClone" as InvokeArguments["loreLibCall"],
+          repositoryPath: "/clones/new-repo",
+          loreLibArgs: { repositoryUrl: "lores://host/org/repo" },
+        })
+      );
+
+      expect(runInWorkerMock.mock.calls[0][0].repositoryPath).toBe(
+        "/clones/new-repo"
+      );
+    });
+
+    it("leaves repositoryCreate's target alone, with or without a repository loaded", async () => {
+      const sdkCall = completes();
+      vi.mocked(lore).repositoryCreate = sdkCall;
+
+      for (const getRoot of [getLoadedRoot, () => ""]) {
+        await mount(getRoot)(
+          makeIpcEvent(),
+          makeArgs({
+            loreLibCall: "repositoryCreate" as InvokeArguments["loreLibCall"],
+            repositoryPath: "/new/repo",
+            loreLibArgs: { repositoryUrl: "" },
+          })
+        );
+      }
+
+      expect(sdkCall.mock.calls[0][0].repositoryPath).toBe("/new/repo");
+      expect(sdkCall.mock.calls[1][0].repositoryPath).toBe("/new/repo");
+    });
+  });
+
+  // One accepted call per path mode in PATH_ARG_SCHEMA, through the real
+  // handler: the confinement is only binding if what the SDK ends up holding
+  // is the path that was checked. `repository` fields are rewritten to the
+  // checked absolute path (lorelib would otherwise resolve a relative one
+  // against the PROCESS cwd), `repositoryRelative` ones are checked and handed
+  // on verbatim (an absolute path would change which mount they select), and a
+  // `temp` destination is rewritten into main's temp directory.
+  describe("accepted path arguments", () => {
+    let tmpRoot: string;
+
+    beforeEach(() => {
+      tmpRoot = createTmpFilesDir(loadedRoot);
+    });
+
+    afterEach(() => {
+      removeTmpFilesDir();
+      rmSync(tmpRoot, { recursive: true, force: true });
+    });
+
+    it("rewrites a repository path argument to the absolute path it checked", async () => {
+      const sdkCall = completes();
+      vi.mocked(lore).fileStage = sdkCall;
+
+      await mount()(
+        makeIpcEvent(),
+        makeArgs({
+          loreLibCall: "fileStage" as InvokeArguments["loreLibCall"],
+          loreLibArgs: { paths: ["SourceArt/Hero/SM_Hero.glb"] },
+        })
+      );
+
+      expect(sdkCall.mock.calls[0][1].paths).toEqual([
+        path.join(loadedRoot, "SourceArt", "Hero", "SM_Hero.glb"),
+      ]);
+    });
+
+    it("hands a repository-relative path argument on unchanged", async () => {
+      const sdkCall = completes();
+      vi.mocked(lore).branchInfo = sdkCall;
+
+      await mount()(
+        makeIpcEvent(),
+        makeArgs({ loreLibArgs: { link: "Mounts/Art" } })
+      );
+
+      expect(sdkCall.mock.calls[0][1].link).toBe("Mounts/Art");
+    });
+
+    it("rewrites a write destination into main's temp directory", async () => {
+      const sdkCall = completes();
+      vi.mocked(lore).fileWrite = sdkCall;
+
+      await mount()(
+        makeIpcEvent(),
+        makeArgs({
+          loreLibCall: "fileWrite" as InvokeArguments["loreLibCall"],
+          loreLibArgs: { path: "Art/SM_Hero.glb", output: "SM_Hero.glb" },
+        })
+      );
+
+      expect(sdkCall.mock.calls[0][1]).toMatchObject({
+        path: path.join(loadedRoot, "Art", "SM_Hero.glb"),
+        output: path.join(tmpRoot, "SM_Hero.glb"),
+      });
+    });
+  });
+});
+
+// Renderer never controls `view`, `prefetch` or `sharedStorePath` directly —
+// only `viewRules` (via writeViewFile) can set `view`.
+describe("initLoreIPC — view-file plumbing", () => {
+  let handler: (
+    event: IpcMainInvokeEvent,
+    args: InvokeArguments
+  ) => Promise<LoreInvokeResult>;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(broadCastEventToViews).mockReturnValue(vi.fn());
+    writeViewFileMock.mockResolvedValue("/tmp/lore-desktop-view-files/x.view");
+    vi.mocked(lore).branchInfo = vi.fn().mockReturnValue({
+      asyncIter: () =>
+        asyncIterFromEvents([
+          { tag: LoreEventTag.COMPLETE, data: { status: 0 } },
+        ]),
+    });
+
+    const ipcMain = { handle: vi.fn(), on: vi.fn() };
+    initLoreIPC(
+      ipcMain as unknown as Electron.IpcMain,
+      () => [],
+      getLoadedRoot
+    );
+    handler = ipcMain.handle.mock.calls[0][1];
+  });
+
+  it("strips a renderer-supplied view, prefetch and sharedStorePath", async () => {
+    const sdkCall = vi.mocked(lore).branchInfo as ReturnType<typeof vi.fn>;
+
+    await handler(
+      makeIpcEvent(),
+      makeArgs({
+        loreLibArgs: {
+          view: "/renderer/supplied/path",
+          prefetch: "evil",
+          sharedStorePath: "/also/evil",
+          keep: "this",
+        },
+      })
+    );
+
+    expect(sdkCall.mock.calls[0][1]).toEqual({ keep: "this" });
+  });
+
+  it("does not call writeViewFile when viewRules is absent", async () => {
+    await handler(makeIpcEvent(), makeArgs());
+    expect(writeViewFileMock).not.toHaveBeenCalled();
+  });
+
+  it("writes an empty view file for an explicit empty viewRules array — this means zero rules (Everything), not 'leave the view alone'", async () => {
+    await handler(makeIpcEvent(), makeArgs({ viewRules: [] }));
+    expect(writeViewFileMock).toHaveBeenCalledWith([]);
+  });
+
+  it("writes viewRules and forwards the resulting path as `view`", async () => {
+    const sdkCall = vi.mocked(lore).branchInfo as ReturnType<typeof vi.fn>;
+    writeViewFileMock.mockResolvedValue("/tmp/lore-desktop-view-files/y.view");
+
+    await handler(
+      makeIpcEvent(),
+      makeArgs({ viewRules: ["/Engine", "!/Engine/Source"] })
+    );
+
+    expect(writeViewFileMock).toHaveBeenCalledWith([
+      "/Engine",
+      "!/Engine/Source",
+    ]);
+    expect(sdkCall.mock.calls[0][1]).toEqual({
+      view: "/tmp/lore-desktop-view-files/y.view",
+    });
+  });
+
+  it("cleans up the written view file once the command ends", async () => {
+    writeViewFileMock.mockResolvedValue("/tmp/lore-desktop-view-files/z.view");
+
+    await handler(makeIpcEvent(), makeArgs({ viewRules: ["/Engine"] }));
+
+    expect(cleanupViewFileMock).toHaveBeenCalledWith(
+      "/tmp/lore-desktop-view-files/z.view"
+    );
+  });
+
+  it("cleans up nothing when no view file was written", async () => {
+    await handler(makeIpcEvent(), makeArgs());
+    expect(cleanupViewFileMock).toHaveBeenCalledWith(undefined);
+  });
+
+  // A hard failure in writeViewFile (e.g. a cap rejection) must still fail the
+  // command cleanly through the existing abnormal-termination path, not throw
+  // out of the IPC handler.
+  it("fails the command, not the IPC handler, when writeViewFile rejects", async () => {
+    writeViewFileMock.mockRejectedValue(new Error("View has too many rules"));
+    const sdkCall = vi.mocked(lore).branchInfo as ReturnType<typeof vi.fn>;
+
+    const result = await handler(
+      makeIpcEvent(),
+      makeArgs({ viewRules: ["/Engine"] })
+    );
+
+    expect(result.status).toBe(1);
+    expect(sdkCall).not.toHaveBeenCalled();
+    // Nothing was written, so there is nothing to clean up.
+    expect(cleanupViewFileMock).toHaveBeenCalledWith(undefined);
+  });
+});

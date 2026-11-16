@@ -1,0 +1,160 @@
+// SPDX-FileCopyrightText: 2026 Epic Games, Inc.
+// SPDX-License-Identifier: MIT
+
+import { Tag, Text } from "@epicgames/eds-react";
+import { BackToFileBrowserConnected } from "@renderer/components/connected/BackToFileBrowserConnected";
+import { SubmitChangesFormConnected } from "@renderer/components/connected/SubmitChangesFormConnected";
+import { SubmitFlowFilesTreeConnected } from "@renderer/components/connected/SubmitFlowFilesTreeConnected";
+import { SubmitFlowHeaderMenuConnected } from "@renderer/components/connected/SubmitFlowHeaderMenuConnected";
+import { FilesTreeSkeleton } from "@renderer/components/FilesTreeSkeleton";
+import { useAppSelector } from "@renderer/state/hooks";
+import { lastLoadedRepositoryChangesCountSelector } from "@renderer/state/selectors/lastLoadedRepositoryChangesCountSelector";
+import { spacing } from "@renderer/theme/spacing";
+import { resizeHandleStyle } from "@renderer/theme/styles";
+import { Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
+
+import type { CssProps } from "@renderer/theme/styles";
+
+const filesTreeWrapperStyle: CssProps = {
+  display: "flex",
+  flexDirection: "column",
+  height: "100%",
+  minHeight: 0,
+  overflow: "hidden",
+  padding: spacing(0, 1),
+};
+
+const changesHeaderStyle: CssProps = {
+  padding: spacing(),
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "space-between",
+};
+
+const changesHeaderLeftSideStyle: CssProps = {
+  display: "flex",
+  alignItems: "center",
+  gap: spacing(),
+};
+
+const filesTreeStyle: CssProps = {
+  position: "relative",
+  display: "flex",
+  flexDirection: "column",
+  overflowY: "auto",
+  overflowX: "hidden",
+  flex: "1 1 auto",
+  minHeight: 0,
+  alignItems: "flex-start",
+};
+
+const handleWrapperStyle: CssProps = {
+  position: "relative",
+  flexShrink: 1,
+  flexGrow: 0,
+  flex: "0 0 auto",
+};
+
+const horizontalHandleStyle: CssProps = {
+  width: "100%",
+  height: spacing(0.5),
+  cursor: "row-resize",
+  zIndex: 1,
+  touchAction: "none",
+  userSelect: "none",
+};
+
+const filesTreeCtasWrapperStyle: CssProps = {
+  position: "relative",
+  flex: "0 0 auto",
+  padding: spacing(2),
+  height: "100%",
+  boxSizing: "border-box",
+};
+
+const filesTreeHeaderStyle: CssProps = {
+  display: "flex",
+  alignItems: "center",
+  padding: spacing(2, 1),
+  gap: spacing(),
+};
+
+const SUBMIT_FORM_MIN_HEIGHT = 265;
+const SUBMIT_FORM_MAX_HEIGHT = 600;
+
+export const SubmitFlowSidebarConnected = () => {
+  const { t } = useTranslation();
+  const changesCount = useAppSelector(lastLoadedRepositoryChangesCountSelector);
+  const handleRef = useRef<HTMLDivElement>(null);
+  const submitFormRef = useRef<HTMLDivElement>(null);
+  const [dragging, setDragging] = useState(false);
+
+  useEffect(() => {
+    function onPointerMove(e: PointerEvent) {
+      if (!dragging || !submitFormRef.current) return;
+      if (submitFormRef.current) {
+        const rect = submitFormRef.current.getBoundingClientRect();
+        if (!rect) return;
+        const next = rect.bottom - e.clientY;
+
+        const sidebarHeight = Math.min(
+          Math.max(SUBMIT_FORM_MIN_HEIGHT, next),
+          SUBMIT_FORM_MAX_HEIGHT
+        );
+        submitFormRef.current.style = `height: ${sidebarHeight}px`;
+      }
+    }
+    async function onPointerUp(e: PointerEvent) {
+      if (!dragging) return;
+      setDragging(false);
+      handleRef.current?.releasePointerCapture(e.pointerId);
+    }
+
+    window.addEventListener("pointermove", onPointerMove);
+    window.addEventListener("pointerup", onPointerUp);
+    return () => {
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerup", onPointerUp);
+    };
+  }, [dragging]);
+
+  const onPointerDown = useCallback((e: React.PointerEvent) => {
+    setDragging(true);
+    handleRef.current?.setPointerCapture(e.pointerId);
+  }, []);
+
+  return (
+    <>
+      <div css={filesTreeHeaderStyle}>
+        <BackToFileBrowserConnected checkForConflicts />
+      </div>
+      <div css={filesTreeWrapperStyle}>
+        <div css={changesHeaderStyle}>
+          <div css={changesHeaderLeftSideStyle}>
+            <Text variant="headingSM">{t("submit.filesTree.header")}</Text>
+            <Tag label={changesCount} size="sm" />
+          </div>
+          <SubmitFlowHeaderMenuConnected />
+        </div>
+        <div css={filesTreeStyle}>
+          <Suspense fallback={<FilesTreeSkeleton />}>
+            <SubmitFlowFilesTreeConnected />
+          </Suspense>
+        </div>
+        <div ref={submitFormRef}>
+          <div css={handleWrapperStyle}>
+            <div
+              ref={handleRef}
+              css={[resizeHandleStyle, horizontalHandleStyle]}
+              onPointerDown={onPointerDown}
+            />
+          </div>
+          <div css={filesTreeCtasWrapperStyle}>
+            <SubmitChangesFormConnected />
+          </div>
+        </div>
+      </div>
+    </>
+  );
+};

@@ -1,0 +1,346 @@
+// SPDX-FileCopyrightText: 2026 Epic Games, Inc.
+// SPDX-License-Identifier: MIT
+//
+// Runs cancellable Lore calls (scan/clone/list/info) in utilityProcess workers.
+// Cheap, frequent calls (list/info) share one long-lived worker to avoid paying
+// the koffi FFI + logConfigure startup cost per command; their cancel is
+// graceful (the worker breaks the targeted stream). Clone and scan each run in
+// their own single-use worker so cancel can KILL it — their native work can't
+// be interrupted in-process, so only killing the process truly stops it
+// (ref 20300). revisionHistory needs that same hard stop but runs far too often
+// for a worker per call, so every revisionHistory command shares ONE long-lived
+// worker, which runs invokes concurrently.
+//
+// Two kills protect that shared worker, because the SDK offers no abort for the
+// walk behind revisionHistory and a graceful cancel only stops event delivery,
+// leaving the walk free to run on: it dies once every command on it has been
+// cancelled (provider dispose and repository close cancel them all at once —
+// navigation does not), and a partially-cancelled worker dies as soon as it
+// goes idle. Either way the next invoke forks a fresh one. Measured 2026-10-13,
+// no residual CPU or SDK I/O was observable after a cancel, so both kills are
+// belt-and-braces, not a fix for a measured leak.
+// TODO: Drop both kills once the SDK can abort a revisionHistory walk (ref 24385)
+//
+// A credential change recycles that worker too, not just the shared one: its
+// reads go remote and lorelib caches the token map per process.
+//
+// See usesDedicatedWorker / usesRevisionHistoryWorker in @shared/loreWorker.
+
+import { join } from "node:path";
+
+import {
+  usesDedicatedWorker,
+  usesRevisionHistoryWorker,
+} from "@shared/loreWorker";
+import { app, utilityProcess } from "electron";
+import log from "electron-log";
+
+import { treeKill } from "../utils/treeKill";
+
+import type { LoreEvent } from "@lore-vcs/sdk/types/events";
+import type { InvokeArguments, LoreInvokeResult } from "@shared/invoke";
+import type { WorkerInbound, WorkerOutbound } from "@shared/loreWorker";
+
+// Grace window before a shutdown kill, mirroring scripts/dev.mjs.
+const SHUTDOWN_GRACE_MS = 4000;
+
+type Pending = {
+  resolve: (result: LoreInvokeResult) => void;
+  onEvent: (event: LoreEvent) => void;
+};
+
+let sharedWorker: Electron.UtilityProcess | undefined;
+const pending: Record<string, Pending> = Object.create(null);
+// commandId -> the worker running it, so cancel/exit can target the right one.
+const ownerWorker: Record<string, Electron.UtilityProcess> =
+  Object.create(null);
+// Single-use workers (clone) whose cancel KILLS the process rather than
+// gracefully breaking a stream.
+const dedicatedWorkers = new Set<Electron.UtilityProcess>();
+// The current long-lived revisionHistory worker — the one new invokes land on.
+// Not dedicated (it outlives a single command) and not the shared worker (it
+// can be killed).
+let revisionHistoryWorker: Electron.UtilityProcess | undefined;
+// Every live revisionHistory worker, current or retired — membership, not the
+// handle, is what tells cancel() to kill rather than only break the stream,
+// since a retired one no longer matches the handle.
+const revisionHistoryWorkers = new Set<Electron.UtilityProcess>();
+// Commands cancel() was asked to stop. Kill-based cancels resolve through the
+// worker's exit handler, which cannot otherwise tell a requested kill from a
+// crash — this set is what marks their results cancelled rather than failed.
+const cancelRequested = new Set<string>();
+// Recycled workers that still had commands in flight, killed once the last one
+// resolves.
+const retiring = new Set<Electron.UtilityProcess>();
+// revisionHistory workers that took a graceful cancel but were kept alive for a
+// sibling command. The cancelled command posts its own result, which clears
+// pending, ownerWorker and cancelRequested for it — this marker is the only
+// surviving record that the process was ever cancelled.
+const tainted = new Set<Electron.UtilityProcess>();
+// Workers a kill has been issued for, until their exit handler fires. treeKill
+// is best-effort (taskkill is async and a failed exit is unobserved), so
+// shutdown must still be able to await and re-kill them.
+const terminating = new Set<Electron.UtilityProcess>();
+
+// Detaching a worker drops the only handle shutdown could have found it by, so
+// it has to be parked in terminating before the kill is issued.
+function killDetached(child: Electron.UtilityProcess): void {
+  terminating.add(child);
+  treeKill(child);
+}
+
+// ownerWorker is the single source of truth for load; a parallel counter would
+// have to be unwound on result, exit, cancel-kill and shutdown alike.
+function ownedCommands(child: Electron.UtilityProcess): string[] {
+  return Object.keys(ownerWorker).filter((id) => ownerWorker[id] === child);
+}
+
+// Nothing still on this worker is wanted, so killing it can't take down work
+// anybody is waiting for. A cancelled command keeps its pending entry until its
+// own late result arrives, which is why plain idleness is too strict a test.
+function allCancelled(child: Electron.UtilityProcess): boolean {
+  return ownedCommands(child).every((id) => cancelRequested.has(id));
+}
+
+// A retired worker is replaced, so it only has to outlive the reads still
+// wanted on it; waiting for a cancelled command's late result would keep a
+// process with stale credentials alive on a walk nobody reads.
+function reapIfRetired(child: Electron.UtilityProcess): void {
+  if (!retiring.has(child) || !allCancelled(child)) return;
+  retiring.delete(child);
+  killDetached(child);
+}
+
+// The sibling that spared a cancelled revisionHistory worker has now finished,
+// so nothing is left to protect the walks the cancel could not stop. Only a
+// worker that took a cancel qualifies — allCancelled is vacuously true of an
+// untouched idle one, and killing that would destroy reuse.
+function reapIfTaintedAndCancelled(child: Electron.UtilityProcess): void {
+  if (revisionHistoryWorker !== child) return;
+  if (!tainted.has(child) || !allCancelled(child)) return;
+  tainted.delete(child);
+  // Clearing the handle before the kill is what makes the next invoke fork a
+  // replacement instead of posting to a dying process.
+  revisionHistoryWorker = undefined;
+  killDetached(child);
+}
+
+function workerPath(): string {
+  return join(__dirname, "loreWorker.js");
+}
+
+function createWorker(dedicated: boolean): Electron.UtilityProcess {
+  const child = utilityProcess.fork(workerPath(), [app.getPath("logs")], {
+    serviceName: "lore-worker",
+  });
+  if (dedicated) dedicatedWorkers.add(child);
+
+  child.on("message", (msg: WorkerOutbound) => {
+    const p = pending[msg.commandId];
+    if (!p) return;
+    if (msg.type === "event") {
+      p.onEvent(msg.event);
+    } else if (msg.type === "result") {
+      delete pending[msg.commandId];
+      delete ownerWorker[msg.commandId];
+      // Either side may have observed the cancel first: the worker flags a
+      // broken stream, the manager flags the request itself. The delete must
+      // run unconditionally (not short-circuited behind msg.cancelled) or the
+      // entry leaks whenever both sides flagged the same cancel.
+      const managerCancelled = cancelRequested.delete(msg.commandId);
+      const cancelled = Boolean(msg.cancelled) || managerCancelled;
+      p.resolve({
+        status: msg.status,
+        errorMessage: msg.errorMessage,
+        ...(cancelled ? { cancelled } : {}),
+      });
+      // A dedicated worker handles exactly one command; reap it now so clone
+      // workers don't accumulate.
+      if (dedicated) {
+        treeKill(child);
+      } else {
+        reapIfRetired(child);
+        reapIfTaintedAndCancelled(child);
+      }
+    }
+  });
+
+  // On any exit (unexpected crash, cancel-kill, or shutdown), fail every
+  // command this worker still owns so callers don't hang, and drop handles so
+  // the next call respawns lazily.
+  child.on("exit", () => {
+    if (sharedWorker === child) sharedWorker = undefined;
+    dedicatedWorkers.delete(child);
+    // Dropping it here is what makes the next revisionHistory invoke fork a
+    // replacement.
+    if (revisionHistoryWorker === child) revisionHistoryWorker = undefined;
+    revisionHistoryWorkers.delete(child);
+    retiring.delete(child);
+    tainted.delete(child);
+    terminating.delete(child);
+    for (const [commandId, owner] of Object.entries(ownerWorker)) {
+      if (owner !== child) continue;
+      delete ownerWorker[commandId];
+      const p = pending[commandId];
+      if (!p) continue;
+      delete pending[commandId];
+      // cancelled only when this exit was a requested cancel-kill; a genuine
+      // crash must surface as a failure, not dissolve into a silent abort.
+      const cancelled = cancelRequested.delete(commandId);
+      p.resolve({
+        status: 1,
+        errorMessage: "aborted (worker terminated)",
+        ...(cancelled ? { cancelled } : {}),
+      });
+    }
+  });
+
+  return child;
+}
+
+function ensureSharedWorker(): Electron.UtilityProcess {
+  if (!sharedWorker) sharedWorker = createWorker(false);
+  return sharedWorker;
+}
+
+function ensureRevisionHistoryWorker(): Electron.UtilityProcess {
+  if (!revisionHistoryWorker) {
+    revisionHistoryWorker = createWorker(false);
+    revisionHistoryWorkers.add(revisionHistoryWorker);
+  }
+  return revisionHistoryWorker;
+}
+
+// Fork the shared worker during app boot so the first status read of the
+// initial repository load doesn't pay the fork + koffi + logConfigure cost on
+// the critical path.
+export function warmupLoreWorker(): void {
+  ensureSharedWorker();
+}
+
+// Nothing on it is wanted any more (an idle worker owns nothing, so it is
+// vacuously all-cancelled), so kill it now; otherwise let the in-flight reads
+// finish on it and leave the kill to reapIfRetired.
+function retireWorker(child: Electron.UtilityProcess | undefined): void {
+  if (!child) return;
+  if (allCancelled(child)) killDetached(child);
+  else retiring.add(child);
+}
+
+// Drop both long-lived workers once the credential store changed: lorelib
+// caches the token map per process, so only a fresh fork reads the new store,
+// and the revisionHistory worker's reads go remote too. See mutatesCredentials
+// in @shared/loreWorker.
+export function recycleWorkers(): void {
+  const shared = sharedWorker;
+  const history = revisionHistoryWorker;
+  // Clearing the handles before any kill is what makes the next call fork a
+  // replacement that reads the new credentials, rather than post to a process
+  // that is going away.
+  sharedWorker = undefined;
+  revisionHistoryWorker = undefined;
+  // Retirement supersedes the taint — this worker dies either way, and the
+  // marker is only consulted for the current handle.
+  if (history) tainted.delete(history);
+  retireWorker(shared);
+  retireWorker(history);
+}
+
+export function runInWorker(
+  args: InvokeArguments,
+  onEvent: (event: LoreEvent) => void
+): Promise<LoreInvokeResult> {
+  return new Promise((resolve) => {
+    const child = usesDedicatedWorker(args)
+      ? createWorker(true)
+      : usesRevisionHistoryWorker(args)
+        ? ensureRevisionHistoryWorker()
+        : ensureSharedWorker();
+    pending[args.commandId] = { resolve, onEvent };
+    ownerWorker[args.commandId] = child;
+    child.postMessage({ type: "invoke", args } as WorkerInbound);
+  });
+}
+
+export function cancel(commandId: string): void {
+  const owner = ownerWorker[commandId];
+  if (!owner) return;
+  cancelRequested.add(commandId);
+  // A kill is already in flight, and its exit handler resolves every command
+  // this worker owns as cancelled. Detached revisionHistory workers stay
+  // recognisable here, so without this a shutdown cancel-all would issue one
+  // redundant kill per command still sitting on a dying process.
+  if (terminating.has(owner)) return;
+  if (dedicatedWorkers.has(owner)) {
+    // Clone: kill the process so the native clone actually stops. The exit
+    // handler resolves the pending as aborted.
+    treeKill(owner);
+  } else if (revisionHistoryWorkers.has(owner)) {
+    // Ask for the graceful stop first: if a sibling command is still wanted the
+    // worker must survive, and breaking only this stream is all we can do.
+    owner.postMessage({ type: "cancel", commandId } as WorkerInbound);
+    // Once nothing on this worker is still wanted, kill it — the graceful
+    // cancel stops event delivery but leaves the native walk running. The exit
+    // handler resolves every owned pending as cancelled. Clearing the handle
+    // first is what makes the next invoke fork a fresh worker.
+    if (allCancelled(owner)) {
+      if (revisionHistoryWorker === owner) revisionHistoryWorker = undefined;
+      // Dropping it from retiring keeps the reap from issuing a second kill.
+      retiring.delete(owner);
+      tainted.delete(owner);
+      killDetached(owner);
+    } else if (owner === revisionHistoryWorker) {
+      // A sibling command still needs it, so it stays in service; the marker is
+      // what gets it killed once that sibling finishes. A retired worker needs
+      // no marker — reapIfRetired already kills it once nothing is wanted.
+      tainted.add(owner);
+    }
+  } else {
+    // Shared worker: break just this command's stream, keeping the worker
+    // alive for other in-flight commands.
+    owner.postMessage({ type: "cancel", commandId } as WorkerInbound);
+    // A retired one has nothing left to protect once its last command is
+    // cancelled, and its late result may never arrive to trigger the reap.
+    reapIfRetired(owner);
+  }
+}
+
+// Cancel everything (kill dedicated, graceful shared), give each worker a grace
+// window to wind down, then force-kill whatever's left.
+export async function shutdownLoreWorker(): Promise<void> {
+  const workers = new Set<Electron.UtilityProcess>(dedicatedWorkers);
+  for (const child of retiring) workers.add(child);
+  for (const child of terminating) workers.add(child);
+  if (revisionHistoryWorker) workers.add(revisionHistoryWorker);
+  if (sharedWorker) workers.add(sharedWorker);
+  if (workers.size === 0) return;
+
+  for (const commandId of Object.keys(ownerWorker)) cancel(commandId);
+  // cancel() reaches only in-flight commands, so without this an idle shared or
+  // revisionHistory worker waits out the whole grace window before being
+  // killed, on every quit.
+  sharedWorker?.postMessage({ type: "shutdown" } as WorkerInbound);
+  revisionHistoryWorker?.postMessage({ type: "shutdown" } as WorkerInbound);
+
+  await Promise.all(
+    [...workers].map(
+      (child) =>
+        new Promise<void>((resolve) => {
+          let done = false;
+          const finish = () => {
+            if (done) return;
+            done = true;
+            resolve();
+          };
+          child.once("exit", finish);
+          setTimeout(() => {
+            if (!done) {
+              log.warn("lore-worker did not exit on cancel; killing");
+              treeKill(child);
+            }
+            finish();
+          }, SHUTDOWN_GRACE_MS);
+        })
+    )
+  );
+}

@@ -1,0 +1,419 @@
+// SPDX-FileCopyrightText: 2026 Epic Games, Inc.
+// SPDX-License-Identifier: MIT
+
+import { electronAPI } from "@electron-toolkit/preload";
+import { ipcEvent } from "@shared/ipcEvents";
+import { contextBridge, ipcRenderer } from "electron";
+
+import type { AppSettings, RuntimeSettings } from "@shared/appSettings";
+import type { ChangelogEntry, UpdateStatus } from "@shared/autoUpdater";
+import type { DescriptionImageResult } from "@shared/descriptionImage";
+import type {
+  ActiveViewRulesResult,
+  DirectoryPickPurpose,
+  FsChangeSet,
+  FsFile,
+  FsNode,
+  OpenDirectoryResult,
+  OpenFileOptions,
+  OpenFileResult,
+  OpenViewFileResult,
+  RepositoryActionResult,
+} from "@shared/fs";
+import type {
+  InProgressCommand,
+  InvokeArguments,
+  IpcLoreEventBatch,
+  LoreInvokeResult,
+} from "@shared/invoke";
+import type {
+  PluginMgmtChangedPayload,
+  PluginMgmtInstallArgs,
+  PluginMgmtInstallProgressPayload,
+  PluginMgmtInstallResult,
+  PluginMgmtLinkDevResult,
+  PluginMgmtListResult,
+  PluginMgmtReadmeResult,
+  PluginMgmtRevealResult,
+  PluginRendererEntryPayload,
+  PluginRendererEntryRegisteredPayload,
+} from "@shared/plugins/pluginManagementIpc";
+import type { IpcRendererEvent } from "electron/main";
+
+export interface RendererTab {
+  id: number;
+  route: string;
+  title: string;
+}
+
+export type IpcUnsubscribe = () => void;
+
+export interface Api {
+  loreInvoke<T>(args: InvokeArguments<T>): Promise<LoreInvokeResult>;
+  // Fire-and-forget: cancel the worker-run command (graceful, kill on quit).
+  loreCancel(commandId: string): void;
+  onLoreInvoke(
+    cb: (event: IpcRendererEvent, args: InvokeArguments) => void
+  ): IpcUnsubscribe;
+  onLoreInvokeEnd(
+    cb: (event: IpcRendererEvent, args: InvokeArguments) => void
+  ): IpcUnsubscribe;
+  onLoreEvent(
+    cb: (event: IpcRendererEvent, args: IpcLoreEventBatch) => void
+  ): IpcUnsubscribe;
+
+  getRepositoryPath(path?: string): Promise<{
+    path: string;
+    isValidRepositoryPath: boolean;
+  }>;
+  getPathBasename(path: string): Promise<string>;
+  normalizeRepositoryPath(path: string): Promise<string>;
+  getRepositoryFs(level: number, path?: string): Promise<FsNode[]>;
+  loadRepositoryFile(path: string): Promise<FsFile>;
+  saveRepositoryFile(path: string, content: string): Promise<number>;
+  downloadRepositoryAsset(path: string): Promise<void>;
+  loadRepository(path: string): Promise<boolean>;
+  unloadRepository(): Promise<void>;
+  getTmpFilesPath(path?: string): Promise<string>;
+  loadTmpFile(path: string): Promise<FsFile>;
+  copyRepoFileToTemp(path: string): Promise<void>;
+  removeTempFile(path: string): Promise<void>;
+  onRepositoryFsChange(
+    cb: (event: IpcRendererEvent, fsChangeSet: FsChangeSet) => void
+  ): IpcUnsubscribe;
+  onRepositoryMetaChange(cb: (event: IpcRendererEvent) => void): IpcUnsubscribe;
+  setRepositoryExcludedPaths(paths: readonly string[]): Promise<void>;
+  addRepositoryToIgnore(
+    relativePath: string,
+    isDirectory: boolean
+  ): Promise<void>;
+  // The loaded repository's view; rejects when no repository is loaded.
+  getActiveViewRules(): Promise<ActiveViewRulesResult>;
+  openLogs(): Promise<void>;
+
+  loadReduxState<S = unknown>(): Promise<S>;
+  saveReduxState<S = unknown>(state: S): Promise<void>;
+  backupReduxState(): Promise<void>;
+  loadAppSettings(): Promise<AppSettings>;
+  loadRuntimeSettings(): Promise<RuntimeSettings>;
+  saveAppSettings(appSettings: AppSettings): Promise<void>;
+
+  setConsoleHeight(height: number): void;
+  onConsoleReplayInProgress(
+    cb: (event: IpcRendererEvent, commands: InProgressCommand[]) => void
+  ): IpcUnsubscribe;
+  onConsoleReset(cb: (event: IpcRendererEvent) => void): IpcUnsubscribe;
+  onConsoleSetInset(
+    cb: (event: IpcRendererEvent, height: number) => void
+  ): IpcUnsubscribe;
+  setProcessMonitorExpandedInConsole(expanded: boolean): void;
+  onSetProcessMonitorExpanded: (
+    cb: (event: IpcRendererEvent, expanded: boolean) => void
+  ) => IpcUnsubscribe;
+  sendProcessesStateToConsole<S = unknown>(state: S): void;
+  onProcessesStateUpdate: <S = unknown>(
+    cb: (event: IpcRendererEvent, state: S) => void
+  ) => IpcUnsubscribe;
+  // Main titles the dialog for the purpose and grants only what it is for.
+  openDirectory(
+    purpose: DirectoryPickPurpose,
+    defaultPath?: string
+  ): Promise<OpenDirectoryResult>;
+  openFile(options?: OpenFileOptions): Promise<OpenFileResult>;
+  // Dialog + read + rule-split in main; no path reaches the renderer.
+  openViewFile(): Promise<OpenViewFileResult>;
+  getDefaultRepositoryLocation(): Promise<string>;
+  checkRepositoryExists(path: string): Promise<boolean>;
+  // Both take the entry key (getRepositoryEntryKey); main resolves the path.
+  deleteRepository(key: string): Promise<RepositoryActionResult>;
+  openRepositoryFolder(key: string): Promise<RepositoryActionResult>;
+  // For a "not-registered" entry: main asks the user itself before
+  // registering the path, then the action can be retried.
+  confirmRepositoryAdmission(
+    key: string,
+    path: string
+  ): Promise<RepositoryActionResult>;
+  // Rejects unless main itself registered the path as a clone target.
+  cleanupPartialClone(path: string, cloneOwner: string): Promise<void>;
+  // Scratch target for a throwaway bare clone (loreResolveRemoteRevision);
+  // main owns its location and lifetime, and deletes only paths it minted.
+  createScratchCloneDirectory(): Promise<string>;
+  deleteScratchClone(path: string): Promise<RepositoryActionResult>;
+  // Main reads the address from the loaded repository's store; only sniffed
+  // PNG/JPEG/GIF/WebP bytes come back.
+  getRevisionDescriptionImage(address: string): Promise<DescriptionImageResult>;
+
+  // Auto-updater methods
+  getAppVersion(): Promise<string>;
+  getPendingUpdate(): Promise<string | null>;
+  checkForUpdates(): Promise<void>;
+  downloadUpdate(): Promise<void>;
+  installUpdate(): Promise<void>;
+  getLicenses(): Promise<string>;
+  getNotice(): Promise<string>;
+  getMitLicense(): Promise<string>;
+  getChangelog(): Promise<ChangelogEntry[]>;
+  onUpdateStatus(
+    cb: (event: IpcRendererEvent, status: UpdateStatus) => void
+  ): IpcUnsubscribe;
+
+  // Plugin management. Mutations resolve void; the new snapshot arrives via
+  // onPluginMgmtChanged. Failures reject like every other invoke.
+  pluginMgmtList(): Promise<PluginMgmtListResult>;
+  pluginMgmtEnable(pluginId: string): Promise<void>;
+  pluginMgmtDisable(pluginId: string): Promise<void>;
+  pluginMgmtUninstall(pluginId: string): Promise<void>;
+  pluginMgmtInstall(
+    args: PluginMgmtInstallArgs
+  ): Promise<PluginMgmtInstallResult>;
+  pluginMgmtReadme(pluginId: string): Promise<PluginMgmtReadmeResult>;
+  pluginMgmtReveal(pluginId: string): Promise<PluginMgmtRevealResult>;
+  onPluginMgmtChanged(
+    cb: (event: IpcRendererEvent, plugins: PluginMgmtChangedPayload) => void
+  ): IpcUnsubscribe;
+  onPluginMgmtInstallProgress(
+    cb: (
+      event: IpcRendererEvent,
+      progress: PluginMgmtInstallProgressPayload
+    ) => void
+  ): IpcUnsubscribe;
+  // Dev-folder link takes no arguments: main opens the folder dialog itself, so
+  // no path travels from the renderer. "canceled" means the dialog was dismissed.
+  pluginMgmtLinkDev(): Promise<PluginMgmtLinkDevResult>;
+  pluginMgmtUnlinkDev(pluginId: string): Promise<void>;
+  onPluginRendererEntry(
+    cb: (event: IpcRendererEvent, payload: PluginRendererEntryPayload) => void
+  ): IpcUnsubscribe;
+  // Fire-and-forget ack (ipcRenderer.send) that a post-boot renderer entry
+  // registered for the given generation.
+  pluginRendererEntryRegistered(
+    payload: PluginRendererEntryRegisteredPayload
+  ): void;
+
+  // Fire-and-forget host-event emit (ipcRenderer.send, no reply). Main
+  // validates the type and logs/ignores unknown ones.
+  emitHostEvent(type: string, payload: unknown): void;
+}
+
+// Custom APIs for renderer
+const api: Api = {
+  // Lore commands
+  loreInvoke: (args) => ipcRenderer.invoke(ipcEvent.LORE_INVOKE, args),
+  loreCancel: (commandId) =>
+    ipcRenderer.send(ipcEvent.LORE_INVOKE_CANCEL, commandId),
+  onLoreInvoke: (cb) => {
+    ipcRenderer.on(ipcEvent.LORE_INVOKE, cb);
+    return () => ipcRenderer.removeListener(ipcEvent.LORE_INVOKE, cb);
+  },
+  onLoreInvokeEnd: (cb) => {
+    ipcRenderer.on(ipcEvent.LORE_INVOKE_END, cb);
+    return () => ipcRenderer.removeListener(ipcEvent.LORE_INVOKE_END, cb);
+  },
+  onLoreEvent: (cb) => {
+    ipcRenderer.on(ipcEvent.LORE_EVENT, cb);
+    return () => ipcRenderer.removeListener(ipcEvent.LORE_EVENT, cb);
+  },
+
+  // Global commands
+  loadRuntimeSettings: () => ipcRenderer.invoke(ipcEvent.LOAD_RUNTIME_SETTINGS),
+  openDirectory: (purpose, defaultPath) =>
+    ipcRenderer.invoke(ipcEvent.OPEN_DIRECTORY, purpose, defaultPath),
+  openFile: (options?: OpenFileOptions) =>
+    ipcRenderer.invoke(ipcEvent.OPEN_FILE, options),
+  openViewFile: () => ipcRenderer.invoke(ipcEvent.OPEN_VIEW_FILE),
+  getDefaultRepositoryLocation: () =>
+    ipcRenderer.invoke(ipcEvent.APP_GET_HOME_DIR),
+  checkRepositoryExists: (path) =>
+    ipcRenderer.invoke(ipcEvent.CHECK_REPOSITORY_EXISTS, path),
+  deleteRepository: (key) =>
+    ipcRenderer.invoke(ipcEvent.DELETE_REPOSITORY, key),
+  openRepositoryFolder: (key) =>
+    ipcRenderer.invoke(ipcEvent.OPEN_REPOSITORY_FOLDER, key),
+  confirmRepositoryAdmission: (key, path) =>
+    ipcRenderer.invoke(ipcEvent.CONFIRM_REPOSITORY_ADMISSION, key, path),
+  cleanupPartialClone: (path, cloneOwner) =>
+    ipcRenderer.invoke(ipcEvent.CLEANUP_PARTIAL_CLONE, path, cloneOwner),
+  createScratchCloneDirectory: () =>
+    ipcRenderer.invoke(ipcEvent.CREATE_SCRATCH_CLONE_DIRECTORY),
+  deleteScratchClone: (path) =>
+    ipcRenderer.invoke(ipcEvent.DELETE_SCRATCH_CLONE, path),
+  getRevisionDescriptionImage: (address) =>
+    ipcRenderer.invoke(ipcEvent.REVISION_DESCRIPTION_IMAGE, address),
+  onSetProcessMonitorExpanded: (cb) => {
+    ipcRenderer.on(ipcEvent.SET_PROCESS_MONITOR_EXPANDED, cb);
+    return () => {
+      ipcRenderer.removeListener(ipcEvent.SET_PROCESS_MONITOR_EXPANDED, cb);
+    };
+  },
+  sendProcessesStateToConsole: (state) => {
+    ipcRenderer.send(ipcEvent.UPDATE_PROCESSES_STATE, state);
+  },
+
+  // FS commands
+  getRepositoryPath: (path) =>
+    ipcRenderer.invoke(ipcEvent.GET_REPOSITORY_PATH, path),
+  getPathBasename: (path) =>
+    ipcRenderer.invoke(ipcEvent.GET_PATH_BASENAME, path),
+  normalizeRepositoryPath: (path) =>
+    ipcRenderer.invoke(ipcEvent.NORMALIZE_REPOSITORY_PATH, path),
+  getRepositoryFs: (level, path) =>
+    ipcRenderer.invoke(ipcEvent.GET_REPOSITORY_FS, level, path),
+  loadRepository: (path) => ipcRenderer.invoke(ipcEvent.LOAD_REPOSITORY, path),
+  unloadRepository: () => ipcRenderer.invoke(ipcEvent.UNLOAD_REPOSITORY),
+  loadRepositoryFile: (path) =>
+    ipcRenderer.invoke(ipcEvent.LOAD_REPOSITORY_FILE, path),
+  saveRepositoryFile: (path, content) =>
+    ipcRenderer.invoke(ipcEvent.SAVE_REPOSITORY_FILE, path, content),
+  downloadRepositoryAsset: (path) =>
+    ipcRenderer.invoke(ipcEvent.DOWNLOAD_REPOSITORY_ASSET, path),
+  getTmpFilesPath: (path) =>
+    ipcRenderer.invoke(ipcEvent.GET_TMP_FILES_PATH, path),
+  loadTmpFile: (path) => ipcRenderer.invoke(ipcEvent.LOAD_TEMPORARY_FILE, path),
+  copyRepoFileToTemp: (path) =>
+    ipcRenderer.invoke(ipcEvent.COPY_REPO_FILE_TO_TEMP, path),
+  removeTempFile: (path) => ipcRenderer.invoke(ipcEvent.REMOVE_TEMP_FILE, path),
+  onRepositoryFsChange: (cb) => {
+    ipcRenderer.on(ipcEvent.REPOSITORY_FS_CHANGE, cb);
+    return () => ipcRenderer.removeListener(ipcEvent.REPOSITORY_FS_CHANGE, cb);
+  },
+  onRepositoryMetaChange: (cb) => {
+    ipcRenderer.on(ipcEvent.REPOSITORY_META_CHANGE, cb);
+    return () =>
+      ipcRenderer.removeListener(ipcEvent.REPOSITORY_META_CHANGE, cb);
+  },
+  setRepositoryExcludedPaths: (paths) =>
+    ipcRenderer.invoke(ipcEvent.SET_REPOSITORY_EXCLUDED_PATHS, paths),
+  addRepositoryToIgnore: (relativePath, isDirectory) =>
+    ipcRenderer.invoke(
+      ipcEvent.ADD_REPOSITORY_TO_IGNORE,
+      relativePath,
+      isDirectory
+    ),
+  getActiveViewRules: () => ipcRenderer.invoke(ipcEvent.GET_ACTIVE_VIEW_RULES),
+  openLogs: () => ipcRenderer.invoke(ipcEvent.OPEN_LOGS),
+
+  // DB commands
+  loadReduxState: () => ipcRenderer.invoke(ipcEvent.LOAD_REDUX_STATE),
+  saveReduxState: (state) =>
+    ipcRenderer.invoke(ipcEvent.SAVE_REDUX_STATE, state),
+  backupReduxState: () => ipcRenderer.invoke(ipcEvent.BACKUP_REDUX_STATE),
+  loadAppSettings: () => ipcRenderer.invoke(ipcEvent.LOAD_APP_SETTINGS),
+  saveAppSettings: (appSettings: AppSettings) =>
+    ipcRenderer.invoke(ipcEvent.SAVE_APP_SETTINGS, appSettings),
+
+  // Console commands
+  setConsoleHeight: (height) =>
+    ipcRenderer.send(ipcEvent.CONSOLE_SET_HEIGHT, height),
+  onConsoleReplayInProgress: (cb) => {
+    ipcRenderer.on(ipcEvent.CONSOLE_REPLAY_IN_PROGRESS, cb);
+    return () => {
+      ipcRenderer.removeListener(ipcEvent.CONSOLE_REPLAY_IN_PROGRESS, cb);
+    };
+  },
+  onConsoleReset: (cb) => {
+    ipcRenderer.on(ipcEvent.CONSOLE_RESET, cb);
+    return () => {
+      ipcRenderer.removeListener(ipcEvent.CONSOLE_RESET, cb);
+    };
+  },
+  onConsoleSetInset: (cb) => {
+    ipcRenderer.on(ipcEvent.CONSOLE_SET_INSET, cb);
+    return () => ipcRenderer.removeListener(ipcEvent.CONSOLE_SET_INSET, cb);
+  },
+  setProcessMonitorExpandedInConsole: (expanded) =>
+    ipcRenderer.send(ipcEvent.CONSOLE_SET_PROCESS_MONITOR_EXPANDED, expanded),
+  onProcessesStateUpdate: (cb) => {
+    ipcRenderer.on(ipcEvent.CONSOLE_GET_PROCESSES_STATE, cb);
+    return () => {
+      ipcRenderer.removeListener(ipcEvent.CONSOLE_GET_PROCESSES_STATE, cb);
+    };
+  },
+
+  // Auto-updater
+  getAppVersion: () => ipcRenderer.invoke(ipcEvent.APP_GET_VERSION),
+  getPendingUpdate: () => ipcRenderer.invoke(ipcEvent.APP_GET_PENDING_UPDATE),
+  checkForUpdates: () => ipcRenderer.invoke(ipcEvent.APP_CHECK_FOR_UPDATES),
+  downloadUpdate: () => ipcRenderer.invoke(ipcEvent.APP_DOWNLOAD_UPDATE),
+  installUpdate: () => ipcRenderer.invoke(ipcEvent.APP_INSTALL_UPDATE),
+  getLicenses: () => ipcRenderer.invoke(ipcEvent.APP_GET_LICENSES),
+  getNotice: () => ipcRenderer.invoke(ipcEvent.APP_GET_NOTICE),
+  getMitLicense: () => ipcRenderer.invoke(ipcEvent.APP_GET_MIT_LICENSE),
+  getChangelog: () => ipcRenderer.invoke(ipcEvent.APP_GET_CHANGELOG),
+  onUpdateStatus: (cb) => {
+    ipcRenderer.on(ipcEvent.UPDATE_STATUS, cb);
+    return () => ipcRenderer.removeListener(ipcEvent.UPDATE_STATUS, cb);
+  },
+
+  pluginMgmtList: () => ipcRenderer.invoke(ipcEvent.PLUGIN_MGMT_LIST),
+  pluginMgmtEnable: (pluginId) =>
+    ipcRenderer.invoke(ipcEvent.PLUGIN_MGMT_ENABLE, pluginId),
+  pluginMgmtDisable: (pluginId) =>
+    ipcRenderer.invoke(ipcEvent.PLUGIN_MGMT_DISABLE, pluginId),
+  pluginMgmtUninstall: (pluginId) =>
+    ipcRenderer.invoke(ipcEvent.PLUGIN_MGMT_UNINSTALL, pluginId),
+  pluginMgmtInstall: (args) =>
+    ipcRenderer.invoke(ipcEvent.PLUGIN_MGMT_INSTALL, args),
+  pluginMgmtReadme: (pluginId) =>
+    ipcRenderer.invoke(ipcEvent.PLUGIN_MGMT_README, pluginId),
+  pluginMgmtReveal: (pluginId) =>
+    ipcRenderer.invoke(ipcEvent.PLUGIN_MGMT_REVEAL, pluginId),
+  onPluginMgmtChanged: (cb) => {
+    ipcRenderer.on(ipcEvent.PLUGIN_MGMT_CHANGED, cb);
+    return () => ipcRenderer.removeListener(ipcEvent.PLUGIN_MGMT_CHANGED, cb);
+  },
+  onPluginMgmtInstallProgress: (cb) => {
+    ipcRenderer.on(ipcEvent.PLUGIN_MGMT_INSTALL_PROGRESS, cb);
+    return () =>
+      ipcRenderer.removeListener(ipcEvent.PLUGIN_MGMT_INSTALL_PROGRESS, cb);
+  },
+  pluginMgmtLinkDev: () => ipcRenderer.invoke(ipcEvent.PLUGIN_MGMT_LINK_DEV),
+  pluginMgmtUnlinkDev: (pluginId) =>
+    ipcRenderer.invoke(ipcEvent.PLUGIN_MGMT_UNLINK_DEV, pluginId),
+  onPluginRendererEntry: (cb) => {
+    ipcRenderer.on(ipcEvent.PLUGIN_RENDERER_ENTRY, cb);
+    return () => ipcRenderer.removeListener(ipcEvent.PLUGIN_RENDERER_ENTRY, cb);
+  },
+  pluginRendererEntryRegistered: (payload) => {
+    ipcRenderer.send(ipcEvent.PLUGIN_RENDERER_ENTRY_REGISTERED, payload);
+  },
+
+  emitHostEvent: (type, payload) => {
+    ipcRenderer.send(ipcEvent.HOST_EVENT_EMIT, { type, payload });
+  },
+};
+
+// Per-plugin transport port handoff. contextBridge can't bridge
+// `event.ports[0]` through a listener argument — the port loses its
+// MessagePort prototype, causing `port.addEventListener is not a function`
+// in the main world. So we receive the IPC here and forward the port via
+// window.postMessage, whose transferList preserves MessagePort identity; the
+// renderer middleware listens for window.message tagged `__pluginPortIpc`.
+ipcRenderer.on(
+  ipcEvent.PLUGIN_PORT,
+  (event: IpcRendererEvent, payload: { pluginId: string }) => {
+    const ports = event.ports;
+    if (!ports || ports.length === 0) return;
+    window.postMessage(
+      { __pluginPortIpc: true, pluginId: payload.pluginId },
+      "*",
+      ports as unknown as Transferable[]
+    );
+  }
+);
+
+// Use `contextBridge` APIs to expose Electron APIs to
+// renderer only if context isolation is enabled, otherwise
+// just add to the DOM global.
+if (process.contextIsolated) {
+  try {
+    contextBridge.exposeInMainWorld("electron", electronAPI);
+    contextBridge.exposeInMainWorld("api", api);
+  } catch (error) {
+    console.error(error);
+  }
+} else {
+  // @ts-ignore (define in dts)
+  window.electron = electronAPI;
+  // @ts-ignore (define in dts)
+  window.api = api;
+}

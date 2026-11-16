@@ -1,0 +1,34 @@
+name: Feature request
+description: Propose a concrete improvement to Lore Desktop
+labels: [enhancement, needs-triage]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Large or cross-cutting ideas (new areas of the app, changes to the plugin system,
+        anything that needs agreement before work starts) should start as a Lore Enhancement
+        Proposal: see `docs/proposals/README.md` in this repository. Ideas for the Lore CLI,
+        server, or SDKs belong in the [Lore repository](https://github.com/EpicGames/lore).
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What are you trying to do that Lore Desktop currently makes hard or impossible?
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed solution
+      description: How would you like this to work in the app?
+    validations:
+      required: false
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: >
+        Workarounds you use today (including the Lore CLI or a plugin), or other
+        approaches you ruled out.
+    validations:
+      required: false

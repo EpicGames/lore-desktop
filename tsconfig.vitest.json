@@ -1,0 +1,27 @@
+{
+  "extends": "./tsconfig.json",
+  "include": ["**/*.test.ts", "**/*.test.tsx", "setup/**/*.ts"],
+  "compilerOptions": {
+    "baseUrl": ".",
+    "jsx": "react-jsx",
+    "types": ["vitest/globals"],
+    "paths": {
+      "@renderer/*": [
+        "src/renderer/src/*"
+      ],
+      "@shared/*": [
+        "src/shared/*"
+      ],
+      "@lore-vcs/desktop-plugins-sdk/internal": [
+        "packages/plugin-sdk/src/react/_internal"
+      ],
+      "@lore-vcs/desktop-plugins-sdk/_internal/*": [
+        "packages/plugin-sdk/src/_internal/*"
+      ],
+      // Shared bridge composition layer — see tsconfig.web.json for rationale.
+      "@pluginBridge/*": [
+        "src/main/plugins/bridge/*"
+      ],
+    }
+  }
+}

@@ -1,0 +1,290 @@
+// SPDX-FileCopyrightText: 2026 Epic Games, Inc.
+// SPDX-License-Identifier: MIT
+
+import { LoreBranchLocation } from "@lore-vcs/sdk/types/enums";
+import { createSlice } from "@reduxjs/toolkit";
+
+import { isEmptyOrZeros } from "../../utils/isEmptyOrZeros";
+import { isPersonal } from "../../utils/isPersonal";
+import {
+  branchListRequested,
+  remoteArchiveDetectionResolved,
+} from "../actions/branchList";
+
+import type { LoreLocation } from "../../types/types";
+import type {
+  HiddenArchivedParents,
+  IHiddenArchivedParentRevision,
+} from "../../utils/hiddenArchivedParentWalks";
+import type {
+  LoreBranchInfoEventData,
+  LoreBranchListEntryEventData,
+} from "@lore-vcs/sdk/types/events";
+import type { PayloadAction } from "@reduxjs/toolkit";
+
+export interface IInitialStateType {
+  list: {
+    [LoreLocation.REMOTE]: LoreBranchListEntryEventData[];
+    [LoreLocation.LOCAL]: LoreBranchListEntryEventData[];
+  };
+  currentBranchId: string | null;
+  archivedBranches: Record<string, LoreBranchListEntryEventData>;
+  revealedArchivedBranchIds: string[];
+  pendingVisibleArchivedBranchIds: string[];
+  hiddenArchivedParents: HiddenArchivedParents;
+}
+
+const initialState: IInitialStateType = {
+  list: {
+    remote: [],
+    local: [],
+  },
+  currentBranchId: null,
+  archivedBranches: {},
+  revealedArchivedBranchIds: [],
+  pendingVisibleArchivedBranchIds: [],
+  hiddenArchivedParents: {},
+};
+const branchesSlice = createSlice({
+  name: "branchesSlice",
+  initialState,
+  reducers: {
+    loreBranchListBegin: (state) => {
+      return state;
+    },
+    loreBranchListEntry: (
+      state,
+      action: PayloadAction<LoreBranchListEntryEventData>
+    ) => {
+      const event = action.payload;
+      const location =
+        event.location === LoreBranchLocation.LOCAL ? "local" : "remote";
+      state.list[location].push(event);
+
+      if (event.isCurrent) {
+        state.currentBranchId = event.id;
+      }
+
+      // Membership gate avoids unnecessary Immer reference churn on the archived state.
+      if (state.archivedBranches[event.id] !== undefined) {
+        delete state.archivedBranches[event.id];
+      }
+      if (state.hiddenArchivedParents[event.id] !== undefined) {
+        delete state.hiddenArchivedParents[event.id];
+      }
+      if (state.revealedArchivedBranchIds.includes(event.id)) {
+        state.revealedArchivedBranchIds =
+          state.revealedArchivedBranchIds.filter((id) => id !== event.id);
+      }
+      const confirmsActive =
+        event.location === LoreBranchLocation.REMOTE || isPersonal(event);
+      if (
+        confirmsActive &&
+        state.pendingVisibleArchivedBranchIds.includes(event.id)
+      ) {
+        state.pendingVisibleArchivedBranchIds =
+          state.pendingVisibleArchivedBranchIds.filter((id) => id !== event.id);
+      }
+    },
+    setCurrentBranchId: (state, action: PayloadAction<string | null>) => {
+      state.currentBranchId = action.payload;
+    },
+    loreBranchInfo: (state, action: PayloadAction<LoreBranchInfoEventData>) => {
+      const event = action.payload;
+      const hasLocal = !isEmptyOrZeros(event.latest);
+      const hasRemote = !isEmptyOrZeros(event.latestRemote);
+
+      if (hasLocal) {
+        const localEntry: LoreBranchListEntryEventData = {
+          location: LoreBranchLocation.LOCAL,
+          id: event.id,
+          name: event.name,
+          category: event.category,
+          latest: event.latest,
+          stack: event.parent
+            ? [{ branch: event.parent, revision: event.branchPoint }]
+            : [],
+          creator: event.creator,
+          created: event.created,
+          isCurrent: false,
+          archived: false,
+        };
+
+        const existingIndex = state.list.local.findIndex(
+          (b) => b.id === event.id
+        );
+        if (existingIndex >= 0) {
+          state.list.local[existingIndex] = localEntry;
+        } else {
+          state.list.local.push(localEntry);
+        }
+      }
+
+      if (hasRemote) {
+        const remoteEntry: LoreBranchListEntryEventData = {
+          location: LoreBranchLocation.REMOTE,
+          id: event.id,
+          name: event.name,
+          category: event.category,
+          latest: event.latestRemote,
+          stack: event.parent
+            ? [{ branch: event.parent, revision: event.branchPoint }]
+            : [],
+          creator: event.creator,
+          created: event.created,
+          isCurrent: false,
+          archived: false,
+        };
+
+        const existingIndex = state.list.remote.findIndex(
+          (b) => b.id === event.id
+        );
+        if (existingIndex >= 0) {
+          state.list.remote[existingIndex] = remoteEntry;
+        } else {
+          state.list.remote.push(remoteEntry);
+        }
+      }
+
+      if (hasLocal || hasRemote) {
+        if (state.archivedBranches[event.id] !== undefined) {
+          delete state.archivedBranches[event.id];
+        }
+        if (state.hiddenArchivedParents[event.id] !== undefined) {
+          delete state.hiddenArchivedParents[event.id];
+        }
+        if (state.revealedArchivedBranchIds.includes(event.id)) {
+          state.revealedArchivedBranchIds =
+            state.revealedArchivedBranchIds.filter((id) => id !== event.id);
+        }
+        if (state.pendingVisibleArchivedBranchIds.includes(event.id)) {
+          state.pendingVisibleArchivedBranchIds =
+            state.pendingVisibleArchivedBranchIds.filter(
+              (id) => id !== event.id
+            );
+        }
+      }
+    },
+    deleteBranch: (state, action: PayloadAction<string>) => {
+      const branchId = action.payload;
+      state.list.local = state.list.local.filter((b) => b.id !== branchId);
+      state.list.remote = state.list.remote.filter((b) => b.id !== branchId);
+    },
+    archivedBranchInfoReceived: (
+      state,
+      action: PayloadAction<LoreBranchListEntryEventData>
+    ) => {
+      const { id } = action.payload;
+      state.archivedBranches[id] = action.payload;
+      if (state.pendingVisibleArchivedBranchIds.includes(id)) {
+        state.pendingVisibleArchivedBranchIds =
+          state.pendingVisibleArchivedBranchIds.filter((p) => p !== id);
+        if (!state.revealedArchivedBranchIds.includes(id)) {
+          state.revealedArchivedBranchIds.push(id);
+        }
+      }
+    },
+    archivedBranchCleared: (state, action: PayloadAction<string>) => {
+      const id = action.payload;
+      if (state.archivedBranches[id] !== undefined) {
+        delete state.archivedBranches[id];
+      }
+      if (state.hiddenArchivedParents[id] !== undefined) {
+        delete state.hiddenArchivedParents[id];
+      }
+      state.revealedArchivedBranchIds = state.revealedArchivedBranchIds.filter(
+        (p) => p !== id
+      );
+      state.pendingVisibleArchivedBranchIds =
+        state.pendingVisibleArchivedBranchIds.filter((p) => p !== id);
+    },
+    hiddenArchivedParentRegistered: (
+      state,
+      action: PayloadAction<
+        { branchId: string } & IHiddenArchivedParentRevision
+      >
+    ) => {
+      const { branchId, ...parent } = action.payload;
+      const parents = (state.hiddenArchivedParents[branchId] ??= []);
+      if (parents.some((p) => p.revisionId === parent.revisionId)) return;
+      parents.push(parent);
+    },
+    revealArchivedBranches: (
+      state,
+      action: PayloadAction<{ branchIds: string[] }>
+    ) => {
+      const existing = new Set(state.revealedArchivedBranchIds);
+      for (const id of action.payload.branchIds) {
+        if (!existing.has(id)) {
+          existing.add(id);
+          state.revealedArchivedBranchIds.push(id);
+        }
+      }
+    },
+    hideArchivedBranches: (
+      state,
+      action: PayloadAction<{ branchIds: string[] }>
+    ) => {
+      const removing = new Set(action.payload.branchIds);
+      state.revealedArchivedBranchIds = state.revealedArchivedBranchIds.filter(
+        (id) => !removing.has(id)
+      );
+    },
+    visibleArchivedBranchesReceived: (
+      state,
+      action: PayloadAction<{ branchIds: string[] }>
+    ) => {
+      // The host's visibleArchivedBranches list is the source of truth; replace, don't merge.
+      const activeIds = new Set([
+        ...state.list.remote.map((b) => b.id),
+        ...state.list.local.filter(isPersonal).map((b) => b.id),
+      ]);
+      const seen = new Set<string>();
+      const revealed: string[] = [];
+      const pending: string[] = [];
+      for (const id of action.payload.branchIds) {
+        if (seen.has(id) || activeIds.has(id)) continue;
+        seen.add(id);
+        if (state.archivedBranches[id] !== undefined) {
+          revealed.push(id);
+        } else {
+          pending.push(id);
+        }
+      }
+      state.revealedArchivedBranchIds = revealed;
+      state.pendingVisibleArchivedBranchIds = pending;
+    },
+  },
+  extraReducers(builder) {
+    builder
+      .addMatcher(branchListRequested.match, (state) => {
+        state.list = {
+          remote: [],
+          local: [],
+        };
+        state.hiddenArchivedParents = {};
+      })
+      .addMatcher(remoteArchiveDetectionResolved.match, (state, action) => {
+        if (state.pendingVisibleArchivedBranchIds.includes(action.payload)) {
+          state.pendingVisibleArchivedBranchIds =
+            state.pendingVisibleArchivedBranchIds.filter(
+              (id) => id !== action.payload
+            );
+        }
+      });
+  },
+});
+export const {
+  loreBranchListBegin,
+  loreBranchListEntry,
+  setCurrentBranchId,
+  loreBranchInfo,
+  deleteBranch,
+  archivedBranchInfoReceived,
+  archivedBranchCleared,
+  hiddenArchivedParentRegistered,
+  revealArchivedBranches,
+  hideArchivedBranches,
+  visibleArchivedBranchesReceived,
+} = branchesSlice.actions;
+export default branchesSlice.reducer;

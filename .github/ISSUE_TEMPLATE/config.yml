@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Lore CLI, server, and SDK issues
+    url: https://github.com/EpicGames/lore/issues
+    about: Bugs and requests for Lore itself go to the Lore repository.
+  - name: Help & questions
+    url: https://discord.gg/E4SFJKRPbg
+    about: "Ask usage questions and get help in the #support-requests channel on the Lore Discord."

@@ -1,0 +1,352 @@
+// SPDX-FileCopyrightText: 2026 Epic Games, Inc.
+// SPDX-License-Identifier: MIT
+
+import { LoreEventTag, LoreLogLevel } from "@lore-vcs/sdk/types/enums";
+
+import {
+  interpretAuthEvents,
+  isAuthlessErrorMessage,
+  needsReauth,
+} from "./authResult";
+
+import type { LoreEvent } from "@lore-vcs/sdk/types/events";
+
+// Minimal event factories. The helpers only inspect `tag` and `data` so we
+// cast through unknown to keep the fixtures focused on what matters.
+const complete = (status: number): LoreEvent =>
+  ({
+    userContext: 0,
+    tag: LoreEventTag.COMPLETE,
+    tagName: "complete",
+    data: { status },
+  }) as unknown as LoreEvent;
+
+const completeWithError = (status: number, message: string): LoreEvent =>
+  ({
+    userContext: 0,
+    tag: LoreEventTag.COMPLETE,
+    tagName: "complete",
+    data: { status, error: { errorCode: status, message, traceLocations: [] } },
+  }) as unknown as LoreEvent;
+
+const end = (): LoreEvent =>
+  ({
+    userContext: 0,
+    tag: LoreEventTag.END,
+    tagName: "end",
+    data: { unused: 0 },
+  }) as unknown as LoreEvent;
+
+const errorEvent = (errorInner: string): LoreEvent =>
+  ({
+    userContext: 0,
+    tag: LoreEventTag.ERROR,
+    tagName: "error",
+    data: { errorType: 4294967295, errorInner },
+  }) as unknown as LoreEvent;
+
+const grpcLog = (message: string): LoreEvent =>
+  ({
+    userContext: 0,
+    tag: LoreEventTag.LOG,
+    tagName: "log",
+    data: {
+      level: LoreLogLevel.DEBUG,
+      category: 0,
+      timestamp: 0,
+      location: "lore_transport::grpc",
+      message,
+    },
+  }) as unknown as LoreEvent;
+
+const tokenEvent = (expiresMsFromNow: number): LoreEvent =>
+  ({
+    userContext: 0,
+    tag: LoreEventTag.AUTH_USER_TOKEN,
+    tagName: "authUserToken",
+    data: {
+      id: "user-id",
+      name: "Test User",
+      token: "jwt",
+      preferredUsername: "test.user",
+      flagServiceAccount: false,
+      expires: Date.now() + expiresMsFromNow,
+    },
+  }) as unknown as LoreEvent;
+
+describe("interpretAuthEvents", () => {
+  it("flags authless when complete(status:0) + no token + no gRPC traffic", () => {
+    const result = interpretAuthEvents([complete(0), end()]);
+    expect(result).toEqual({
+      succeeded: true,
+      isAuthless: true,
+      notAuthenticated: false,
+      notAuthorized: false,
+      tokenEvent: undefined,
+    });
+  });
+
+  it("flags authless on complete status 18 (operation not supported: no auth endpoint)", () => {
+    const result = interpretAuthEvents([
+      grpcLog("gRPC connecting: lores://someserver.example.net/"),
+      grpcLog("gRPC connected in 100ms"),
+      complete(18),
+      end(),
+    ]);
+    expect(result.isAuthless).toBe(true);
+    expect(result.notAuthenticated).toBe(false);
+    expect(needsReauth(result)).toBe(false);
+  });
+
+  it("flags not-authenticated (needs login) on complete status 12", () => {
+    const result = interpretAuthEvents([
+      grpcLog("gRPC connecting: lores://someserver.example.net/"),
+      grpcLog("gRPC connected in 100ms"),
+      complete(12),
+      end(),
+    ]);
+    expect(result.isAuthless).toBe(false);
+    expect(result.notAuthenticated).toBe(true);
+    expect(result.succeeded).toBe(false);
+    expect(needsReauth(result)).toBe(true);
+  });
+
+  it("flags not-authorized (wrong account) on complete status 7", () => {
+    // Logged in with the wrong account (e.g. service vs personal): the token is
+    // valid, the server just denies it.
+    const token = tokenEvent(60 * 60 * 1000);
+    const result = interpretAuthEvents([
+      grpcLog("gRPC connecting: lores://someserver.example.net/"),
+      grpcLog("gRPC connected in 100ms"),
+      token,
+      complete(7),
+      end(),
+    ]);
+    expect(result.notAuthorized).toBe(true);
+    expect(result.isAuthless).toBe(false);
+    expect(result.notAuthenticated).toBe(false);
+    expect(result.succeeded).toBe(false);
+    // The caller scopes the logout to this identity before logging in again.
+    expect(result.tokenEvent).toBe(token);
+    expect(needsReauth(result)).toBe(true);
+  });
+
+  it("keeps authless winning over status 7", () => {
+    const result = interpretAuthEvents([
+      errorEvent("No authentication configured on server"),
+      complete(7),
+      end(),
+    ]);
+    expect(result.isAuthless).toBe(true);
+    expect(result.notAuthorized).toBe(false);
+    expect(needsReauth(result)).toBe(false);
+  });
+
+  it("does NOT flag not-authorized for other failure statuses", () => {
+    const result = interpretAuthEvents([complete(1), end()]);
+    expect(result.notAuthorized).toBe(false);
+  });
+
+  it("does NOT flag authless when gRPC traffic was observed (auth-required server with missing identity)", () => {
+    const result = interpretAuthEvents([
+      grpcLog("gRPC connecting: https://urc.example.net/"),
+      grpcLog("gRPC connected in 100ms"),
+      complete(0),
+      end(),
+    ]);
+    expect(result.isAuthless).toBe(false);
+    expect(result.succeeded).toBe(true);
+    expect(result.tokenEvent).toBeUndefined();
+  });
+
+  it("returns the token event when present", () => {
+    const token = tokenEvent(60 * 60 * 1000);
+    const result = interpretAuthEvents([
+      grpcLog("gRPC connecting"),
+      token,
+      complete(0),
+      end(),
+    ]);
+    expect(result.tokenEvent).toBe(token);
+    expect(result.isAuthless).toBe(false);
+    expect(result.succeeded).toBe(true);
+  });
+
+  it("reports failure when complete status is non-zero with no auth-endpoint signal", () => {
+    const result = interpretAuthEvents([complete(1), end()]);
+    expect(result.succeeded).toBe(false);
+    expect(result.isAuthless).toBe(false);
+  });
+
+  it("reports failure when no complete event is present", () => {
+    const result = interpretAuthEvents([end()]);
+    expect(result.succeeded).toBe(false);
+    expect(result.isAuthless).toBe(false);
+  });
+
+  it("flags explicit authless when SDK reports 'No auth endpoint available'", () => {
+    const result = interpretAuthEvents([
+      errorEvent("No auth endpoint available"),
+      complete(1),
+      end(),
+    ]);
+    expect(result.isAuthless).toBe(true);
+    // status:1 but authless wins downstream.
+    expect(result.succeeded).toBe(false);
+    expect(result.tokenEvent).toBeUndefined();
+  });
+
+  it("flags explicit authless even when the message has different casing", () => {
+    const result = interpretAuthEvents([
+      errorEvent("NO AUTH ENDPOINT AVAILABLE"),
+      complete(1),
+      end(),
+    ]);
+    expect(result.isAuthless).toBe(true);
+  });
+
+  it("flags authless when the server reports auth is disabled, even after gRPC traffic", () => {
+    // A reachable server with auth turned off: gRPC traffic occurs, then the
+    // SDK reports "No authentication configured on server". Must be authless so
+    // the clone/load flow skips the login it cannot complete.
+    const result = interpretAuthEvents([
+      grpcLog("gRPC connecting: urcs://localhost:41337/"),
+      grpcLog("gRPC connected in 100ms"),
+      errorEvent("No authentication configured on server"),
+      complete(1),
+      end(),
+    ]);
+    expect(result.isAuthless).toBe(true);
+    expect(needsReauth(result)).toBe(false);
+  });
+
+  it("flags authless when only the COMPLETE error message says so", () => {
+    const result = interpretAuthEvents([
+      grpcLog("gRPC connecting: lores://localhost:41337/"),
+      completeWithError(-1, "No authentication configured on server"),
+      end(),
+    ]);
+    expect(result.isAuthless).toBe(true);
+    expect(result.notAuthenticated).toBe(false);
+    expect(needsReauth(result)).toBe(false);
+  });
+
+  it("keeps authless winning over status 12 when the COMPLETE message says so", () => {
+    const result = interpretAuthEvents([
+      completeWithError(12, "No authentication configured on server"),
+      end(),
+    ]);
+    expect(result.isAuthless).toBe(true);
+    expect(result.notAuthenticated).toBe(false);
+  });
+
+  it("does NOT flag authless for an unrelated COMPLETE error message", () => {
+    const result = interpretAuthEvents([
+      grpcLog("gRPC connecting"),
+      completeWithError(-1, "Failed to exchange token"),
+      end(),
+    ]);
+    expect(result.isAuthless).toBe(false);
+    expect(needsReauth(result)).toBe(true);
+  });
+});
+
+describe("isAuthlessErrorMessage", () => {
+  it("matches the auth-disabled server message", () => {
+    expect(
+      isAuthlessErrorMessage("No authentication configured on server")
+    ).toBe(true);
+  });
+
+  it("matches the no-endpoint message", () => {
+    expect(isAuthlessErrorMessage("No auth endpoint available")).toBe(true);
+  });
+
+  it("matches regardless of casing or surrounding text", () => {
+    expect(
+      isAuthlessErrorMessage(
+        "relay: NO AUTHENTICATION CONFIGURED ON SERVER (code 7)"
+      )
+    ).toBe(true);
+  });
+
+  it("does not match unrelated errors or missing messages", () => {
+    expect(
+      isAuthlessErrorMessage("This repository name is already taken.")
+    ).toBe(false);
+    expect(isAuthlessErrorMessage(undefined)).toBe(false);
+    expect(isAuthlessErrorMessage("")).toBe(false);
+  });
+});
+
+describe("needsReauth", () => {
+  it("returns false for authless results", () => {
+    const result = interpretAuthEvents([complete(0), end()]);
+    expect(needsReauth(result)).toBe(false);
+  });
+
+  it("returns false for a valid token with plenty of runway", () => {
+    const result = interpretAuthEvents([
+      grpcLog("gRPC connecting"),
+      tokenEvent(60 * 60 * 1000),
+      complete(0),
+      end(),
+    ]);
+    expect(needsReauth(result)).toBe(false);
+  });
+
+  it("returns true for a token about to expire (within 10 minutes)", () => {
+    const result = interpretAuthEvents([
+      grpcLog("gRPC connecting"),
+      tokenEvent(5 * 60 * 1000),
+      complete(0),
+      end(),
+    ]);
+    expect(needsReauth(result)).toBe(true);
+  });
+
+  it("returns true when contacted an auth endpoint but got no token", () => {
+    const result = interpretAuthEvents([
+      grpcLog("gRPC connecting"),
+      complete(0),
+      end(),
+    ]);
+    expect(needsReauth(result)).toBe(true);
+  });
+
+  it("returns true on failed call without explicit authless signal", () => {
+    const result = interpretAuthEvents([complete(1), end()]);
+    expect(needsReauth(result)).toBe(true);
+  });
+
+  it("returns false for explicit authless even though status is non-zero", () => {
+    const result = interpretAuthEvents([
+      errorEvent("No auth endpoint available"),
+      complete(1),
+      end(),
+    ]);
+    expect(needsReauth(result)).toBe(false);
+  });
+
+  it("returns true on complete status 12 (not authenticated)", () => {
+    const result = interpretAuthEvents([complete(12), end()]);
+    expect(needsReauth(result)).toBe(true);
+  });
+
+  it("returns true on complete status 7 (not authorized) even with a fresh token", () => {
+    // The token is valid and nowhere near expiry, so only the status-7 branch
+    // can force the re-login that lets the user switch accounts.
+    const result = interpretAuthEvents([
+      grpcLog("gRPC connecting"),
+      tokenEvent(60 * 60 * 1000),
+      complete(7),
+      end(),
+    ]);
+    expect(needsReauth(result)).toBe(true);
+  });
+
+  it("returns false on complete status 18 (authless server)", () => {
+    const result = interpretAuthEvents([complete(18), end()]);
+    expect(needsReauth(result)).toBe(false);
+  });
+});

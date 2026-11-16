@@ -1,0 +1,817 @@
+// SPDX-FileCopyrightText: 2026 Epic Games, Inc.
+// SPDX-License-Identifier: MIT
+
+// Tests for branchListMiddleware's branch-list refresh trigger.
+//
+// Refreshes on a session's first load, branch mutations, sync and commit, never a
+// later load. "First of the session" lives in the middleware closure, not persisted state.
+//
+// The archived-branch tombstone list refreshes structurally: whenever a branch
+// id disappears from the live set (detected by diffing state around
+// loreBranchListEnd), the middleware dispatches loreBranchListArchived. This
+// single rule covers local archive, remote archive pulled by sync, and
+// third-party deletions.
+//
+// @vitest-environment jsdom
+
+import { LoreBranchLocation, LoreEventTag } from "@lore-vcs/sdk/types/enums";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import { loreBranchArchive } from "../../actions/loreBranchArchive";
+import { loreBranchCreate } from "../../actions/loreBranchCreate";
+import { loreBranchList } from "../../actions/loreBranchList";
+import { loreBranchListArchived } from "../../actions/loreBranchListArchived";
+import { loreLoadRepository } from "../../actions/loreLoadRepository";
+import { loreRevisionCommit } from "../../actions/loreRevisionCommit";
+import { loreRevisionSync } from "../../actions/loreRevisionSync";
+import { lastLoadedRepositorySelector } from "../../selectors/lastLoadedRepositorySelector";
+import { loreBranchListEnd } from "../../slices/branchesSlice";
+import { getRepositoryEntryKey } from "../../slices/repositoriesSlice";
+import { branchListMiddleware } from "../branchListMiddleware";
+
+import type * as LoreBranchListModule from "../../actions/loreBranchList";
+import type { IInitialStateType } from "../../slices/branchesSlice";
+import type { SliceRepository } from "../../slices/repositoriesSlice";
+import type { AppDispatch, RootState } from "../../store";
+import type { LoreEventTagLoreEventMap } from "@lore-vcs/sdk/types/events";
+import type { MiddlewareAPI } from "@reduxjs/toolkit";
+
+// Keep the thunk's statics: the middleware matches on .rejected to give a
+// cancelled refresh its turn back.
+vi.mock("../../actions/loreBranchList", async (importOriginal) => {
+  const actual = await importOriginal<typeof LoreBranchListModule>();
+  return {
+    loreBranchList: Object.assign(
+      vi.fn((arg) => ({ type: "lore/branchList/mock", arg })),
+      actual.loreBranchList
+    ),
+  };
+});
+
+vi.mock("../../actions/loreBranchListArchived", () => ({
+  loreBranchListArchived: vi.fn((arg) => ({
+    type: "lore/branchListArchived/mock",
+    arg,
+  })),
+}));
+
+vi.mock("../../selectors/lastLoadedRepositorySelector", () => {
+  const lastLoadedRepositorySelector = vi.fn();
+  return {
+    lastLoadedRepositorySelector,
+    lastLoadedRepositoryIdSelector: (state: unknown) =>
+      lastLoadedRepositorySelector(state)?.id,
+  };
+});
+
+const repoOne = {
+  id: "repo-1",
+  repositoryPath: "/repo",
+  statusRevision: { branch: "branch-a" },
+} as unknown as SliceRepository;
+
+const repoTwo = {
+  id: "repo-2",
+  repositoryPath: "/other-repo",
+  statusRevision: { branch: "branch-x" },
+} as unknown as SliceRepository;
+
+// Build a repositories.list keyed exactly as the slice does, so the state the
+// middleware reads matches what the real slice would hold.
+function listOf(...repos: SliceRepository[]) {
+  const list: Record<string, SliceRepository> = {};
+  for (const repo of repos) list[getRepositoryEntryKey(repo)] = repo;
+  return list;
+}
+
+function makeStoreApi(openRepos: SliceRepository[]) {
+  const dispatch = vi.fn();
+  const storeApi = {
+    getState: vi.fn(
+      () =>
+        ({
+          repositories: { list: listOf(...openRepos) },
+        }) as unknown as RootState
+    ),
+    dispatch,
+  } as unknown as MiddlewareAPI<AppDispatch, RootState>;
+  return { storeApi, dispatch };
+}
+
+// Build a storeApi whose getState flips from `before` to `after` when next()
+// is called, simulating the reducer running between the two snapshots.
+function makeStoreApiWithBranchDiff(
+  openRepos: SliceRepository[],
+  branchesBefore: IInitialStateType,
+  branchesAfter: IInitialStateType
+) {
+  const dispatch = vi.fn();
+  let reduced = false;
+  const storeApi = {
+    getState: vi.fn(() => {
+      const branches = reduced ? branchesAfter : branchesBefore;
+      return {
+        repositories: { list: listOf(...openRepos) },
+        branches,
+      } as unknown as RootState;
+    }),
+    dispatch,
+  } as unknown as MiddlewareAPI<AppDispatch, RootState>;
+  const next = vi.fn(() => {
+    reduced = true;
+  });
+  return { storeApi, dispatch, next };
+}
+
+function makeBranchListEndAction(
+  repositoryId: string,
+  location: LoreBranchLocation
+) {
+  return loreBranchListEnd({
+    commandId: "cmd-end",
+    metadata: { repositoryId },
+    event: {
+      tag: LoreEventTag.BRANCH_LIST_END,
+      tagName: "branchListEnd",
+      userContext: 0,
+      data: { location },
+    } as LoreEventTagLoreEventMap[LoreEventTag.BRANCH_LIST_END],
+  });
+}
+
+function loadRepositoryFulfilled(repo: SliceRepository, reqId: string) {
+  return loreLoadRepository.fulfilled(repo, reqId, {
+    path: repo.repositoryPath,
+    statusArgs: { staged: true, checkDirty: true },
+  });
+}
+
+// The import flow: refreshes the list entry without making the repo active.
+function importRepositoryFulfilled(repo: SliceRepository, reqId: string) {
+  return loreLoadRepository.fulfilled(repo, reqId, {
+    path: repo.repositoryPath,
+    activate: false,
+  });
+}
+
+describe("branchListMiddleware", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("refreshes the branch list on initial repo load", () => {
+    const { storeApi } = makeStoreApi([]);
+    const next = vi.fn();
+    vi.mocked(lastLoadedRepositorySelector).mockReturnValue(
+      repoOne as unknown as ReturnType<typeof lastLoadedRepositorySelector>
+    );
+
+    branchListMiddleware(storeApi)(next)(
+      loadRepositoryFulfilled(repoOne, "req-1")
+    );
+
+    expect(loreBranchList).toHaveBeenCalledWith({
+      repositoryId: "repo-1",
+      path: "/repo",
+      force: true,
+      background: true,
+    });
+  });
+
+  it("does not refresh on a later load of the same repo (switch / fs / stage / commit)", () => {
+    const { storeApi } = makeStoreApi([]);
+    const next = vi.fn();
+    vi.mocked(lastLoadedRepositorySelector).mockReturnValue(
+      repoOne as unknown as ReturnType<typeof lastLoadedRepositorySelector>
+    );
+
+    // One middleware instance = one session; the second load must be a no-op.
+    const dispatchAction = branchListMiddleware(storeApi)(next);
+    dispatchAction(loadRepositoryFulfilled(repoOne, "req-1"));
+    vi.mocked(loreBranchList).mockClear();
+    dispatchAction(loadRepositoryFulfilled(repoOne, "req-2"));
+
+    expect(loreBranchList).not.toHaveBeenCalled();
+  });
+
+  // repositories.list is persisted, so keying "first load" off it meant the
+  // refresh never ran and a CLI-created branch stayed invisible until Reload.
+  it("refreshes on the first load of the session even when the repo is already in the rehydrated list", () => {
+    const { storeApi } = makeStoreApi([repoOne]);
+    const next = vi.fn();
+    vi.mocked(lastLoadedRepositorySelector).mockReturnValue(
+      repoOne as unknown as ReturnType<typeof lastLoadedRepositorySelector>
+    );
+
+    branchListMiddleware(storeApi)(next)(
+      loadRepositoryFulfilled(repoOne, "req-cold-start")
+    );
+
+    expect(loreBranchList).toHaveBeenCalledWith({
+      repositoryId: "repo-1",
+      path: "/repo",
+      force: true,
+      background: true,
+    });
+  });
+
+  // An import fulfils for a repo that isn't the active one, so counting it as a
+  // first load would refresh an unchanged branch set on every import.
+  it("ignores a non-activating import, then refreshes that repo when it is opened", () => {
+    const { storeApi } = makeStoreApi([]);
+    const next = vi.fn();
+    vi.mocked(lastLoadedRepositorySelector).mockReturnValue(
+      repoOne as unknown as ReturnType<typeof lastLoadedRepositorySelector>
+    );
+
+    const dispatchAction = branchListMiddleware(storeApi)(next);
+    dispatchAction(importRepositoryFulfilled(repoTwo, "req-import"));
+
+    expect(loreBranchList).not.toHaveBeenCalled();
+
+    vi.mocked(lastLoadedRepositorySelector).mockReturnValue(
+      repoTwo as unknown as ReturnType<typeof lastLoadedRepositorySelector>
+    );
+    dispatchAction(loadRepositoryFulfilled(repoTwo, "req-open"));
+
+    expect(loreBranchList).toHaveBeenCalledWith({
+      repositoryId: "repo-2",
+      path: "/other-repo",
+      force: true,
+      background: true,
+    });
+  });
+
+  // The marker is set on dispatch, so a cancelled read must hand the turn back
+  // or the repo stays unreconciled all session.
+  it("refreshes again after the first refresh was cancelled", () => {
+    const { storeApi } = makeStoreApi([]);
+    const next = vi.fn();
+    vi.mocked(lastLoadedRepositorySelector).mockReturnValue(
+      repoOne as unknown as ReturnType<typeof lastLoadedRepositorySelector>
+    );
+
+    const dispatchAction = branchListMiddleware(storeApi)(next);
+    dispatchAction(loadRepositoryFulfilled(repoOne, "req-1"));
+    dispatchAction(
+      loreBranchList.rejected(
+        Object.assign(new Error("aborted"), { name: "AbortError" }),
+        "req-refresh",
+        { repositoryId: "repo-1", path: "/repo" }
+      )
+    );
+    vi.mocked(loreBranchList).mockClear();
+
+    dispatchAction(loadRepositoryFulfilled(repoOne, "req-2"));
+
+    expect(loreBranchList).toHaveBeenCalledWith({
+      repositoryId: "repo-1",
+      path: "/repo",
+      force: true,
+      background: true,
+    });
+  });
+
+  it("does not retry after a genuine refresh failure", () => {
+    const { storeApi } = makeStoreApi([]);
+    const next = vi.fn();
+    vi.mocked(lastLoadedRepositorySelector).mockReturnValue(
+      repoOne as unknown as ReturnType<typeof lastLoadedRepositorySelector>
+    );
+
+    const dispatchAction = branchListMiddleware(storeApi)(next);
+    dispatchAction(loadRepositoryFulfilled(repoOne, "req-1"));
+    dispatchAction(
+      loreBranchList.rejected(new Error("network down"), "req-refresh", {
+        repositoryId: "repo-1",
+        path: "/repo",
+      })
+    );
+    vi.mocked(loreBranchList).mockClear();
+
+    dispatchAction(loadRepositoryFulfilled(repoOne, "req-2"));
+
+    expect(loreBranchList).not.toHaveBeenCalled();
+  });
+
+  it("refreshes when opening a second repo while another is already loaded", () => {
+    // repoOne is open; repoTwo's first load must still count as initial.
+    const { storeApi } = makeStoreApi([repoOne]);
+    const next = vi.fn();
+    vi.mocked(lastLoadedRepositorySelector).mockReturnValue(
+      repoTwo as unknown as ReturnType<typeof lastLoadedRepositorySelector>
+    );
+
+    branchListMiddleware(storeApi)(next)(
+      loadRepositoryFulfilled(repoTwo, "req-multi")
+    );
+
+    expect(loreBranchList).toHaveBeenCalledWith({
+      repositoryId: "repo-2",
+      path: "/other-repo",
+      force: true,
+      background: true,
+    });
+  });
+
+  it("refreshes the branch list after a sync", () => {
+    const { storeApi } = makeStoreApi([repoOne]);
+    const next = vi.fn();
+    vi.mocked(lastLoadedRepositorySelector).mockReturnValue(
+      repoOne as unknown as ReturnType<typeof lastLoadedRepositorySelector>
+    );
+
+    branchListMiddleware(storeApi)(next)(
+      loreRevisionSync.fulfilled(undefined as never, "req-3", {
+        path: "/repo",
+      } as never)
+    );
+
+    expect(loreBranchList).toHaveBeenCalledWith({
+      repositoryId: "repo-1",
+      path: "/repo",
+      force: true,
+      background: true,
+    });
+  });
+
+  // Without this, Branch Explorer stayed stale until Reload.
+  it("refreshes the committed repository after a commit, not the active one", () => {
+    const { storeApi } = makeStoreApi([repoOne, repoTwo]);
+    const next = vi.fn();
+    vi.mocked(lastLoadedRepositorySelector).mockReturnValue(
+      repoTwo as unknown as ReturnType<typeof lastLoadedRepositorySelector>
+    );
+
+    branchListMiddleware(storeApi)(next)(
+      loreRevisionCommit.fulfilled(undefined, "req-commit", {
+        repositoryId: "repo-1",
+        repositoryPath: "/repo",
+        message: "first revision",
+      })
+    );
+
+    expect(loreBranchList).toHaveBeenCalledWith({
+      repositoryId: "repo-1",
+      path: "/repo",
+      force: true,
+      background: true,
+    });
+  });
+
+  it("does not refresh after a failed commit", () => {
+    const { storeApi } = makeStoreApi([repoOne]);
+    const next = vi.fn();
+    vi.mocked(lastLoadedRepositorySelector).mockReturnValue(
+      repoOne as unknown as ReturnType<typeof lastLoadedRepositorySelector>
+    );
+
+    branchListMiddleware(storeApi)(next)(
+      loreRevisionCommit.rejected(new Error("boom"), "req-commit-fail", {
+        repositoryId: "repo-1",
+        repositoryPath: "/repo",
+        message: "first revision",
+      })
+    );
+
+    expect(loreBranchList).not.toHaveBeenCalled();
+  });
+
+  it("refreshes the branch list on a branch-set mutation", () => {
+    const { storeApi } = makeStoreApi([repoOne]);
+    const next = vi.fn();
+    vi.mocked(lastLoadedRepositorySelector).mockReturnValue(
+      repoOne as unknown as ReturnType<typeof lastLoadedRepositorySelector>
+    );
+
+    branchListMiddleware(storeApi)(next)(
+      loreBranchCreate.fulfilled(undefined as never, "req-4", {
+        path: "/repo",
+      } as never)
+    );
+
+    expect(loreBranchList).toHaveBeenCalledWith({
+      repositoryId: "repo-1",
+      path: "/repo",
+      force: true,
+      background: true,
+    });
+  });
+
+  it("refreshes the branch list on a rejected branch create", () => {
+    const { storeApi } = makeStoreApi([repoOne]);
+    const next = vi.fn();
+    vi.mocked(lastLoadedRepositorySelector).mockReturnValue(
+      repoOne as unknown as ReturnType<typeof lastLoadedRepositorySelector>
+    );
+
+    branchListMiddleware(storeApi)(next)(
+      loreBranchCreate.rejected(new Error("boom"), "req-5", {
+        repositoryId: "repo-1",
+        repositoryPath: "/repo",
+      } as never)
+    );
+
+    expect(loreBranchList).toHaveBeenCalledWith({
+      repositoryId: "repo-1",
+      path: "/repo",
+      force: true,
+      background: true,
+    });
+  });
+
+  // An in-flight create outlives a repo switch, so the refresh has to follow
+  // the create's own repository, not whichever one is now open.
+  it.each([
+    [
+      "fulfilled",
+      () =>
+        loreBranchCreate.fulfilled(undefined as never, "req-6", {
+          repositoryId: "repo-1",
+          repositoryPath: "/repo",
+        } as never),
+    ],
+    [
+      "rejected",
+      () =>
+        loreBranchCreate.rejected(new Error("boom"), "req-7", {
+          repositoryId: "repo-1",
+          repositoryPath: "/repo",
+        } as never),
+    ],
+  ])(
+    "refreshes the create's repository, not the active one (%s)",
+    (_name, makeAction) => {
+      const { storeApi } = makeStoreApi([repoOne, repoTwo]);
+      const next = vi.fn();
+      // The user opened repo-2 while the create for repo-1 was in flight.
+      vi.mocked(lastLoadedRepositorySelector).mockReturnValue(
+        repoTwo as unknown as ReturnType<typeof lastLoadedRepositorySelector>
+      );
+
+      branchListMiddleware(storeApi)(next)(makeAction());
+
+      expect(loreBranchList).toHaveBeenCalledWith({
+        repositoryId: "repo-1",
+        path: "/repo",
+        force: true,
+        background: true,
+      });
+    }
+  );
+
+  // loreBranchArchive.fulfilled still triggers loreBranchList (the live
+  // refresh), but no longer directly dispatches loreBranchListArchived. The
+  // archived refresh now fires structurally when the subsequent
+  // loreBranchListEnd prunes the archived branch from the live set.
+  it("dispatches loreBranchList but not loreBranchListArchived directly after loreBranchArchive.fulfilled", () => {
+    const { storeApi } = makeStoreApi([repoOne]);
+    const next = vi.fn();
+    vi.mocked(lastLoadedRepositorySelector).mockReturnValue(
+      repoOne as unknown as ReturnType<typeof lastLoadedRepositorySelector>
+    );
+
+    branchListMiddleware(storeApi)(next)(
+      loreBranchArchive.fulfilled(undefined as never, "req-archive", {
+        repositoryPath: "/repo",
+        branch: "feature-a",
+        repositoryId: "repo-1",
+      })
+    );
+
+    expect(loreBranchList).toHaveBeenCalledWith({
+      repositoryId: "repo-1",
+      path: "/repo",
+      force: true,
+      background: true,
+    });
+    // The old direct dispatch is gone; archived refresh comes from shrinkage.
+    expect(loreBranchListArchived).not.toHaveBeenCalled();
+  });
+
+  describe("archived branch shrinkage detection", () => {
+    it("dispatches loreBranchListArchived when a branch id disappears from the live set", () => {
+      const before: IInitialStateType = {
+        path: null,
+        list: {
+          "repo-1": {
+            local: { "b-1": {} as never, "b-2": {} as never },
+            remote: {},
+            isListingBranches: false,
+            lastFetchedBranchesIds: { local: ["b-1", "b-2"], remote: [] },
+          },
+        },
+        selectedBranchId: null,
+        _previousSelectedBranchId: null,
+        defaultBranchName: "main",
+        createBranchError: null,
+        isSwitchingBranch: false,
+        isMergingBranch: false,
+        expectedConflictsCount: null,
+        isPushingBranch: false,
+        mergingFromBranchName: null,
+      };
+      // b-2 was pruned by the reducer
+      const after: IInitialStateType = {
+        ...before,
+        list: {
+          "repo-1": {
+            local: { "b-1": {} as never },
+            remote: {},
+            isListingBranches: false,
+            lastFetchedBranchesIds: { local: ["b-1"], remote: [] },
+          },
+        },
+      };
+
+      const { storeApi, dispatch, next } = makeStoreApiWithBranchDiff(
+        [repoOne],
+        before,
+        after
+      );
+      vi.mocked(lastLoadedRepositorySelector).mockReturnValue(
+        repoOne as unknown as ReturnType<typeof lastLoadedRepositorySelector>
+      );
+
+      branchListMiddleware(storeApi)(next)(
+        makeBranchListEndAction("repo-1", LoreBranchLocation.LOCAL)
+      );
+
+      expect(loreBranchListArchived).toHaveBeenCalledWith({
+        repositoryId: "repo-1",
+        path: "/repo",
+      });
+      expect(dispatch).toHaveBeenCalledWith(
+        expect.objectContaining({ type: "lore/branchListArchived/mock" })
+      );
+    });
+
+    // Proves the local-archive flow still results in loreBranchListArchived
+    // via shrinkage, even though the direct loreBranchArchive.fulfilled
+    // matcher was removed. The chain: archive → loreBranchList refresh →
+    // loreBranchListEnd prunes the archived branch → shrinkage detected →
+    // loreBranchListArchived dispatched.
+    it("covers the local-archive case via shrinkage (supersedes the old direct matcher)", () => {
+      // Simulate the loreBranchListEnd that follows a local archive: the
+      // archived branch "b-archived" was in the live set before, and the
+      // reducer pruned it.
+      const before: IInitialStateType = {
+        path: null,
+        list: {
+          "repo-1": {
+            local: {
+              "b-main": {} as never,
+              "b-archived": {} as never,
+            },
+            remote: {},
+            isListingBranches: false,
+            lastFetchedBranchesIds: {
+              local: ["b-main", "b-archived"],
+              remote: [],
+            },
+          },
+        },
+        selectedBranchId: null,
+        _previousSelectedBranchId: null,
+        defaultBranchName: "main",
+        createBranchError: null,
+        isSwitchingBranch: false,
+        isMergingBranch: false,
+        expectedConflictsCount: null,
+        isPushingBranch: false,
+        mergingFromBranchName: null,
+      };
+      const after: IInitialStateType = {
+        ...before,
+        list: {
+          "repo-1": {
+            local: { "b-main": {} as never },
+            remote: {},
+            isListingBranches: false,
+            lastFetchedBranchesIds: { local: ["b-main"], remote: [] },
+          },
+        },
+      };
+
+      const { storeApi, next } = makeStoreApiWithBranchDiff(
+        [repoOne],
+        before,
+        after
+      );
+      vi.mocked(lastLoadedRepositorySelector).mockReturnValue(
+        repoOne as unknown as ReturnType<typeof lastLoadedRepositorySelector>
+      );
+
+      branchListMiddleware(storeApi)(next)(
+        makeBranchListEndAction("repo-1", LoreBranchLocation.LOCAL)
+      );
+
+      expect(loreBranchListArchived).toHaveBeenCalledWith({
+        repositoryId: "repo-1",
+        path: "/repo",
+      });
+    });
+
+    it("does not dispatch loreBranchListArchived when the live set stays the same or grows", () => {
+      const before: IInitialStateType = {
+        path: null,
+        list: {
+          "repo-1": {
+            local: { "b-1": {} as never },
+            remote: {},
+            isListingBranches: false,
+            lastFetchedBranchesIds: { local: ["b-1"], remote: [] },
+          },
+        },
+        selectedBranchId: null,
+        _previousSelectedBranchId: null,
+        defaultBranchName: "main",
+        createBranchError: null,
+        isSwitchingBranch: false,
+        isMergingBranch: false,
+        expectedConflictsCount: null,
+        isPushingBranch: false,
+        mergingFromBranchName: null,
+      };
+      // A new branch appeared; no shrinkage.
+      const after: IInitialStateType = {
+        ...before,
+        list: {
+          "repo-1": {
+            local: { "b-1": {} as never, "b-new": {} as never },
+            remote: {},
+            isListingBranches: false,
+            lastFetchedBranchesIds: { local: ["b-1", "b-new"], remote: [] },
+          },
+        },
+      };
+
+      const { storeApi, next } = makeStoreApiWithBranchDiff(
+        [repoOne],
+        before,
+        after
+      );
+      vi.mocked(lastLoadedRepositorySelector).mockReturnValue(
+        repoOne as unknown as ReturnType<typeof lastLoadedRepositorySelector>
+      );
+
+      branchListMiddleware(storeApi)(next)(
+        makeBranchListEndAction("repo-1", LoreBranchLocation.LOCAL)
+      );
+
+      expect(loreBranchListArchived).not.toHaveBeenCalled();
+    });
+
+    // On the very first branch list fetch, lastFetchedBranchesIds is absent
+    // and loreBranchListEnd returns early without pruning. The middleware must
+    // not false-positive on this "empty → populated" transition.
+    it("does not dispatch loreBranchListArchived on initial load (no lastFetchedBranchesIds)", () => {
+      // No prior branch state for this repo — simulates the first-ever fetch.
+      const before: IInitialStateType = {
+        path: null,
+        list: {},
+        selectedBranchId: null,
+        _previousSelectedBranchId: null,
+        defaultBranchName: "main",
+        createBranchError: null,
+        isSwitchingBranch: false,
+        isMergingBranch: false,
+        expectedConflictsCount: null,
+        isPushingBranch: false,
+        mergingFromBranchName: null,
+      };
+      const after: IInitialStateType = {
+        ...before,
+        list: {
+          "repo-1": {
+            local: { "b-1": {} as never },
+            remote: {},
+            isListingBranches: false,
+            lastFetchedBranchesIds: { local: ["b-1"], remote: [] },
+          },
+        },
+      };
+
+      const { storeApi, next } = makeStoreApiWithBranchDiff(
+        [repoOne],
+        before,
+        after
+      );
+      vi.mocked(lastLoadedRepositorySelector).mockReturnValue(
+        repoOne as unknown as ReturnType<typeof lastLoadedRepositorySelector>
+      );
+
+      branchListMiddleware(storeApi)(next)(
+        makeBranchListEndAction("repo-1", LoreBranchLocation.LOCAL)
+      );
+
+      expect(loreBranchListArchived).not.toHaveBeenCalled();
+    });
+
+    // An in-flight loreBranchListEnd for repo A arriving after the user has
+    // switched to repo B: main refuses a branchList for any repository but the
+    // loaded one, so the archived fetch for A must not be sent at all — and
+    // must not be redirected to B either.
+    it("skips the archived fetch when shrinkage is detected for a repo that is no longer loaded", () => {
+      const before: IInitialStateType = {
+        path: null,
+        list: {
+          "repo-1": {
+            local: { "b-1": {} as never, "b-2": {} as never },
+            remote: {},
+            isListingBranches: false,
+            lastFetchedBranchesIds: { local: ["b-1", "b-2"], remote: [] },
+          },
+        },
+        selectedBranchId: null,
+        _previousSelectedBranchId: null,
+        defaultBranchName: "main",
+        createBranchError: null,
+        isSwitchingBranch: false,
+        isMergingBranch: false,
+        expectedConflictsCount: null,
+        isPushingBranch: false,
+        mergingFromBranchName: null,
+      };
+      // b-2 was pruned by the reducer for repo-1
+      const after: IInitialStateType = {
+        ...before,
+        list: {
+          "repo-1": {
+            local: { "b-1": {} as never },
+            remote: {},
+            isListingBranches: false,
+            lastFetchedBranchesIds: { local: ["b-1"], remote: [] },
+          },
+        },
+      };
+
+      // Both repos are open, but repo-2 is the last-loaded (user switched to it).
+      const { storeApi, dispatch, next } = makeStoreApiWithBranchDiff(
+        [repoOne, repoTwo],
+        before,
+        after
+      );
+      // lastLoadedRepositorySelector returns repo-2, but the action is for repo-1.
+      vi.mocked(lastLoadedRepositorySelector).mockReturnValue(
+        repoTwo as unknown as ReturnType<typeof lastLoadedRepositorySelector>
+      );
+
+      branchListMiddleware(storeApi)(next)(
+        makeBranchListEndAction("repo-1", LoreBranchLocation.LOCAL)
+      );
+
+      expect(loreBranchListArchived).not.toHaveBeenCalled();
+      expect(next).toHaveBeenCalledTimes(1);
+      expect(dispatch).not.toHaveBeenCalled();
+    });
+
+    it("skips the archived fetch when no repository is loaded", () => {
+      const before: IInitialStateType = {
+        path: null,
+        list: {
+          "repo-1": {
+            local: { "b-1": {} as never, "b-2": {} as never },
+            remote: {},
+            isListingBranches: false,
+            lastFetchedBranchesIds: { local: ["b-1", "b-2"], remote: [] },
+          },
+        },
+        selectedBranchId: null,
+        _previousSelectedBranchId: null,
+        defaultBranchName: "main",
+        createBranchError: null,
+        isSwitchingBranch: false,
+        isMergingBranch: false,
+        expectedConflictsCount: null,
+        isPushingBranch: false,
+        mergingFromBranchName: null,
+      };
+      const after: IInitialStateType = {
+        ...before,
+        list: {
+          "repo-1": {
+            local: { "b-1": {} as never },
+            remote: {},
+            isListingBranches: false,
+            lastFetchedBranchesIds: { local: ["b-1"], remote: [] },
+          },
+        },
+      };
+
+      const { storeApi, dispatch, next } = makeStoreApiWithBranchDiff(
+        [repoOne],
+        before,
+        after
+      );
+      vi.mocked(lastLoadedRepositorySelector).mockReturnValue(undefined);
+
+      branchListMiddleware(storeApi)(next)(
+        makeBranchListEndAction("repo-1", LoreBranchLocation.LOCAL)
+      );
+
+      expect(loreBranchListArchived).not.toHaveBeenCalled();
+      expect(dispatch).not.toHaveBeenCalled();
+    });
+  });
+});

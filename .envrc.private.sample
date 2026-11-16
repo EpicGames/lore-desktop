@@ -1,0 +1,6 @@
+# Feature flags for local development.
+# To override locally, set these variables in your .envrc.private.
+
+# Feature Flags
+# Enable the new repositories list view (replaces single-repo landing page)
+VITE_ENABLE_REPOSITORIES_LIST=false

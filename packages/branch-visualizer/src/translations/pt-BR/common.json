@@ -1,0 +1,16 @@
+{
+  "error.title": "Erro",
+  "error.reload": "Recarregar",
+  "loading.fetchingBranches": "Buscando ramificações...",
+  "loading.parentsResolving": "Resolvendo o histórico... {{done}}/{{total}}",
+  "loading.ariaLabel": "Carregando",
+  "graph.unknownBranch": "Ramificação desconhecida",
+  "graph.unknownUser": "Usuário desconhecido",
+  "zoomControls.zoomIn": "Zoom in",
+  "zoomControls.zoomInDisabled": "Zoom máximo alcançado",
+  "zoomControls.zoomOut": "Zoom out",
+  "zoomControls.zoomOutDisabled": "Zoom mínimo alcançado",
+  "zoomControls.graphFitsInView": "O gráfico inteiro já cabe na visualização",
+  "zoomControls.focusRevision": "Focus on revision",
+  "dateAxis.weekOf": "Week of {{date}}"
+}

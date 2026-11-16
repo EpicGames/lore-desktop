@@ -1,0 +1,16 @@
+{
+  "error.title": "Erreur",
+  "error.reload": "Recharger",
+  "loading.fetchingBranches": "Récupération des branches...",
+  "loading.parentsResolving": "Résolution de l'historique... {{done}}/{{total}}",
+  "loading.ariaLabel": "Chargement",
+  "graph.unknownBranch": "Branche inconnue",
+  "graph.unknownUser": "Utilisateur inconnu",
+  "zoomControls.zoomIn": "Zoom in",
+  "zoomControls.zoomInDisabled": "Zoom maximum atteint",
+  "zoomControls.zoomOut": "Zoom out",
+  "zoomControls.zoomOutDisabled": "Zoom minimum atteint",
+  "zoomControls.graphFitsInView": "L'intégralité du graphique tient déjà dans la vue",
+  "zoomControls.focusRevision": "Focus on revision",
+  "dateAxis.weekOf": "Week of {{date}}"
+}

@@ -1,0 +1,114 @@
+// SPDX-FileCopyrightText: 2026 Epic Games, Inc.
+// SPDX-License-Identifier: MIT
+
+import { createAsyncThunk } from "@reduxjs/toolkit";
+import { awaitLoreInvoke } from "@renderer/utils/awaitLoreInvoke";
+import { createSyncProgressReporter } from "@renderer/utils/syncProgress";
+import { ulid } from "ulid";
+
+import { loreBranchSwitch } from "./loreBranchSwitch";
+import {
+  isRevisionSyncBranchUnreachable,
+  revisionSyncSwitchBranchName,
+} from "./revisionSyncSwitchBranch";
+import { repositoryIsLocalOnlySelector } from "../selectors/repositoryIsLocalOnlySelector";
+import { setBackgroundProcessProgress } from "../slices/backgroundProcessesSlice";
+
+import type { RootState } from "../store";
+import type { LoreRevisionSyncArgs } from "@lore-vcs/sdk/types/args";
+
+export interface RevisionSyncMetadata {
+  repositoryId: string;
+}
+
+type LoreRevisionSyncRequest = Omit<LoreRevisionSyncArgs, "view"> & {
+  repositoryPath: string;
+  repositoryId?: string;
+  revision?: string;
+  branchId?: string;
+  force?: boolean;
+  reset?: boolean;
+  showProgress?: boolean;
+  // View-filter pathspec lines (see serializeViewFilterSelections). Omit to
+  // leave the view untouched; pass [] to explicitly clear it to Everything
+  // (zero rules) — the two are not the same. Main turns these into `view`
+  // via writeViewFile and strips any renderer-supplied `view` regardless.
+  viewRules?: readonly string[];
+};
+
+export const loreRevisionSync = createAsyncThunk<
+  void,
+  LoreRevisionSyncRequest & RevisionSyncMetadata,
+  { state: RootState }
+>(
+  "lore/revisionSync",
+  async (
+    {
+      repositoryPath,
+      repositoryId,
+      revision,
+      branchId,
+      force,
+      reset,
+      viewRules,
+      showProgress,
+    },
+    { dispatch, getState, requestId }
+  ) => {
+    const state = getState();
+    if (isRevisionSyncBranchUnreachable(state, repositoryId, branchId)) {
+      throw new Error(
+        `Cannot sync to revision: branch ${branchId} is not in the branch list`
+      );
+    }
+
+    // A revision on another branch: forced switch to that branch first.
+    const switchBranchName = revisionSyncSwitchBranchName(
+      state,
+      repositoryId,
+      branchId
+    );
+    if (switchBranchName && repositoryId) {
+      await dispatch(
+        loreBranchSwitch({
+          repositoryPath,
+          repositoryId,
+          branch: switchBranchName,
+          force: true,
+          showProgress: true,
+        })
+      ).unwrap();
+    }
+
+    // revisionSync acquires the remote resolving the target; skip it offline for local-only repos.
+    const isLocalOnly = repositoryIsLocalOnlySelector(
+      getState(),
+      repositoryPath
+    );
+
+    await awaitLoreInvoke<LoreRevisionSyncArgs>({
+      // Reported against this thunk's own requestId, so the switch above keeps
+      // its own toast row and progress rather than sharing this one.
+      onEvent: showProgress
+        ? createSyncProgressReporter((progress) =>
+            dispatch(setBackgroundProcessProgress({ id: requestId, progress }))
+          )
+        : undefined,
+      args: {
+        commandId: ulid(),
+        loreLibCall: "revisionSync",
+        repositoryPath: repositoryPath,
+        loreLibArgs: {
+          revision,
+          reset,
+        },
+        viewRules,
+        loreGlobalArgs: { force, ...(isLocalOnly ? { offline: true } : {}) },
+        metadata: {
+          repositoryId,
+        },
+      },
+      errorFallback: "Error during revision sync",
+    });
+  }
+);

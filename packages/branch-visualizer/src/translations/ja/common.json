@@ -1,0 +1,16 @@
+{
+  "error.title": "エラー",
+  "error.reload": "リロード",
+  "loading.fetchingBranches": "ブランチを取得中...",
+  "loading.parentsResolving": "履歴を解決中... {{done}}/{{total}}",
+  "loading.ariaLabel": "ロード中",
+  "graph.unknownBranch": "不明なブランチ",
+  "graph.unknownUser": "不明なユーザー",
+  "zoomControls.zoomIn": "Zoom in",
+  "zoomControls.zoomInDisabled": "最大ズームに達しました",
+  "zoomControls.zoomOut": "Zoom out",
+  "zoomControls.zoomOutDisabled": "最低ズームに達しました",
+  "zoomControls.graphFitsInView": "グラフ全体がすでに表示範囲に収まっています",
+  "zoomControls.focusRevision": "Focus on revision",
+  "dateAxis.weekOf": "Week of {{date}}"
+}

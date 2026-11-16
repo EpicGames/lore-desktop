@@ -1,0 +1,16 @@
+{
+  "error.title": "Hata",
+  "error.reload": "Yeniden yükle",
+  "loading.fetchingBranches": "Dallar getiriliyor...",
+  "loading.parentsResolving": "Geçmiş çözümleniyor... {{done}}/{{total}}",
+  "loading.ariaLabel": "Yükleniyor",
+  "graph.unknownBranch": "Bilinmeyen dal",
+  "graph.unknownUser": "Bilinmeyen kullanıcı",
+  "zoomControls.zoomIn": "Zoom in",
+  "zoomControls.zoomInDisabled": "Maksimum yakınlaştırmaya ulaşıldı",
+  "zoomControls.zoomOut": "Zoom out",
+  "zoomControls.zoomOutDisabled": "Maksimum uzaklaştırmaya ulaşıldı",
+  "zoomControls.graphFitsInView": "Grafiğin tamamı zaten görünüme sığıyor",
+  "zoomControls.focusRevision": "Focus on revision",
+  "dateAxis.weekOf": "Week of {{date}}"
+}

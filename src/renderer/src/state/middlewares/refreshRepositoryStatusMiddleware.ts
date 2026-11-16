@@ -1,0 +1,110 @@
+// SPDX-FileCopyrightText: 2026 Epic Games, Inc.
+// SPDX-License-Identifier: MIT
+
+import { type Middleware, type MiddlewareAPI } from "@reduxjs/toolkit";
+import { toRepositoryRelativePaths } from "@renderer/utils/toRepositoryRelativePaths";
+
+import { isRepoWideWrite, isScopedWrite } from "./repositoryWriteActions";
+import { loreLoadRepository } from "../actions/loreLoadRepository";
+import { loreRevisionCommit } from "../actions/loreRevisionCommit";
+import { loreRevisionSync } from "../actions/loreRevisionSync";
+import { lastLoadedRepositorySelector } from "../selectors/lastLoadedRepositorySelector";
+
+import type { AppDispatch, RootState } from "../store";
+
+export const refreshRepositoryStatusMiddleware: Middleware = (
+  storeApi: MiddlewareAPI<AppDispatch, RootState>
+) => {
+  // A commit stages, unstages and resolves on its way to the revision, and each
+  // of those reads is superseded by the commit's own repo-wide read. Counted,
+  // not a boolean, so overlapping commits can't clear the guard early.
+  let commitsInFlight = 0;
+
+  // loreLoadRepository drops a read whose dispatch was superseded by a newer one
+  // (its latestRequestId guard). A scoped winner would then never cover what the
+  // loser was reading, so once anything else is in flight the refresh has to be
+  // repo-wide — only that subsumes a loser of unknown scope.
+  let readsInFlight = 0;
+
+  return (next) => async (unknownAction) => {
+    const action = unknownAction as { type: string; payload: unknown };
+    next(action);
+
+    if (loreLoadRepository.pending.match(action)) {
+      readsInFlight += 1;
+      return;
+    }
+    if (
+      loreLoadRepository.fulfilled.match(action) ||
+      loreLoadRepository.rejected.match(action)
+    ) {
+      readsInFlight = Math.max(0, readsInFlight - 1);
+      return;
+    }
+
+    if (loreRevisionCommit.pending.match(action)) {
+      commitsInFlight += 1;
+      return;
+    }
+    if (
+      commitsInFlight > 0 &&
+      (loreRevisionCommit.fulfilled.match(action) ||
+        loreRevisionCommit.rejected.match(action))
+    ) {
+      commitsInFlight -= 1;
+    }
+
+    const isScoped = isScopedWrite(action);
+    if (!isScoped && !isRepoWideWrite(action)) return;
+    // Also swallows a merge settling mid-commit: the merge gate's release then
+    // rides on the commit's own terminal repo-wide read, whose pending
+    // registers as a release candidate in branchesSlice.
+    if (commitsInFlight > 0) return;
+
+    // A successful view-apply's own revisionSync (viewRules set, even to []
+    // for Everything — omitted means an ordinary sync that left the view
+    // alone). reconcileAppliedRepositoryView dispatches this same checkDirty
+    // refresh itself, once its own rescans settle, so skip it here —
+    // dispatching now would race those rescans for the same paths. A
+    // rejected sync never reaches reconcileAppliedRepositoryView at all
+    // (applyRepositoryView only dispatches it after the sync's own .unwrap()
+    // succeeds), so a rejected view-apply still needs this refresh same as
+    // any other failed write — it's the only thing left that will flush a
+    // watcher batch buffered while isSyncing was true.
+    if (
+      loreRevisionSync.fulfilled.match(action) &&
+      action.meta.arg.viewRules !== undefined
+    ) {
+      return;
+    }
+
+    const repository = lastLoadedRepositorySelector(storeApi.getState());
+
+    // paths is optional on the SDK arg types; an absent one falls back to a
+    // repo-wide read rather than paths:[], which means "check everything".
+    const scopedPaths =
+      isScoped && readsInFlight === 0
+        ? toRepositoryRelativePaths(
+            action.meta.arg.repositoryPath,
+            action.meta.arg.paths ?? []
+          )
+        : undefined;
+
+    // checkDirty re-examines dirty files against disk and clears the now-clean
+    // ones, which a commit/sync leaves behind when it advances the revision with
+    // no fs change for the watcher to see. After a merge, this read's pending
+    // registers it as a merge-gate release candidate in branchesSlice (this
+    // middleware runs post-reducer, so the candidate window is already open).
+    storeApi.dispatch(
+      loreLoadRepository({
+        path: repository?.repositoryPath || "",
+        background: true,
+        statusArgs: {
+          staged: true,
+          checkDirty: true,
+          ...(scopedPaths?.length ? { paths: scopedPaths } : {}),
+        },
+      })
+    );
+  };
+};

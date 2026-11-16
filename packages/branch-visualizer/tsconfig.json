@@ -1,0 +1,24 @@
+{
+  "extends": "@lore-vcs/ts-config/tsconfig.base-react.json",
+  "include": ["./src/**/*.ts", "./src/**/*.tsx", "./src/**/*.json", "vite-env.d.ts"],
+  "exclude": [
+    "**/*.stories.*",
+    "./node_modules",
+    "./coverage/**",
+    "./dist",
+    "./vitest.config.ts",
+    "./src/dev/**"
+  ],
+  "compilerOptions": {
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "outDir": "./dist",
+    "rootDir": "./src",
+    "declaration": true,
+    "declarationMap": true,
+    "types": ["vite/client", "vitest/globals", "node"],
+    "jsxImportSource": "@emotion/react",
+    "noUnusedLocals": true,
+    "noUnusedParameters": true
+  }
+}

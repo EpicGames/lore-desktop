@@ -1,0 +1,348 @@
+// SPDX-FileCopyrightText: 2026 Epic Games, Inc.
+// SPDX-License-Identifier: MIT
+
+import { enqueueLoreCall, isSoleAwaiter } from "./loreQueue";
+
+// Each test uses a UNIQUE key. loreQueue keeps module-level state (queue,
+// inFlightByKey, lastResultByKey) with no reset hook, so unique keys isolate
+// tests. Tests omitting minIntervalMs default to 0 (no time-cache).
+let keyCounter = 0;
+function uniqueKey(label: string): string {
+  keyCounter += 1;
+  return `${label}:${keyCounter}`;
+}
+
+function makeDeferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+describe("enqueueLoreCall", () => {
+  it("runs distinct keys in parallel (both fns start before either resolves)", async () => {
+    const dA = makeDeferred<string>();
+    const dB = makeDeferred<string>();
+    const startedA = vi.fn(() => dA.promise);
+    const startedB = vi.fn(() => dB.promise);
+
+    const pA = enqueueLoreCall(uniqueKey("a"), startedA);
+    const pB = enqueueLoreCall(uniqueKey("b"), startedB);
+
+    // Let processQueue's microtask run.
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Both started concurrently — neither waited for the other to settle.
+    expect(startedA).toHaveBeenCalledTimes(1);
+    expect(startedB).toHaveBeenCalledTimes(1);
+
+    dA.resolve("A");
+    dB.resolve("B");
+    await expect(pA).resolves.toBe("A");
+    await expect(pB).resolves.toBe("B");
+  });
+
+  it("starts every distinct key immediately (no concurrency cap)", async () => {
+    // The SDK owns any parallelism limit; the queue must not throttle distinct
+    // keys of its own accord.
+    const deferreds = Array.from({ length: 50 }, () => makeDeferred<string>());
+    const fns = deferreds.map((d) => vi.fn(() => d.promise));
+    const promises = fns.map((fn) => enqueueLoreCall(uniqueKey("nocap"), fn));
+
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(fns.every((fn) => fn.mock.calls.length === 1)).toBe(true);
+
+    deferreds.forEach((dfd, i) => {
+      dfd.resolve(`done-${i}`);
+    });
+    await Promise.all(promises);
+  });
+
+  it("dedups concurrent in-flight calls for the same key", async () => {
+    const key = uniqueKey("dedup-inflight");
+    const deferred = makeDeferred<string>();
+    const fn = vi.fn(() => deferred.promise);
+
+    const p1 = enqueueLoreCall(key, fn);
+    // Allow the first call to register in inFlightByKey.
+    await Promise.resolve();
+    await Promise.resolve();
+    const p2 = enqueueLoreCall(key, fn);
+
+    expect(fn).toHaveBeenCalledTimes(1);
+    deferred.resolve("once");
+    await expect(p1).resolves.toBe("once");
+    await expect(p2).resolves.toBe("once");
+  });
+
+  it("coalesces same-key items enqueued before either starts (queued-pending)", async () => {
+    const key = uniqueKey("dedup-queued");
+    const deferred = makeDeferred<string>();
+    const fn = vi.fn(() => deferred.promise);
+
+    // Both enqueued synchronously, before the microtask processQueue runs.
+    const p1 = enqueueLoreCall(key, fn);
+    const p2 = enqueueLoreCall(key, fn);
+
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Only one run starts in the pass; the second waits behind it.
+    expect(fn).toHaveBeenCalledTimes(1);
+
+    deferred.resolve("shared");
+    await expect(p1).resolves.toBe("shared");
+    // The queued dupe must resolve from the SAME run's result, NOT re-invoke
+    // fn. (Regression: previously the queue drained dupes by re-running fn.)
+    await expect(p2).resolves.toBe("shared");
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(fn).toHaveBeenCalledTimes(1);
+  });
+
+  it("coalesces an N-deep same-tick same-key burst into one fn call", async () => {
+    // Real case: opening the branches page mounts several components that each
+    // dispatch loreBranchList with the same branchList:<repoId> key in one
+    // effect-flush. All N must collapse to a single SDK read.
+    const key = uniqueKey("burst");
+    const deferred = makeDeferred<string>();
+    const fn = vi.fn(() => deferred.promise);
+
+    const ps = Array.from({ length: 5 }, () => enqueueLoreCall(key, fn));
+
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(fn).toHaveBeenCalledTimes(1);
+
+    deferred.resolve("one-read");
+    await Promise.all(ps.map((p) => expect(p).resolves.toBe("one-read")));
+    // Drain any trailing microtasks; fn must still have run exactly once.
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(fn).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects a queued same-key dupe with the run's error (no serial retry)", async () => {
+    const key = uniqueKey("burst-reject");
+    const deferred = makeDeferred<string>();
+    const fn = vi.fn(() => deferred.promise);
+
+    const p1 = enqueueLoreCall(key, fn);
+    const p2 = enqueueLoreCall(key, fn);
+
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(fn).toHaveBeenCalledTimes(1);
+
+    deferred.reject(new Error("burst-boom"));
+    await expect(p1).rejects.toThrow("burst-boom");
+    // The dupe fails with the same error rather than re-invoking the failing fn.
+    await expect(p2).rejects.toThrow("burst-boom");
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(fn).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns a cached result within minIntervalMs without re-invoking", async () => {
+    const key = uniqueKey("cache");
+    const fn = vi.fn(async () => "cached");
+
+    const first = await enqueueLoreCall(key, fn, { minIntervalMs: 60_000 });
+    expect(first).toBe("cached");
+    expect(fn).toHaveBeenCalledTimes(1);
+
+    // Within the window the cached value is served; fn is not called again.
+    const second = await enqueueLoreCall(key, fn, { minIntervalMs: 60_000 });
+    expect(second).toBe("cached");
+    expect(fn).toHaveBeenCalledTimes(1);
+  });
+
+  it("re-invokes after the cache window expires", async () => {
+    vi.useFakeTimers();
+    const key = uniqueKey("ttl");
+    const fn = vi
+      .fn<() => Promise<string>>()
+      .mockResolvedValueOnce("v1")
+      .mockResolvedValueOnce("v2");
+
+    const first = await enqueueLoreCall(key, fn, { minIntervalMs: 1_000 });
+    expect(first).toBe("v1");
+
+    vi.setSystemTime(Date.now() + 2_000);
+
+    const second = await enqueueLoreCall(key, fn, { minIntervalMs: 1_000 });
+    expect(second).toBe("v2");
+    expect(fn).toHaveBeenCalledTimes(2);
+    vi.useRealTimers();
+  });
+
+  it("force:true bypasses the cache within minIntervalMs", async () => {
+    const key = uniqueKey("force-cache");
+    const fn = vi
+      .fn<() => Promise<string>>()
+      .mockResolvedValueOnce("cached")
+      .mockResolvedValueOnce("forced");
+
+    const a = await enqueueLoreCall(key, fn, { minIntervalMs: 60_000 });
+    expect(a).toBe("cached");
+
+    // force re-invokes even though the cached value is still within the window.
+    const b = await enqueueLoreCall(key, fn, {
+      minIntervalMs: 60_000,
+      force: true,
+    });
+    expect(b).toBe("forced");
+    expect(fn).toHaveBeenCalledTimes(2);
+  });
+
+  it("force:true re-invokes even while a same-key call is in flight", async () => {
+    const key = uniqueKey("force");
+    const fn = vi
+      .fn<() => Promise<string>>()
+      .mockResolvedValueOnce("first")
+      .mockResolvedValueOnce("forced");
+
+    const a = await enqueueLoreCall(key, fn);
+    expect(a).toBe("first");
+
+    const b = await enqueueLoreCall(key, fn, { force: true });
+    expect(b).toBe("forced");
+    expect(fn).toHaveBeenCalledTimes(2);
+  });
+
+  it("recovers after a fn that settles in an early microtask (race regression)", async () => {
+    // Regression for the in-flight registration race: a fast-resolving fn must
+    // NOT strand a stale in-flight promise. A second enqueue after the first
+    // settles must re-invoke fn.
+    const key = uniqueKey("race");
+    const fn = vi
+      .fn<() => Promise<string>>()
+      .mockResolvedValueOnce("r1")
+      .mockResolvedValueOnce("r2");
+
+    const first = await enqueueLoreCall(key, fn);
+    expect(first).toBe("r1");
+
+    // If the slot were stranded, this would return the stale settled promise
+    // ("r1") and fn would stay at 1 call. The fix lets it re-invoke.
+    const second = await enqueueLoreCall(key, fn);
+    expect(second).toBe("r2");
+    expect(fn).toHaveBeenCalledTimes(2);
+  });
+
+  it("propagates rejection and clears the slot for retry", async () => {
+    const key = uniqueKey("reject");
+    const fn = vi
+      .fn<() => Promise<string>>()
+      .mockRejectedValueOnce(new Error("boom"))
+      .mockResolvedValueOnce("recovered");
+
+    await expect(enqueueLoreCall(key, fn)).rejects.toThrow("boom");
+
+    // After rejection the slot must be free so a retry re-invokes.
+    const retry = await enqueueLoreCall(key, fn);
+    expect(retry).toBe("recovered");
+    expect(fn).toHaveBeenCalledTimes(2);
+  });
+
+  // Scoped status reads mint a new key per path set, so caching results nothing
+  // can read would grow the map for the life of the session.
+  it("does not retain a result for a caller that cannot be served from cache", async () => {
+    const key = uniqueKey("uncached");
+    const fn = vi.fn(async () => "first");
+
+    expect(await enqueueLoreCall(key, fn, { minIntervalMs: 0 })).toBe("first");
+
+    // Nothing was stored, so even a later interval-bearing call re-invokes.
+    const second = vi.fn(async () => "second");
+    expect(await enqueueLoreCall(key, second, { minIntervalMs: 60_000 })).toBe(
+      "second"
+    );
+    expect(second).toHaveBeenCalledTimes(1);
+  });
+
+  it("still serves a cached result within minIntervalMs", async () => {
+    const key = uniqueKey("cached");
+    const first = vi.fn(async () => "first");
+    expect(await enqueueLoreCall(key, first, { minIntervalMs: 60_000 })).toBe(
+      "first"
+    );
+
+    const second = vi.fn(async () => "second");
+    expect(await enqueueLoreCall(key, second, { minIntervalMs: 60_000 })).toBe(
+      "first"
+    );
+    expect(second).not.toHaveBeenCalled();
+  });
+});
+
+describe("isSoleAwaiter", () => {
+  // Asked from inside fn(), which is where a cancellable read registers itself.
+  // By then the run's own item has been spliced out of the queue; asked earlier
+  // it would still count itself and answer false — safe, just useless.
+  it("is true for a run nobody joined", async () => {
+    const key = uniqueKey("sole");
+    const d = makeDeferred<string>();
+    let soleWhileRunning: boolean | undefined;
+    const call = enqueueLoreCall(key, () => {
+      soleWhileRunning = isSoleAwaiter(key);
+      return d.promise;
+    });
+
+    d.resolve("done");
+    await call;
+
+    expect(soleWhileRunning).toBe(true);
+  });
+
+  it("is false once a second caller joins the same in-flight run", async () => {
+    const key = uniqueKey("joined");
+    const d = makeDeferred<string>();
+    const first = enqueueLoreCall(key, () => d.promise);
+    const second = enqueueLoreCall(key, () => d.promise);
+
+    expect(isSoleAwaiter(key)).toBe(false);
+
+    d.resolve("done");
+    await Promise.all([first, second]);
+  });
+
+  it("is false while a non-force dupe is queued behind the run", async () => {
+    const key = uniqueKey("queued-dupe");
+    const d = makeDeferred<string>();
+    const first = enqueueLoreCall(key, () => d.promise);
+    // force bypasses in-flight reuse, so this one queues rather than joining.
+    const second = enqueueLoreCall(key, async () => "second", { force: true });
+    // A plain dupe behind the forced run: rejectQueuedDupes would fail it too.
+    const third = enqueueLoreCall(key, async () => "third");
+
+    expect(isSoleAwaiter(key)).toBe(false);
+
+    d.resolve("first");
+    await Promise.all([first, second, third]);
+  });
+
+  it("returns to true once the joiners have settled", async () => {
+    const key = uniqueKey("settled");
+    const d = makeDeferred<string>();
+    const first = enqueueLoreCall(key, () => d.promise);
+    const second = enqueueLoreCall(key, () => d.promise);
+    expect(isSoleAwaiter(key)).toBe(false);
+
+    d.resolve("done");
+    await Promise.all([first, second]);
+
+    expect(isSoleAwaiter(key)).toBe(true);
+  });
+
+  it("is true for a key with nothing in flight", () => {
+    expect(isSoleAwaiter(uniqueKey("idle"))).toBe(true);
+  });
+});

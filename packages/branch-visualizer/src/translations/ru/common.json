@@ -1,0 +1,16 @@
+{
+  "error.title": "Ошибка",
+  "error.reload": "Перезагрузка",
+  "loading.fetchingBranches": "Получение веток…",
+  "loading.parentsResolving": "Разрешение истории… {{done}}/{{total}}",
+  "loading.ariaLabel": "Идёт загрузка",
+  "graph.unknownBranch": "Неизвестная ветка",
+  "graph.unknownUser": "Неизвестный пользователь",
+  "zoomControls.zoomIn": "Zoom in",
+  "zoomControls.zoomInDisabled": "Достигнуто максимальное масштабирование",
+  "zoomControls.zoomOut": "Zoom out",
+  "zoomControls.zoomOutDisabled": "Достигнуто минимальное масштабирование",
+  "zoomControls.graphFitsInView": "Весь граф уже помещается в области просмотра",
+  "zoomControls.focusRevision": "Focus on revision",
+  "dateAxis.weekOf": "Week of {{date}}"
+}

@@ -1,0 +1,44 @@
+<!doctype html>
+<!-- SPDX-FileCopyrightText: 2026 Epic Games, Inc. -->
+<!-- SPDX-License-Identifier: MIT -->
+
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#000000" />
+    <link rel="shortcut icon" href="/favicon.ico" />
+    <title>Lore Desktop</title>
+    <!--
+      `script-src 'unsafe-inline'` and `frame-src urc-plugin:` predate
+      the current native-only plugin tier; tightening them is tracked in
+      ref 22548.
+
+      `style-src 'unsafe-inline'` is required by runtime style objects
+      (Emotion css-in-js) and Monaco editor inline styles.
+
+      `urc-plugin:` is allow-listed on fetchable directives so
+      renderer-hosted plugin pages and surfaces can <script src> /
+      <link rel="stylesheet"> / <img src> / `fetch()` their own
+      vendored assets. The scheme is identity-gated (pluginId hostname
+      + realpath containment) so widening the fetch boundary does NOT
+      expand the attack surface beyond what a trusted plugin bundle
+      already runs with.
+    -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self';
+      script-src 'self' 'unsafe-eval' 'unsafe-inline' urc-plugin:;
+      style-src 'self' 'unsafe-inline' urc-plugin:;
+      img-src 'self' lore-file: urc-plugin: data: blob:;
+      font-src 'self' urc-plugin: data:;
+      connect-src 'self' urc-plugin:;
+      frame-src 'self' urc-plugin:;"
+    />
+  </head>
+  <body style="background-color: #101014">
+    <div id="root"></div>
+    <div id="context-menu-root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

@@ -1,0 +1,402 @@
+// SPDX-FileCopyrightText: 2026 Epic Games, Inc.
+// SPDX-License-Identifier: MIT
+
+// Microtask-coalescing batcher for the streaming `repository.fetchRevisions`
+// command. Requests enqueued within the same microtask with identical opts
+// (`{ date, length }`) coalesce into ONE cohort; branch ids are deduped
+// per cohort. Each cohort dispatches `loreRevisionHistory` per branch in
+// parallel (the thunk is per-branch). Distinct opts produce separate cohorts
+// that also run in parallel.
+//
+// Paged reads (`date` or `revision` set) always force-fetch — the
+// cached snapshot would defeat the paging and loop the progressive-load saga
+// (mirrors repositoryNamespace.ts:213-221). Pages fold into the Redux revisions
+// slice via the thunk, so the parameterized `repository.revisions` data
+// key re-emits automatically.
+
+import {
+  DEFAULT_REVISIONS_LIST,
+  loreRevisionHistory,
+} from "@renderer/state/actions/loreRevisionHistory";
+import { selectRevisionsForBranch } from "@renderer/state/selectors/lastLoadedRepositoryRevisionsSelector";
+import { isReadScopeOpen } from "@renderer/utils/loreReadCancellation";
+import { getErrorMessage } from "@shared/loreErrors";
+
+import type { Revision } from "@lore-vcs/desktop-plugins-sdk";
+import type { AppDispatch, RootState } from "@renderer/state/store";
+
+// ---------------------------------------------------------------------------
+// Types
+// ---------------------------------------------------------------------------
+
+export interface CohortBatcherOpts {
+  // Lower bound: the walk stops at revisions created before this (Unix ms).
+  readonly date?: number;
+  // Walk start hash; omitted → the branch tip.
+  readonly revision?: string;
+  readonly length?: number;
+  readonly onlyBranch?: boolean;
+}
+
+export interface CohortBatcherResult {
+  readonly branchId: string;
+  readonly revisions: Revision[];
+}
+
+interface PendingRequest {
+  readonly branchId: string;
+  readonly opts: CohortBatcherOpts;
+  readonly resolve: (result: CohortBatcherResult) => void;
+  readonly reject: (err: unknown) => void;
+  readonly signal?: AbortSignal;
+}
+
+export interface CohortBatcherDeps {
+  readonly dispatch: AppDispatch;
+  readonly getState: () => RootState;
+  readonly getRepo: () => { id: string; repositoryPath: string } | null;
+  // Project a revision entry's metadata.message with the host's derived
+  // title (plain text) when the SDK leaves it empty.
+  readonly projectRevision: (entry: Revision) => Revision;
+  // Injected so the module stays free of electron-log imports, which leak
+  // into vitest projects.
+  readonly log: { warn(message: string): void };
+}
+
+export interface RevisionsCohortBatcher {
+  request(
+    branchId: string,
+    opts: CohortBatcherOpts,
+    signal?: AbortSignal
+  ): Promise<CohortBatcherResult>;
+  dispose(): void;
+}
+
+// ---------------------------------------------------------------------------
+// Cohort key — canonical field order so { date: 1, length: 2 } and
+// { length: 2, date: 1 } produce the same key.
+// ---------------------------------------------------------------------------
+
+function cohortKey(opts: CohortBatcherOpts): string {
+  return JSON.stringify({
+    date: opts.date,
+    length: opts.length,
+    onlyBranch: opts.onlyBranch,
+    revision: opts.revision,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Result window
+// ---------------------------------------------------------------------------
+
+type SliceRevision = ReturnType<typeof selectRevisionsForBranch>[number];
+
+// The revisions slice persists across sessions and accumulates every page ever
+// walked, so handing back the whole slice makes the result depend on cache
+// history rather than the requested window — a warm cache pushes the
+// branch-explorer's seeded time cutoff months back and its initial revision
+// count drifts run to run. `sorted` is revisionNumber DESC (newest first).
+function windowRevisions(
+  sorted: SliceRevision[],
+  opts: CohortBatcherOpts,
+  effectiveLimit: number
+): SliceRevision[] {
+  // A `revision` anchors the window at that hash rather than the
+  // tip, so a top-up past the limit extends history instead of replaying the
+  // newest page. A hash the slice doesn't hold yet → tip-anchored fallback.
+  let window = sorted;
+  if (opts.revision !== undefined) {
+    const at = sorted.findIndex((rev) => rev.revision === opts.revision);
+    if (at >= 0) window = sorted.slice(at);
+  }
+
+  if (opts.date === undefined) return window.slice(0, effectiveLimit);
+
+  // The SDK stops the walk at revisions created before `date`, so the window is
+  // ts >= date.
+  // No length cap: a progressive-load chunk must keep every entry in range.
+  const floor = opts.date;
+  return window.filter((rev) => {
+    const ts = rev.metadata?.timestamp;
+    // Keep entries with a missing/non-numeric timestamp rather than drop data.
+    return typeof ts !== "number" || ts >= floor;
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Factory
+// ---------------------------------------------------------------------------
+
+export function createRevisionsCohortBatcher(
+  deps: CohortBatcherDeps
+): RevisionsCohortBatcher {
+  let pending: PendingRequest[] = [];
+  let flushScheduled = false;
+  let disposed = false;
+
+  function scheduleFlush(): void {
+    if (flushScheduled || disposed) return;
+    flushScheduled = true;
+    queueMicrotask(() => {
+      void flush();
+    });
+  }
+
+  async function flush(): Promise<void> {
+    flushScheduled = false;
+    if (disposed || pending.length === 0) return;
+
+    const batch = pending;
+    pending = [];
+
+    // Group by cohort key. Requests with the same opts share a single
+    // set of per-branch fetches; distinct opts get separate cohorts.
+    const cohorts: Record<string, PendingRequest[]> = Object.create(null);
+    for (const req of batch) {
+      const key = cohortKey(req.opts);
+      if (!cohorts[key]) cohorts[key] = [];
+      cohorts[key].push(req);
+    }
+
+    // Run cohorts in parallel — they don't share state at the host level.
+    await Promise.all(
+      Object.values(cohorts).map((reqs) => processCohort(reqs))
+    );
+  }
+
+  // Resolve the tip revision hash for a branch from the branches slice.
+  // Legacy repositoryNamespace.fetchRevisionsForBranch anchored walks at
+  // the tip hash (fromRevision) — branch:-anchored SDK walks silently
+  // return empty for most remote branches. Checks local first, then
+  // remote (merged view, matching legacy behavior).
+  function readBranchLatestHash(
+    state: RootState,
+    repositoryId: string,
+    branchId: string
+  ): string | undefined {
+    const repo = state.branches.list[repositoryId];
+    if (!repo) return undefined;
+    const entry = repo.local[branchId] ?? repo.remote[branchId];
+    if (!entry) return undefined;
+    const latest = entry.latest;
+    if (typeof latest !== "string" || latest.length === 0) return undefined;
+    // Empty branches report a zero tip — treat as "no tip".
+    if (/^0+$/.test(latest)) return undefined;
+    return latest;
+  }
+
+  async function processCohort(reqs: PendingRequest[]): Promise<void> {
+    if (reqs.length === 0) return;
+
+    const repo = deps.getRepo();
+    if (!repo) {
+      for (const req of reqs) {
+        req.resolve({ branchId: req.branchId, revisions: [] });
+      }
+      return;
+    }
+
+    // Cohort opts are identical across all requests in this cohort.
+    const cohortOpts = reqs[0].opts;
+
+    // Dedup branch ids within the cohort. Multiple requests for the same
+    // branch share one fetch, and all of them resolve from it.
+    const uniqueBranchIds: string[] = [];
+    const reqsByBranch: Record<string, PendingRequest[]> = Object.create(null);
+    for (const req of reqs) {
+      if (!reqsByBranch[req.branchId]) {
+        reqsByBranch[req.branchId] = [];
+        uniqueBranchIds.push(req.branchId);
+      }
+      reqsByBranch[req.branchId].push(req);
+    }
+
+    // Check if any request in the cohort is already aborted.
+    const liveReqs = reqs.filter((r) => !r.signal?.aborted);
+    if (liveReqs.length === 0) {
+      for (const req of reqs) {
+        req.reject(new DOMException("Aborted", "AbortError"));
+      }
+      return;
+    }
+
+    const preState = deps.getState();
+
+    // Scope closed as the page deactivated, so a walk would be refused anyway.
+    const graphHidden = !isReadScopeOpen("branchExplorer");
+
+    // Resolution is per-branch, not per-cohort: a branch's requests settle as
+    // soon as its own fetch does, so the visualizer renders branches as they
+    // arrive instead of waiting for the cohort's slowest walk.
+    await Promise.all(
+      uniqueBranchIds.map(async (branchId) => {
+        // An explicit `revision` wins over the tip; otherwise legacy-parity:
+        // anchor at the branch's tip hash when known. branch:-anchored SDK
+        // walks silently return empty for most remote branches;
+        // hash-anchored walks return real data.
+        const anchor =
+          cohortOpts.revision ??
+          readBranchLatestHash(preState, repo.id, branchId);
+        const thunkArgs = {
+          path: repo.repositoryPath,
+          repositoryId: repo.id,
+          ...(anchor ? { fromRevision: anchor } : { branch: branchId }),
+          branchKey: branchId,
+          ...(cohortOpts.length !== undefined
+            ? { length: cohortOpts.length }
+            : {}),
+          ...(cohortOpts.onlyBranch !== undefined
+            ? { onlyBranch: cohortOpts.onlyBranch }
+            : {}),
+          force:
+            cohortOpts.date !== undefined || cohortOpts.revision !== undefined,
+          ...(cohortOpts.date !== undefined ? { date: cohortOpts.date } : {}),
+          // Branch Explorer is this command's only consumer; the tag is what
+          // lets pluginPageActivationMiddleware cancel these on nav-away.
+          surface: "branchExplorer" as const,
+        };
+        const branchReqs = reqsByBranch[branchId];
+        const thunkPromise = graphHidden
+          ? undefined
+          : deps.dispatch(loreRevisionHistory(thunkArgs));
+
+        // Forward cancellation into the thunk: aborting it trips
+        // thunkAPI.signal, which cancels the Lore IPC stream and stops host
+        // ingestion. Only when EVERY request for this branch has aborted —
+        // the fetch is shared, so one joiner leaving must not cancel it.
+        let cancelled = false;
+        const detachers: Array<() => void> = [];
+        const detachAbortListeners = (): void => {
+          for (const detach of detachers) detach();
+          detachers.length = 0;
+        };
+        for (const req of branchReqs) {
+          const signal = req.signal;
+          if (!signal) continue;
+          const onAbort = (): void => {
+            if (cancelled) return;
+            // A request without a signal can never abort, so it keeps the
+            // fetch alive — intended, it still needs the result.
+            if (branchReqs.some((r) => !r.signal?.aborted)) return;
+            cancelled = true;
+            thunkPromise?.abort();
+          };
+          signal.addEventListener("abort", onAbort, { once: true });
+          detachers.push(() => signal.removeEventListener("abort", onAbort));
+        }
+
+        let fetchResult: { error?: unknown } = {};
+        try {
+          // .unwrap() is required: dispatching a thunk resolves with the
+          // rejected ACTION, it never rejects, so without unwrap a failed
+          // walk would look like a success and skip the fail-soft warn.
+          await thunkPromise?.unwrap();
+        } catch (err) {
+          fetchResult = { error: err };
+        } finally {
+          detachAbortListeners();
+        }
+
+        // Cancellation is not a failed fetch: skip the fail-soft slice
+        // resolution and its warn, and reject outright. A scope close aborts
+        // the thunk without any request signal firing, so check the error too.
+        // .unwrap() throws a plain SerializedError, hence the structural check.
+        const abortedByScope =
+          (fetchResult.error as { name?: string } | undefined)?.name ===
+          "AbortError";
+        if (cancelled || abortedByScope) {
+          for (const req of branchReqs) {
+            req.reject(new DOMException("Aborted", "AbortError"));
+          }
+          return;
+        }
+
+        const afterState = deps.getState();
+
+        // Fail-soft: a rejected per-branch fetch does NOT reject the
+        // request. Partial entries streamed before the failure are already
+        // in the Redux slice (loreMiddleware ingests REVISION_HISTORY_ENTRY
+        // events as they arrive, independent of thunk resolution), so
+        // resolve with whatever the slice has.
+        if (fetchResult.error) {
+          // .unwrap() throws a SerializedError (plain { name, message }), so
+          // read `.message` structurally — `instanceof Error` misses it.
+          const msg =
+            getErrorMessage(fetchResult.error) ?? String(fetchResult.error);
+          deps.log.warn(
+            `[revisionsCohortBatcher] branch ${branchId} fetch failed (resolving from slice): ${msg}`
+          );
+        }
+
+        // When `cohortOpts.length` is omitted the thunk applies its own default
+        // page size (`DEFAULT_REVISIONS_LIST`); the result window must
+        // measure against that same effective limit.
+        const effectiveLimit = cohortOpts.length ?? DEFAULT_REVISIONS_LIST;
+
+        const sorted = selectRevisionsForBranch(afterState, repo.id, branchId);
+        const revisions: Revision[] = windowRevisions(
+          sorted,
+          cohortOpts,
+          effectiveLimit
+        ).map(deps.projectRevision);
+
+        for (const req of reqsByBranch[branchId]) {
+          if (req.signal?.aborted) {
+            req.reject(new DOMException("Aborted", "AbortError"));
+            continue;
+          }
+          req.resolve({ branchId, revisions });
+        }
+      })
+    );
+  }
+
+  return {
+    request(
+      branchId: string,
+      opts: CohortBatcherOpts,
+      signal?: AbortSignal
+    ): Promise<CohortBatcherResult> {
+      if (disposed) {
+        return Promise.reject(new Error("Batcher disposed"));
+      }
+      if (signal?.aborted) {
+        return Promise.reject(new DOMException("Aborted", "AbortError"));
+      }
+      return new Promise<CohortBatcherResult>((resolve, reject) => {
+        const req: PendingRequest = {
+          branchId,
+          opts,
+          resolve,
+          reject,
+          signal,
+        };
+
+        // If the signal aborts before the flush, reject immediately and
+        // remove from the pending queue.
+        if (signal) {
+          const onAbort = (): void => {
+            signal.removeEventListener("abort", onAbort);
+            const idx = pending.indexOf(req);
+            if (idx >= 0) pending.splice(idx, 1);
+            reject(new DOMException("Aborted", "AbortError"));
+          };
+          signal.addEventListener("abort", onAbort);
+        }
+
+        pending.push(req);
+        scheduleFlush();
+      });
+    },
+
+    dispose() {
+      disposed = true;
+      // Reject all pending requests.
+      for (const req of pending) {
+        req.reject(new Error("Batcher disposed"));
+      }
+      pending = [];
+    },
+  };
+}

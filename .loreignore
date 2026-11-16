@@ -1,0 +1,21 @@
+node_modules
+dist
+out
+coverage
+site
+.eslintcache
+.git
+.DS_Store
+.vscode
+.envrc.private
+# Registry auth lives in user npm config; a project-level .npmrc is
+# most likely a local token file and must never be committed
+.npmrc
+.claude/settings.local.json
+context
+# Built by scripts/bundle_licenses.mjs
+.licenses
+resources/THIRD_PARTY_LICENSES.txt
+# Left by the plugin build and pack commands
+.dist-*
+packages/plugins/**/*.zip

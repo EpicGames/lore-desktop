@@ -1,0 +1,91 @@
+{
+  "name": "@lore-vcs/branch-visualizer",
+  "version": "1.9.0",
+  "description": "Visualization library for Lore revisions graph",
+  "type": "module",
+  "license": "MIT",
+  "private": false,
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/EpicGames/lore-desktop.git",
+    "directory": "packages/branch-visualizer"
+  },
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "CHANGELOG.md"
+  ],
+  "scripts": {
+    "clean": "rimraf dist tsconfig.tsbuildinfo tsconfig.build.tsbuildinfo",
+    "build": "pnpm clean && tsc -p tsconfig.build.json && pnpm typecheck:dev",
+    "typecheck:dev": "tsc -p src/dev/tsconfig.json --noEmit",
+    "build-watch": "tsc -p tsconfig.build.json -w --preserveWatchOutput",
+    "test": "vitest --watch=false --coverage=true",
+    "start:dev": "vite",
+    "lint": "eslint ./src",
+    "lint:fix": "eslint ./src --fix",
+    "prepublishOnly": "pnpm build"
+  },
+  "peerDependencies": {
+    "@epicgames/eds-react": "^3.12.0",
+    "@lore-vcs/sdk": "0.13.0",
+    "react": ">=18",
+    "react-dom": ">=18"
+  },
+  "devDependencies": {
+    "@epicgames/eds-react": "^3.12.0",
+    "@electron-toolkit/eslint-config-prettier": "^3.0.0",
+    "@electron-toolkit/eslint-config-ts": "^3.1.0",
+    "@emotion/babel-plugin": "^11.13.5",
+    "@emotion/eslint-plugin": "^11.12.0",
+    "@lore-vcs/sdk": "0.13.0",
+    "@testing-library/dom": "^10.4.0",
+    "@testing-library/react": "^16.3.0",
+    "@types/d3": "^7",
+    "@types/d3-selection": "^3",
+    "@types/d3-zoom": "^3",
+    "@types/lodash": "~4.14.170",
+    "@types/react": "^19.2.17",
+    "@types/react-dom": "^19.2.3",
+    "@lore-vcs/ts-config": "workspace:*",
+    "@vitejs/plugin-react": "^4.3.1",
+    "@vitest/coverage-v8": "^3.2.4",
+    "eslint": "^9.39.4",
+    "eslint-plugin-import": "^2.32.0",
+    "eslint-plugin-react": "^7.37.5",
+    "eslint-plugin-react-hooks": "^5.2.0",
+    "eventemitter2": "^6.4.9",
+    "jsdom": "^27.4.0",
+    "react": "19.2.1",
+    "react-dom": "19.2.1",
+    "react-test-renderer": "19.2.1",
+    "rimraf": "^3.0.2",
+    "typescript": "^5.9.3",
+    "vite": "^5.4.0",
+    "vite-plugin-svgr": "^2.4.0",
+    "vitest": "^3.2.4"
+  },
+  "dependencies": {
+    "@emotion/css": "^11.13.5",
+    "@emotion/react": "^11.14.0",
+    "@reduxjs/toolkit": "^2.11.0",
+    "d3": "^7.9.0",
+    "d3-selection": "^3.0.0",
+    "d3-zoom": "^3.0.0",
+    "date-fns": "^4.4.0",
+    "i18next": "^23.16.6",
+    "lodash": "^4.17.21",
+    "react-i18next": "^15.1.1",
+    "react-redux": "^9.2.0",
+    "tslib": "^2.3.0",
+    "uuid": "^11.1.1"
+  }
+}

@@ -1,0 +1,3 @@
+provider: generic
+url: https://releases.lore.org/desktop/updates/stable/
+updaterCacheDirName: lore-desktop-updater

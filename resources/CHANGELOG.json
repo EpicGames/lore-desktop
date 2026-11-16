@@ -1,0 +1,256 @@
+[
+  {
+    "version": "0.14.0",
+    "date": "2026-11-12",
+    "items": [
+      "Fetch and merge tracked children for sparse-excluded folders",
+      "Hide out-of-view rows, add the show-outside-view toggle, and an Add to view action",
+      "Recover an interrupted repository-view apply after a quit",
+      "Run repository clone in the background",
+      "Show a no-revisions message and refresh the graph after a commit",
+      "Handle dropped-connection and offline failures in the view-apply flow",
+      "Add the workspace.requestView command and host confirmation banner",
+      "Build the repository view switch dialog",
+      "Add repository view picker and advanced options to the clone dialog",
+      "Drop fetchRevisions cursor and use the Lore SDK arg names throughout",
+      "Surface Lore's real refusal reason when Add to view fails",
+      "Resolve Open folder and Delete from a main-owned repository registry",
+      "Archive dialog says branches can be restored, unsupported previews, strikethrough and CR description images in revisions",
+      "Warn instead of silently treating an unparseable view file as no view",
+      "Read named views from the server, seed the view dialog and pill from the active view file, keep the picked view across Start from changes",
+      "Stop the fs watcher racing a view-apply's post-sync rescan",
+      "Re-validate local changes immediately before Apply",
+      "Graph follows quick sidebar clicks; label click selects, double-click switches, archived double-click restores then switches",
+      "Add pnpm install to create next steps in a workspace",
+      "Block file URL navigation and validate open-folder IPC",
+      "Confine LORE_INVOKE repository and path arguments to the loaded repository",
+      "Keep plugin data under userData, refuse duplicate plugin ids",
+      "Synthesize a stub row for a fully sparse-excluded folder",
+      "Preserve outOfViewPaths reference when the set is unchanged",
+      "Keep context menus inside the viewport",
+      "Flag view rules using a reserved pattern character",
+      "Swap the force sync and force push confirmation texts",
+      "Hide the repository's own .lore/.urc metadata folder",
+      "Sync to Revision on any branch, refuse branches the host cannot name, clearer revision popover",
+      "Disable branch row while archive is in flight",
+      "Clarify the remote server URL field in the add remote dialog",
+      "Make repository picker searchable like the server field",
+      "Refresh tree and open file right after sync",
+      "Background refreshes no longer open the browser login",
+      "No menu on another user's personal branch; repository.currentUser plugin data key",
+      "Stop the stuck loading bar, keep cached branches in the switcher, lighter New Branch dialog",
+      "Show the staged status once and keep native context menus outside attribute-menu targets",
+      "Plugin system hardening and hygiene",
+      "Stop in-flight work when the provider is disposed",
+      "Prevent duplicate repository view modal instances",
+      "Settle teardown calls, dispose promoted subscribers, re-drive data mirrors, attach dormant JsComponent subscriptions",
+      "Reject dev plugins whose output escapes their folder through a symlink",
+      "Cancel graph walks on nav-away and gate them on page activation",
+      "Show a readable error when a branch create hits local changes",
+      "Open the revision node menu on click again and release 1.9.0",
+      "Log in to Keyfactor before Windows signing and after certificate errors",
+      "Clean up partial clones and skip no-op Start from re-reads",
+      "Dim a folder when only a descendant is reported out of view",
+      "Enforce the command allow-list on every LORE_INVOKE",
+      "Restore Sync to Revision on the tracked branch",
+      "Lock staging controls while a commit is running",
+      "Warn about uncommitted changes before deleting a local repository",
+      "Load repos on authless local servers and show open failures",
+      "Log in to resolve the personal namespace on a fresh app",
+      "Create branches offline in local-only repos and surface an unloaded base branch",
+      "Return to the Branches tab when the open page's plugin is disabled",
+      "Reconcile persisted branch state with lore on cold start",
+      "Drop the placeholder metadata row from the repository lists",
+      "Resolve branch creators to the current user on local-only repos"
+    ]
+  },
+  {
+    "version": "0.13.0",
+    "date": "2026-11-05",
+    "items": [
+      "Add nested-repository badge and Open as repository action",
+      "Plugin authors: plugins can read the active repository view and subscribe to its changes",
+      "Add the repository view pill to the toolbar",
+      "Branch Explorer: animate focus pans and add branch pulse and label hover highlight",
+      "Branch Explorer: open the revision preview on hover instead of click",
+      "Branch Explorer: show a permanent branch label for the root branch",
+      "Branch Explorer: switch to a revealed archived branch on label double-click",
+      "Clarify that deleting a repository only removes the local copy",
+      "Branch Explorer: offset branch load pill above zoom controls",
+      "Branch Explorer: bound history loading by a cutoff date and keep archived merge parents visible",
+      "Credit every shipped package in the third-party notices; target Electron 45"
+    ]
+  },
+  {
+    "version": "0.12.1",
+    "date": "2026-11-02",
+    "items": [
+      "Plugin authors: plugins can now set the active organization via the new org.setOrganizations command",
+      "Branch Explorer: events that overlap on a node now render as pill shapes with hover and selected states",
+      "Branch Explorer: the synced branch's origin label is now marked with a checkmark",
+      "Branch Explorer: restyle the archive icon as a rounded square that whitens on hover",
+      "View filters are now respected during clone and sync",
+      "Branch Explorer: the revision tree loads child revisions lazily, improving performance on large histories",
+      "Plugin authors: plugin pages can use JsComponent bodies, and reload automatically when the renderer entry changes",
+      "Branch switch and revision sync progress is now driven by SDK events for more accurate reporting",
+      "Fix a race where repository status could be read before a sync finished",
+      "Branch Explorer: fix loading the remote-only revisions of a branch whose local copy is behind",
+      "The console now replays a running command's output when reopened",
+      "Branch Explorer: switching tabs now shows a toast",
+      "Fix the branch dropdown getting stuck when switching branches while a stream was active",
+      "Stop shipping the devtools installer and install-time packages",
+      "Auto-dismiss the sync-conflicts banner while viewing the conflict",
+      "Branch Explorer: keep the loading overlay below host branch menus",
+      "Fix the third-party notice to include all bundled packages",
+      "Ship Electron and Chromium license files in the macOS app"
+    ]
+  },
+  {
+    "version": "0.12.0",
+    "date": "2026-10-26",
+    "items": [
+      "Re-reveal local branches archived on remote after a refresh"
+    ]
+  },
+  {
+    "version": "0.11.0",
+    "date": "2026-10-21",
+    "items": [
+      "Compact branch lanes by packing non-overlapping branches",
+      "Resize sidebar and show full branch names",
+      "Switch branches by double-clicking a branch label",
+      "Fallback glyph and dev warning for unknown nav icon names",
+      "Polish Plugins screen buttons, tags and version, and the folder-link button",
+      "Refuse zip install over a linked development plugin"
+    ]
+  },
+  {
+    "version": "0.10.101",
+    "date": "2026-10-19",
+    "items": [
+      "Install plugins from a zip file, and enable, disable or uninstall them from the Plugins screen \u2014 no restart needed for the plugin's main process side",
+      "The Branch Visualizer no longer hangs on large histories: the first load fetches recent branches and fills in older lanes afterwards",
+      "The Branch Visualizer shows the user who merged a change request as the author of its merge revision",
+      "Restore archived branches from the Branch Explorer graph",
+      "Branch Explorer text now follows the app language setting",
+      "The New Branch dialog now validates branch names",
+      "Cloning retries dropped connections and cleans up a partial clone if it fails",
+      "Previewing large .uasset and .umap files no longer freezes the app",
+      "Creating a repository right after a fresh install now resolves your personal namespace correctly",
+      "Add to Ignore is no longer offered for the .lore metadata folder",
+      "Plugin authors: the plugin SDK now ships the `lore-plugin` command to scaffold, build and pack plugins",
+      "Plugin authors: user-installed plugins are now discovered from the app data folder (lore-desktop/plugins) instead of ~/.urc/plugins; nothing is migrated \u2014 reinstall or copy plugins into the new folder. pnpm build:plugins no longer scans the user folder; use lore-plugin build instead."
+    ]
+  },
+  {
+    "version": "0.10.100",
+    "date": "2026-10-05",
+    "items": []
+  },
+  {
+    "version": "0.10.2",
+    "date": "2026-09-29",
+    "items": [
+      "Search the Local and Remote repository lists with the new search bar",
+      "Plugin authors: plugin manifests now declare host compatibility under `engines.lore` instead of `engines.urc`; manifests with only `engines.urc` are rejected"
+    ]
+  },
+  {
+    "version": "0.10.1",
+    "date": "2026-09-23",
+    "items": [
+      "The Branch Visualizer plugin has more features, and ships as the `@lore-vcs/branch-visualizer` package so it installs like any other plugin",
+      "Signing in again now takes effect everywhere \u2014 a new login no longer leaves background operations using the previous session",
+      "Listing a remote's repositories now recovers when a credential is refused, instead of leaving the list stuck",
+      "Plugin authors: the plugin SDK is now published as `@lore-vcs/desktop-plugins-sdk`, with both ESM and CommonJS builds",
+      "Plugin authors: the plugin SDK build no longer fails on Windows"
+    ]
+  },
+  {
+    "version": "0.10.0",
+    "date": "2026-09-17",
+    "items": [
+      "Plugin authors can scaffold a new plugin with `pnpm create:plugin` instead of copying an existing one by hand"
+    ]
+  },
+  {
+    "version": "0.9.3",
+    "date": "2026-09-07",
+    "items": [
+      "Local repository rows now show their folder path on hover, and importing a copy of a repository you already track now tells you where the original lives",
+      "Staging a folder from the file tree's right-click menu now stages the modified files inside it, including nested subfolders. A folder holding both staged and modified files no longer offers only \"Unstage changes\", and the spurious \"repository data maybe stale\" banner is gone"
+    ]
+  },
+  {
+    "version": "0.9.2",
+    "date": "2026-09-02",
+    "items": [
+      "The Branch Explorer tab no longer goes missing on 0.9.x builds"
+    ]
+  },
+  {
+    "version": "0.9.1",
+    "date": "2026-09-01",
+    "items": [
+      "Staging a large change set no longer freezes the app \u2014 \"Stage all\", deselect-all and folder toggles now apply in a single step",
+      "Typing a commit message no longer re-renders the whole file list, so the message box stays responsive in large change sets",
+      "Folder checkbox state and change detection are much faster in large repositories, and the file watcher no longer fires status reads that race a running commit, sync or merge",
+      "Reopening a file you have already viewed is served from cache instead of refetching its contents and diff",
+      "Requests are cancelled as soon as you move on, so switching file, branch or repository no longer waits behind work you no longer need",
+      "The Revisions list stays on screen while it refreshes instead of flashing empty, and a cancelled or failed refresh no longer drops entries",
+      "The reload button on the Revisions page now reloads the branch you are viewing, not the repository's current branch",
+      "Syncing to a revision from the Revisions tab is now blocked when you have staged changes, instead of silently discarding them",
+      "\"Add to Ignore\" is no longer offered for .loreignore and .urcignore files themselves",
+      "Committing now respects file selections you changed while conflict resolution was still running"
+    ]
+  },
+  {
+    "version": "0.9.0",
+    "date": "2026-08-28",
+    "items": [
+      "Long-running operations can now be cancelled, and closing the app no longer leaves background work running",
+      "A network or server error while loading your repository list no longer signs you out"
+    ]
+  },
+  {
+    "version": "0.8.603",
+    "date": "2026-08-17",
+    "items": [
+      "Branch Explorer now runs natively in the app \u2014 faster to open, with the full page shell, sidebar, toolbar and New Branch modal",
+      "The local repository list now shows when each repo was last updated"
+    ]
+  },
+  {
+    "version": "0.8.602",
+    "date": "2026-08-11",
+    "items": [
+      "Add files and folders to your ignore list from the file tree",
+      "Browse large binary files without freezing the app",
+      "Resolving a binary merge conflict no longer empties the file",
+      "Smoother file tree during background refreshes"
+    ]
+  },
+  {
+    "version": "0.8.601",
+    "date": "2026-08-04",
+    "items": [
+      "Fixed a freeze when opening very large text files"
+    ]
+  },
+  {
+    "version": "0.8.600",
+    "date": "2026-07-30",
+    "items": [
+      "Success banner after a merge",
+      "Cleaner, flat repositories sidebar",
+      "More accurate local-only detection"
+    ]
+  },
+  {
+    "version": "0.8.503",
+    "date": "2026-07-28",
+    "items": [
+      "Show changelog in the Updates dialog"
+    ]
+  }
+]

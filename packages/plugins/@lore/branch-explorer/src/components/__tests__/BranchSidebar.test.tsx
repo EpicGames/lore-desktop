@@ -1,0 +1,291 @@
+// SPDX-FileCopyrightText: 2026 Epic Games, Inc.
+// SPDX-License-Identifier: MIT
+
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import { createElement } from "react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import i18nInstance from "../../i18n";
+import { BranchSidebar } from "../BranchSidebar";
+
+import type { BranchInfo } from "../buildBranchTree";
+import type * as Eds from "@epicgames/eds-react";
+
+// Every row renders exactly one Text, so counting Text renders per label counts
+// row renders — the only way to observe memo() holding from the outside.
+const rowRenders: Record<string, number> = Object.create(null);
+
+vi.mock("@epicgames/eds-react", async () => {
+  const actual = await vi.importActual<typeof Eds>("@epicgames/eds-react");
+  return {
+    ...actual,
+    Text: (props: { children?: unknown }) => {
+      if (typeof props.children === "string") {
+        rowRenders[props.children] = (rowRenders[props.children] ?? 0) + 1;
+      }
+      return createElement(actual.Text, props);
+    },
+  };
+});
+
+function live(name: string, parentId?: string): BranchInfo {
+  return {
+    id: name,
+    name,
+    isCurrent: false,
+    ...(parentId ? { ancestors: [parentId] } : {}),
+  };
+}
+
+function archived(name: string, parentId?: string): BranchInfo {
+  return {
+    id: name,
+    name,
+    isCurrent: false,
+    archived: true,
+    ...(parentId ? { ancestors: [parentId] } : {}),
+  };
+}
+
+beforeEach(() => {
+  for (const key of Object.keys(rowRenders)) delete rowRenders[key];
+});
+
+describe("BranchSidebar — row re-render isolation", () => {
+  // Both roots are depth 0, so both start expanded and every row is visible.
+  function twoTrees() {
+    return render(
+      <BranchSidebar
+        branches={[
+          live("alpha"),
+          live("alpha-child", "alpha"),
+          live("beta"),
+          live("beta-child", "beta"),
+        ]}
+        onFocusBranch={vi.fn()}
+        onSwitchBranch={vi.fn()}
+      />
+    );
+  }
+
+  it("collapsing one node does not re-render unrelated rows", () => {
+    twoTrees();
+    expect(rowRenders["alpha"]).toBe(1);
+
+    fireEvent.click(screen.getByLabelText("Collapse beta"));
+
+    // beta re-renders (its own isExpanded flipped); alpha is untouched.
+    expect(rowRenders["beta"]).toBe(2);
+    expect(rowRenders["alpha"]).toBe(1);
+    expect(rowRenders["alpha-child"]).toBe(1);
+  });
+
+  it("selecting a row does not re-render unrelated rows", () => {
+    twoTrees();
+
+    fireEvent.click(screen.getByText("beta"));
+
+    expect(rowRenders["alpha"]).toBe(1);
+    expect(rowRenders["alpha-child"]).toBe(1);
+  });
+
+  // Hover state sits inside the memo'd row; held above the recursion it
+  // re-rendered every descendant.
+  it("hovering a parent does not re-render its children", () => {
+    twoTrees();
+
+    fireEvent.mouseEnter(screen.getByText("alpha"));
+
+    expect(rowRenders["alpha-child"]).toBe(1);
+  });
+});
+
+describe("BranchSidebar — archived grouping node (ref 20999)", () => {
+  it("groups an orphan under an [Archived] node that is non-interactive", () => {
+    const onFocusBranch = vi.fn();
+    const onSwitchBranch = vi.fn();
+    const onRequestDelete = vi.fn();
+
+    // No resolvable ancestor → [Archived] node at the root (expanded by
+    // default), so the orphan is visible without a manual expand.
+    render(
+      <BranchSidebar
+        branches={[live("child", "gone")]}
+        archivedBranches={[archived("gone")]}
+        onFocusBranch={onFocusBranch}
+        onSwitchBranch={onSwitchBranch}
+        onRequestDelete={onRequestDelete}
+      />
+    );
+
+    const archivedLabel = screen.getByText("[Archived] gone");
+    expect(screen.getByText("child")).toBeTruthy();
+
+    // Branch rows get role="button"; the grouping node must not.
+    expect(archivedLabel.closest('[role="button"]')).toBeNull();
+
+    fireEvent.click(archivedLabel);
+    fireEvent.doubleClick(archivedLabel);
+    fireEvent.contextMenu(archivedLabel);
+    expect(onFocusBranch).not.toHaveBeenCalled();
+    expect(onSwitchBranch).not.toHaveBeenCalled();
+    expect(onRequestDelete).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByText("child"));
+    expect(onFocusBranch).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("BranchSidebar — localization (ref 24134)", () => {
+  // Switches language on an already-mounted sidebar, so this covers both the
+  // in-component t() calls and the tree memo's i18n.language dep (archived
+  // labels are translated outside React, in buildBranchTree).
+  it("re-translates a mounted sidebar on language change", async () => {
+    i18nInstance.addResourceBundle("xx", "translation", {
+      "sidebar.noBranches": "Keine",
+      "sidebar.archivedLabel": "[Archiviert] {{name}}",
+    });
+    try {
+      const empty = render(<BranchSidebar branches={[]} />);
+      expect(screen.getByText("No branches")).toBeTruthy();
+      await act(async () => i18nInstance.changeLanguage("xx"));
+      expect(screen.getByText("Keine")).toBeTruthy();
+      empty.unmount();
+
+      await act(async () => i18nInstance.changeLanguage("en"));
+      render(
+        <BranchSidebar
+          branches={[live("child", "gone")]}
+          archivedBranches={[archived("gone")]}
+        />
+      );
+      expect(screen.getByText("[Archived] gone")).toBeTruthy();
+      await act(async () => i18nInstance.changeLanguage("xx"));
+      expect(screen.getByText("[Archiviert] gone")).toBeTruthy();
+    } finally {
+      await act(async () => i18nInstance.changeLanguage("en"));
+    }
+  });
+});
+
+describe("BranchSidebar — full name on hover (ref 24489)", () => {
+  it("titles a personal branch row with the real branch name, not its short label", () => {
+    const usersById = Object.assign(Object.create(null), {
+      u1: { name: "Ada" },
+    });
+    render(
+      <BranchSidebar
+        branches={[
+          {
+            id: "p1",
+            name: "users/ada/feature-long-name-abcd",
+            isCurrent: false,
+            category: "personal",
+            creator: "u1",
+          },
+        ]}
+        usersById={usersById}
+        onFocusBranch={vi.fn()}
+      />
+    );
+
+    const row = screen.getByRole("button", { name: "Ada+abcd" });
+    expect(row.getAttribute("title")).toBe("users/ada/feature-long-name-abcd");
+  });
+
+  it("titles a deeply nested branch row with its full name", () => {
+    render(
+      <BranchSidebar
+        branches={[live("root"), live("level-one-feature-branch", "root")]}
+        onFocusBranch={vi.fn()}
+      />
+    );
+
+    expect(
+      screen
+        .getByRole("button", { name: "level-one-feature-branch" })
+        .getAttribute("title")
+    ).toBe("level-one-feature-branch");
+  });
+
+  it("titles a group row with its full label", () => {
+    render(
+      <BranchSidebar
+        branches={[live("child", "gone")]}
+        archivedBranches={[archived("gone")]}
+      />
+    );
+
+    const groupRow = screen.getByLabelText("[Archived] gone");
+    expect(groupRow.getAttribute("role")).toBeNull();
+    expect(groupRow.getAttribute("title")).toBe("[Archived] gone");
+  });
+});
+
+describe("BranchSidebar — reveals the current branch", () => {
+  function current(name: string, ancestors: string[]): BranchInfo {
+    return { id: name, name, isCurrent: true, ancestors };
+  }
+
+  it("expands every ancestor of a deeply nested current branch", () => {
+    render(
+      <BranchSidebar
+        branches={[
+          live("main"),
+          live("feature", "main"),
+          current("feature-child", ["feature", "main"]),
+          live("sibling", "main"),
+          live("sibling-child", "sibling"),
+        ]}
+        onFocusBranch={vi.fn()}
+      />
+    );
+
+    expect(screen.getByRole("button", { name: "feature-child" })).toBeTruthy();
+    expect(screen.getByLabelText("Collapse feature")).toBeTruthy();
+    // Unrelated subtrees keep the depth default.
+    expect(screen.queryByRole("button", { name: "sibling-child" })).toBeNull();
+  });
+
+  it("reveals a branch that becomes current after mount", () => {
+    const branches = [
+      live("main"),
+      live("feature", "main"),
+      live("feature-child", "feature"),
+    ];
+    const { rerender } = render(
+      <BranchSidebar branches={branches} onFocusBranch={vi.fn()} />
+    );
+    expect(screen.queryByRole("button", { name: "feature-child" })).toBeNull();
+
+    rerender(
+      <BranchSidebar
+        branches={[
+          live("main"),
+          live("feature", "main"),
+          current("feature-child", ["feature", "main"]),
+        ]}
+        onFocusBranch={vi.fn()}
+      />
+    );
+
+    expect(screen.getByRole("button", { name: "feature-child" })).toBeTruthy();
+  });
+
+  it("keeps an ancestor collapsed once the user collapses it", () => {
+    render(
+      <BranchSidebar
+        branches={[
+          live("main"),
+          live("feature", "main"),
+          current("feature-child", ["feature", "main"]),
+        ]}
+        onFocusBranch={vi.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByLabelText("Collapse feature"));
+
+    expect(screen.queryByRole("button", { name: "feature-child" })).toBeNull();
+  });
+});

@@ -1,0 +1,453 @@
+// SPDX-FileCopyrightText: 2026 Epic Games, Inc.
+// SPDX-License-Identifier: MIT
+
+import { Button, Text, TextField, themeVars } from "@epicgames/eds-react";
+import { ajvResolver } from "@hookform/resolvers/ajv";
+import {
+  confirmationDialog,
+  ConfirmationDialogResponse,
+} from "@renderer/state/actions/confirmationDialog";
+import { loreRevisionCommit } from "@renderer/state/actions/loreRevisionCommit";
+import {
+  useAppDispatch,
+  useAppSelector,
+  useAppStore,
+} from "@renderer/state/hooks";
+import { lastLoadedRepositoryHasConflictsSelector } from "@renderer/state/selectors/lastLoadedRepositoryHasConflictsSelector";
+import {
+  currentRepositoryIsScannedSelector,
+  lastLoadedRepositoryBranchNameSelector,
+  lastLoadedRepositoryIdSelector,
+  lastLoadedRepositoryRepositoryPathSelector,
+  lastLoadedRepositoryStatusFilesSelector,
+} from "@renderer/state/selectors/lastLoadedRepositorySelector";
+import { lastLoadedRepositoryUnresolvedConflictFilesSelector } from "@renderer/state/selectors/lastLoadedRepositoryUnresolvedConflictFilesSelector";
+import {
+  clearCommitDraft,
+  clearOptimisticStaging,
+  setCommitDraft,
+} from "@renderer/state/slices/submitFlowSlice";
+import { history } from "@renderer/state/store";
+import { spacing } from "@renderer/theme/spacing";
+import { FIELD_LIMITS } from "@renderer/utils/fieldLimits";
+import { STABLE_EMPTY_OBJECT } from "@renderer/utils/stableReferences";
+import {
+  buildRevisionsUrl,
+  matchSubmitFlowPath,
+} from "@renderer/utils/urlHelpers";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Controller, useForm } from "react-hook-form";
+import { useTranslation } from "react-i18next";
+import { push } from "redux-first-history";
+
+import { CancelFlowButtonConnected } from "../CancelFlowButtonConnected";
+import { SubmitFlowStatusConnected } from "../SubmitFlowStatusConnected";
+
+import type { CssProps } from "@renderer/theme/styles";
+import type { JSONSchemaType } from "ajv";
+import type { FieldValues } from "react-hook-form";
+
+const submitChangesFormStyle: CssProps = {
+  display: "flex",
+  flexDirection: "column",
+  height: "100%",
+};
+
+const submitChangesTextareaStyle: CssProps = {
+  height: "100%",
+  marginTop: spacing(2),
+  "div:nth-of-type(2)": {
+    height: "100%",
+    padding: spacing(2, 0),
+    div: {
+      height: "100%",
+      textarea: { resize: "none", height: "100%" },
+    },
+  },
+};
+
+const buttonsColumnStyle: CssProps = {
+  display: "flex",
+  flexDirection: "column",
+  gap: spacing(),
+  marginTop: spacing(2),
+  flexShrink: 0,
+};
+
+const scanHintStyle: CssProps = {
+  color: themeVars.color.foreground.secondary,
+};
+
+type SubmitChangesFormSchema = {
+  summary: string;
+  description: string;
+};
+
+const schema: JSONSchemaType<SubmitChangesFormSchema> = {
+  type: "object",
+  properties: {
+    summary: {
+      type: "string",
+      minLength: 1,
+      maxLength: FIELD_LIMITS.COMMIT_SUMMARY,
+      errorMessage: { minLength: "submit.errors.summary.required" },
+    },
+    description: {
+      type: "string",
+      maxLength: FIELD_LIMITS.COMMIT_DESCRIPTION,
+    },
+  },
+  required: ["summary", "description"],
+  additionalProperties: false,
+};
+
+export const SubmitChangesFormConnected = () => {
+  const dispatch = useAppDispatch();
+  const { t } = useTranslation();
+
+  const repositoryId = useAppSelector(lastLoadedRepositoryIdSelector);
+  const repositoryPath = useAppSelector(
+    lastLoadedRepositoryRepositoryPathSelector
+  );
+  const statusFiles = useAppSelector(lastLoadedRepositoryStatusFilesSelector);
+  const branchName = useAppSelector(lastLoadedRepositoryBranchNameSelector);
+  const isCommitting = useAppSelector((state) => state.revisions.isCommitting);
+  const location = useAppSelector((state) => state.router.location);
+  const hasUnresolvedConflicts = useAppSelector(
+    lastLoadedRepositoryUnresolvedConflictFilesSelector
+  );
+  const hasConflicts = useAppSelector(lastLoadedRepositoryHasConflictsSelector);
+  // Load skips the FS scan; statusFiles is incomplete until a scan runs, so
+  // block commits until then.
+  const isScanned = useAppSelector(currentRepositoryIsScannedSelector);
+  const optimisticStaging = useAppSelector(
+    (state) =>
+      state.submitFlow.optimisticStaging[repositoryId ?? ""] ??
+      STABLE_EMPTY_OBJECT
+  );
+  const store = useAppStore();
+  // Bumped by every external draft clear (commit, branch switch, merge,
+  // merge abort, cancel elsewhere). Subscribing to the epoch rather than the
+  // draft itself keeps re-renders to actual clears — the draft value is only
+  // needed once, to seed defaultValues below.
+  const draftClearedEpoch = useAppSelector(
+    (state) => state.submitFlow.commitDraftClearedEpoch[repositoryId ?? ""] ?? 0
+  );
+
+  // One-shot store read: useForm only consumes defaultValues on first render,
+  // and a live commitDraft subscription would re-render the form on every
+  // debounced draft write for no observable effect.
+  const [initialDraft] = useState(() =>
+    repositoryId
+      ? store.getState().submitFlow.commitDraft[repositoryId]
+      : undefined
+  );
+
+  // Set to true before programmatic post-commit navigation to bypass the guard.
+  const allowNextNavigationRef = useRef(false);
+
+  const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Marks that the form has unsaved changes; the dispatched values always come
+  // from getValues() at fire time so an external reset can't be overwritten.
+  const pendingDraftRef = useRef<{
+    summary: string;
+    description: string;
+  } | null>(null);
+
+  const {
+    control,
+    handleSubmit,
+    formState: { errors },
+    reset,
+    watch,
+    getValues,
+  } = useForm<SubmitChangesFormSchema>({
+    defaultValues: {
+      summary: initialDraft?.summary ?? "",
+      description: initialDraft?.description ?? "",
+    },
+    resolver: ajvResolver(schema),
+  });
+
+  // Clears the debounce timer and pending ref without dispatching, so the
+  // unmount flush has nothing to resurrect after a cancel/clear.
+  const discardPendingDraft = useCallback(() => {
+    if (draftTimerRef.current !== null) {
+      clearTimeout(draftTimerRef.current);
+      draftTimerRef.current = null;
+    }
+    pendingDraftRef.current = null;
+  }, []);
+
+  // An external clear (commit, branch switch, merge/abort, cancel) deletes
+  // the Redux draft but leaves this form populated — the debounce timer or
+  // unmount flush would then read the still-populated fields and resurrect
+  // the just-cleared draft. The ref makes mount a no-op: only epoch *changes*
+  // observed while mounted are clears.
+  const clearedEpochRef = useRef(draftClearedEpoch);
+  useEffect(() => {
+    if (clearedEpochRef.current === draftClearedEpoch) return;
+    clearedEpochRef.current = draftClearedEpoch;
+    discardPendingDraft();
+    reset({ summary: "", description: "" });
+  }, [draftClearedEpoch, discardPendingDraft, reset]);
+
+  const flushDraft = useCallback(() => {
+    if (draftTimerRef.current !== null) {
+      clearTimeout(draftTimerRef.current);
+      draftTimerRef.current = null;
+    }
+    if (!pendingDraftRef.current || !repositoryId) return;
+    pendingDraftRef.current = null;
+    const { summary, description } = getValues();
+    if (summary || description) {
+      dispatch(setCommitDraft({ repositoryId, summary, description }));
+    }
+  }, [dispatch, getValues, repositoryId]);
+
+  const hasStagedFiles = useMemo(() => {
+    if (!statusFiles) return false;
+
+    return statusFiles.some((status) => {
+      const optimisticValue = optimisticStaging[status.path];
+      return optimisticValue !== undefined
+        ? optimisticValue
+        : status.flagStaged;
+    });
+  }, [statusFiles, optimisticStaging]);
+
+  // Block navigation away when there are staged files, prompting the user to confirm.
+  // Skip during conflict resolution: the cancel/abort flow has its own "Abort
+  // Merge" dialog and navigates away itself. statusFiles still reports flagStaged
+  // until the async status refresh completes, so this guard would otherwise fire
+  // as a redundant second dialog.
+  useEffect(() => {
+    if (!hasStagedFiles || !repositoryId || hasConflicts) return;
+    const unblock = history.block((tx) => {
+      // Allow post-commit nav and navigation that stays within the submit flow
+      // (e.g. previewing another staged file) without prompting.
+      if (
+        allowNextNavigationRef.current ||
+        matchSubmitFlowPath(tx.location.pathname)
+      ) {
+        unblock();
+        tx.retry();
+        return;
+      }
+
+      void (async () => {
+        const result = await dispatch(
+          confirmationDialog({
+            title: t("submit.navigate.away.dialog.title"),
+            content: t("submit.navigate.away.dialog.text"),
+          })
+        ).unwrap();
+
+        if (result.response === ConfirmationDialogResponse.CONFIRM) {
+          discardPendingDraft();
+          dispatch(clearOptimisticStaging({ repositoryId }));
+          dispatch(clearCommitDraft({ repositoryId }));
+          unblock();
+          tx.retry();
+        }
+      })();
+    });
+
+    return unblock;
+  }, [
+    hasStagedFiles,
+    repositoryId,
+    hasConflicts,
+    discardPendingDraft,
+    dispatch,
+    t,
+    location?.pathname,
+  ]);
+
+  // Debounce draft persistence to Redux (~500ms). External clears (commit,
+  // branch switch, merge/abort, cancel) delete the Redux draft; the
+  // commitDraftClearedEpoch effect above then discards pending typing and
+  // resets the fields so neither the timer nor the unmount flush can
+  // resurrect the cleared draft.
+  useEffect(() => {
+    const subscription = watch(({ summary, description }) => {
+      if (!repositoryId) return;
+
+      // Both fields cleared — cancel any pending timer and wipe the Redux
+      // draft unconditionally. Gating this on a pending timer would miss a
+      // draft restored from Redux and then deleted without typing first: the
+      // stale copy would survive and reappear on the next visit.
+      if (!summary && !description) {
+        if (draftTimerRef.current !== null) {
+          clearTimeout(draftTimerRef.current);
+          draftTimerRef.current = null;
+        }
+        pendingDraftRef.current = null;
+        dispatch(clearCommitDraft({ repositoryId }));
+        return;
+      }
+
+      pendingDraftRef.current = {
+        summary: summary ?? "",
+        description: description ?? "",
+      };
+      if (draftTimerRef.current !== null) {
+        clearTimeout(draftTimerRef.current);
+      }
+      // Read live form values at fire time: the epoch effect resets the
+      // fields on an external clear, so a timer that outlives the clear
+      // saves the (now empty) live values, not stale keystroke captures.
+      draftTimerRef.current = setTimeout(() => {
+        draftTimerRef.current = null;
+        if (!pendingDraftRef.current) return;
+        pendingDraftRef.current = null;
+        const live = getValues();
+        if (live.summary || live.description) {
+          dispatch(
+            setCommitDraft({
+              repositoryId,
+              summary: live.summary,
+              description: live.description,
+            })
+          );
+        }
+      }, 500);
+    });
+    return () => {
+      subscription.unsubscribe();
+      // Flush on unmount so the draft survives navigation
+      if (draftTimerRef.current !== null) {
+        clearTimeout(draftTimerRef.current);
+        draftTimerRef.current = null;
+      }
+      if (!pendingDraftRef.current || !repositoryId) return;
+      pendingDraftRef.current = null;
+      const live = getValues();
+      if (live.summary || live.description) {
+        dispatch(
+          setCommitDraft({
+            repositoryId,
+            summary: live.summary,
+            description: live.description,
+          })
+        );
+      }
+    };
+  }, [dispatch, getValues, repositoryId, watch]);
+
+  const onSubmit = useCallback(
+    async ({ summary, description }: FieldValues) => {
+      if (repositoryId) {
+        // Flush any pending debounced draft so Redux state is consistent
+        flushDraft();
+        try {
+          await dispatch(
+            loreRevisionCommit({
+              repositoryPath: repositoryPath ?? "",
+              repositoryId,
+              message: `${summary}\n${description}`,
+              showProgress: true,
+            })
+          ).unwrap();
+          reset();
+
+          if (matchSubmitFlowPath(location?.pathname ?? "")) {
+            allowNextNavigationRef.current = true;
+            dispatch(push(buildRevisionsUrl(repositoryId)));
+          }
+        } catch (error) {
+          // don't clear form if the commit fails
+          console.error((error as Error).message ?? String(error));
+        }
+      }
+    },
+    [
+      dispatch,
+      flushDraft,
+      location?.pathname,
+      repositoryId,
+      repositoryPath,
+      reset,
+    ]
+  );
+
+  return (
+    <form css={submitChangesFormStyle} onSubmit={handleSubmit(onSubmit)}>
+      <Controller
+        defaultValue=""
+        name="summary"
+        control={control}
+        render={({ field: { onChange, onBlur, value } }) => (
+          <TextField
+            label={t("summary")}
+            placeholder={t("summary.placeholder")}
+            required
+            characterLimit={FIELD_LIMITS.COMMIT_SUMMARY}
+            charactersLeftLabel={t("textField.charactersLeft")}
+            charactersExceededLabel={t("textField.charactersExceeded")}
+            inputProps={{ maxLength: FIELD_LIMITS.COMMIT_SUMMARY }}
+            onChange={onChange}
+            onBlur={() => {
+              onBlur();
+              flushDraft();
+            }}
+            value={value}
+            error={
+              errors.summary
+                ? t(errors.summary.message?.toString() ?? "")
+                : undefined
+            }
+          />
+        )}
+      />
+      <Controller
+        defaultValue=""
+        name="description"
+        control={control}
+        render={({ field: { onChange, onBlur, value } }) => (
+          <TextField
+            multiline
+            css={submitChangesTextareaStyle}
+            label={t("description")}
+            placeholder={t("description.placeholder")}
+            characterLimit={FIELD_LIMITS.COMMIT_DESCRIPTION}
+            charactersLeftLabel={t("textField.charactersLeft")}
+            charactersExceededLabel={t("textField.charactersExceeded")}
+            inputProps={{ maxLength: FIELD_LIMITS.COMMIT_DESCRIPTION }}
+            onChange={onChange}
+            onBlur={() => {
+              onBlur();
+              flushDraft();
+            }}
+            value={value}
+          />
+        )}
+      />
+      <div css={buttonsColumnStyle}>
+        <Button
+          fullWidth
+          type="submit"
+          disabled={
+            !hasStagedFiles ||
+            isCommitting ||
+            hasUnresolvedConflicts ||
+            !isScanned
+          }
+          loadingLabel={t("submit.revision.creating")}
+          loading={isCommitting}
+        >
+          {t("submit.to", {
+            branchName: branchName?.toUpperCase() ?? "",
+          })}
+        </Button>
+        {!isScanned && !isCommitting && (
+          <Text variant="paragraphXS" css={scanHintStyle}>
+            {t("submit.scanRequired")}
+          </Text>
+        )}
+        <CancelFlowButtonConnected />
+      </div>
+      <SubmitFlowStatusConnected />
+    </form>
+  );
+};

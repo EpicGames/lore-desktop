@@ -1,0 +1,16 @@
+{
+  "error.title": "Fehler",
+  "error.reload": "Erneut laden",
+  "loading.fetchingBranches": "Branches werden abgerufen ...",
+  "loading.parentsResolving": "Verlauf wird aufgelöst ... {{done}}/{{total}}",
+  "loading.ariaLabel": "Wird geladen",
+  "graph.unknownBranch": "Unbekannte Verzweigung",
+  "graph.unknownUser": "Unbekannter Nutzer",
+  "zoomControls.zoomIn": "Zoom in",
+  "zoomControls.zoomInDisabled": "Maximale Zoomstufe erreicht",
+  "zoomControls.zoomOut": "Zoom out",
+  "zoomControls.zoomOutDisabled": "Minimale Zoomstufe erreicht",
+  "zoomControls.graphFitsInView": "Das gesamte Diagramm passt bereits in die Ansicht",
+  "zoomControls.focusRevision": "Focus on revision",
+  "dateAxis.weekOf": "Week of {{date}}"
+}

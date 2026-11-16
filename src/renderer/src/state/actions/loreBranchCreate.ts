@@ -1,0 +1,67 @@
+// SPDX-FileCopyrightText: 2026 Epic Games, Inc.
+// SPDX-License-Identifier: MIT
+
+import { LoreEventTag } from "@lore-vcs/sdk/types/enums";
+import { createAsyncThunk } from "@reduxjs/toolkit";
+import { awaitLoreInvoke } from "@renderer/utils/awaitLoreInvoke";
+import { ulid } from "ulid";
+
+import { loreBranchSwitch } from "./loreBranchSwitch";
+import { repositoryIsLocalOnlySelector } from "../selectors/repositoryIsLocalOnlySelector";
+
+import type { RootState } from "../store";
+import type { LoreBranchCreateArgs } from "@lore-vcs/sdk/types/args";
+
+interface BranchCreateMetadata {
+  repositoryId: string;
+}
+
+interface BranchCreateRequest {
+  repositoryPath: string;
+  branch: string;
+  baseBranch?: string;
+  // Passing an archived branch's id re-creates that branch instead of
+  // starting a new one; lore has no separate unarchive call.
+  id?: string;
+}
+
+export const loreBranchCreate = createAsyncThunk<
+  void,
+  BranchCreateRequest & BranchCreateMetadata,
+  { state: RootState }
+>(
+  "lore/branchCreate",
+  async (
+    { repositoryPath, branch, baseBranch, id, repositoryId },
+    { dispatch, getState }
+  ) => {
+    // branchCreate creates the remote branch too; skip it offline for local-only repos.
+    const isLocalOnly = repositoryIsLocalOnlySelector(
+      getState(),
+      repositoryPath
+    );
+
+    if (baseBranch) {
+      await dispatch(
+        loreBranchSwitch({
+          repositoryId: repositoryId,
+          repositoryPath,
+          branch: baseBranch,
+        })
+      ).unwrap();
+    }
+    await awaitLoreInvoke<LoreBranchCreateArgs>({
+      args: {
+        commandId: ulid(),
+        loreLibCall: "branchCreate",
+        repositoryPath,
+        loreGlobalArgs: isLocalOnly ? { offline: true } : undefined,
+        loreLibArgs: id ? { branch, id } : { branch },
+        metadata: {
+          repositoryId,
+        },
+      },
+      successTags: [LoreEventTag.BRANCH_CREATE],
+    });
+  }
+);

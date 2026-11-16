@@ -1,0 +1,10 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "types": ["vite/client", "node"], "composite": false, "incremental": false },
+  "exclude": [
+    "**/*.stories.*", "./node_modules", "./coverage/**", "./dist", "./vitest.config.ts", "./src/dev/**",
+    "./src/**/*.test.ts", "./src/**/*.test.tsx", "./src/**/__tests__/**",
+    "./src/utils/sliceTester.ts",
+    "./src/utils/graph/appearance/appearanceFixture.ts"
+  ]
+}

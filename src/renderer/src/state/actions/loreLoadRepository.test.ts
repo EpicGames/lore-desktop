@@ -1,0 +1,1259 @@
+// SPDX-FileCopyrightText: 2026 Epic Games, Inc.
+// SPDX-License-Identifier: MIT
+
+import { LoreEventTag } from "@lore-vcs/sdk/types/enums";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { detectLocalOnlyFromConfig } from "./loreLoadRepository";
+
+import type { LoreEvent } from "@lore-vcs/sdk/types/events";
+import type { AwaitLoreInvokeOptions } from "@renderer/utils/awaitLoreInvoke";
+
+const REPO_PATH = "/repo";
+
+const configEvent = (key: string, value: string): LoreEvent =>
+  ({
+    tag: LoreEventTag.REPOSITORY_CONFIG_GET,
+    data: { key, value },
+  }) as unknown as LoreEvent;
+
+const awaitLoreInvokeMock = vi.fn();
+
+vi.mock("@renderer/utils/awaitLoreInvoke", () => ({
+  awaitLoreInvoke: (options: AwaitLoreInvokeOptions<unknown>) =>
+    awaitLoreInvokeMock(options),
+  createAbortError: () => {
+    const err = new Error("Aborted");
+    err.name = "AbortError";
+    return err;
+  },
+  isAbortError: (err: unknown) =>
+    err instanceof Error && err.name === "AbortError",
+}));
+
+const cancelReadsMock = vi.fn();
+vi.mock("@renderer/utils/loreReadCancellation", () => ({
+  cancelReads: (...args: unknown[]) => cancelReadsMock(...args),
+  isSameRepositoryPath: (a: string, b: string) =>
+    a.replace(/[\\/]+$/, "") === b.replace(/[\\/]+$/, ""),
+  registerCancellableRead: () => () => {},
+}));
+
+const cancelRepositoryScansMock = vi.fn();
+vi.mock("@renderer/utils/cancelRepositoryScans", () => ({
+  cancelRepositoryScans: (...args: unknown[]) =>
+    cancelRepositoryScansMock(...args),
+}));
+
+const cancelSupersededStatusReadsMock = vi.fn();
+vi.mock("@renderer/utils/cancelSupersededStatusReads", () => ({
+  cancelSupersededStatusReads: (...args: unknown[]) =>
+    cancelSupersededStatusReadsMock(...args),
+}));
+
+// Route responses by the config key each repositoryConfigGet reads, replaying a
+// matching REPOSITORY_CONFIG_GET event (or none) like the real invoke.
+const withConfig = (config: { remote_url?: string }) => {
+  awaitLoreInvokeMock.mockImplementation(
+    (options: AwaitLoreInvokeOptions<unknown>) => {
+      const key = (options.args.loreLibArgs as { key: string }).key;
+      const value = config[key as keyof typeof config];
+      if (value !== undefined) {
+        options.onEvent?.(configEvent(key, value));
+      }
+      return Promise.resolve({ status: 0 });
+    }
+  );
+};
+
+beforeEach(() => {
+  awaitLoreInvokeMock.mockReset();
+});
+
+afterEach(() => {
+  vi.clearAllMocks();
+});
+
+describe("detectLocalOnlyFromConfig", () => {
+  it("treats a real remote_url as an auth-backed remote", async () => {
+    withConfig({ remote_url: "lores://lore.example.com" });
+
+    expect(await detectLocalOnlyFromConfig(REPO_PATH)).toBe(false);
+    // Detection reads remote_url only; identity is not consulted.
+    expect(awaitLoreInvokeMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("treats the placeholder remote_url as local-only", async () => {
+    withConfig({ remote_url: "lores://localhost" });
+
+    expect(await detectLocalOnlyFromConfig(REPO_PATH)).toBe(true);
+  });
+
+  it("tolerates a trailing slash on the placeholder remote_url", async () => {
+    withConfig({ remote_url: "lores://localhost/" });
+
+    expect(await detectLocalOnlyFromConfig(REPO_PATH)).toBe(true);
+  });
+
+  it("treats the legacy urcs placeholder remote_url as local-only", async () => {
+    // Repos created offline before revision 1135 persisted the urcs:// scheme
+    // and were intentionally never migrated.
+    withConfig({ remote_url: "urcs://localhost" });
+
+    expect(await detectLocalOnlyFromConfig(REPO_PATH)).toBe(true);
+  });
+
+  it("tolerates a trailing slash on the legacy urcs placeholder", async () => {
+    withConfig({ remote_url: "urcs://localhost/" });
+
+    expect(await detectLocalOnlyFromConfig(REPO_PATH)).toBe(true);
+  });
+
+  it("treats a legacy urcs localhost remote_url with a port as a real server", async () => {
+    withConfig({ remote_url: "urcs://localhost:41337" });
+
+    expect(await detectLocalOnlyFromConfig(REPO_PATH)).toBe(false);
+  });
+
+  it("treats a localhost remote_url with a port as a real server", async () => {
+    // A port means a local lore server is running: keep the auth path so the
+    // server itself decides whether it's authless.
+    withConfig({ remote_url: "lores://localhost:41337" });
+
+    expect(await detectLocalOnlyFromConfig(REPO_PATH)).toBe(false);
+  });
+
+  it("treats a 127.0.0.1 remote_url as a real server", async () => {
+    withConfig({ remote_url: "lore://127.0.0.1:41337" });
+
+    expect(await detectLocalOnlyFromConfig(REPO_PATH)).toBe(false);
+  });
+
+  it("treats an IPv6 loopback remote_url as a real server", async () => {
+    withConfig({ remote_url: "lore://[::1]:41337" });
+
+    expect(await detectLocalOnlyFromConfig(REPO_PATH)).toBe(false);
+  });
+
+  it("rejects a localhost remote_url in an unrecognised scheme", async () => {
+    // Only the two placeholder spellings count; lore:// is neither.
+    withConfig({ remote_url: "lore://localhost" });
+
+    expect(await detectLocalOnlyFromConfig(REPO_PATH)).toBe(false);
+  });
+
+  it("keeps the auth path when remote_url is absent", async () => {
+    withConfig({});
+
+    expect(await detectLocalOnlyFromConfig(REPO_PATH)).toBe(false);
+  });
+
+  it("returns false when the config read fails", async () => {
+    awaitLoreInvokeMock.mockRejectedValue(new Error("read failed"));
+
+    expect(await detectLocalOnlyFromConfig(REPO_PATH)).toBe(false);
+  });
+});
+
+// Regression (ref 22910): the cross-repo cancel calls (cancelReads,
+// cancelRepositoryScans, cancelSupersededStatusReads) must only fire from the
+// load that is still the latest after the normalizeRepositoryPath await.
+// Before the fix a stale load (A in A→B) that resumed after B had started
+// would cancel B's legitimate reads.
+describe("stale load does not cancel reads", () => {
+  it("skips cancel calls when superseded, runs them for the latest load", async () => {
+    const { loreLoadRepository } = await import("./loreLoadRepository");
+
+    type Deferred = {
+      promise: Promise<string>;
+      resolve: (v: string) => void;
+    };
+    const makeDeferred = (): Deferred => {
+      let resolve!: (v: string) => void;
+      const promise = new Promise<string>((r) => {
+        resolve = r;
+      });
+      return { promise, resolve };
+    };
+
+    const deferredA = makeDeferred();
+    const deferredB = makeDeferred();
+    const deferreds = [deferredA, deferredB];
+    let callIndex = 0;
+
+    (globalThis as { window?: unknown }).window ??= {};
+    (window as { api?: unknown }).api = {
+      normalizeRepositoryPath: () => deferreds[callIndex++].promise,
+      loadRepository: () => Promise.resolve(true),
+      getPathBasename: (p: string) => Promise.resolve(p.split("/").pop()!),
+      loreCancel: vi.fn(),
+    };
+
+    awaitLoreInvokeMock.mockImplementation(
+      (options: AwaitLoreInvokeOptions<unknown>) => {
+        if (options.args.loreLibCall === "repositoryStatus") {
+          options.onEvent?.({
+            tag: LoreEventTag.REPOSITORY_STATUS_REVISION,
+            data: { repository: "repo-id", revisionLocal: "r1" },
+          } as unknown as LoreEvent);
+        }
+        return Promise.resolve({ status: 0 });
+      }
+    );
+
+    const getState = () => ({ repositories: { list: {} } }) as never;
+    const dispatch = (() => undefined) as never;
+
+    cancelReadsMock.mockClear();
+    cancelRepositoryScansMock.mockClear();
+    cancelSupersededStatusReadsMock.mockClear();
+
+    // Dispatch A (repo /repoA), then B (repo /repoB). Both block on
+    // normalizeRepositoryPath. B's dispatch advances latestRequestId,
+    // making A stale.
+    const runA = loreLoadRepository({
+      path: "/repoA",
+      localOnly: true,
+    })(dispatch, getState, undefined);
+
+    const runB = loreLoadRepository({
+      path: "/repoB",
+      localOnly: true,
+    })(dispatch, getState, undefined);
+
+    // Let both thunks reach their normalizeRepositoryPath await.
+    await Promise.resolve();
+
+    // Resolve A (the stale load) first. It resumes, finds
+    // latestRequestId !== its own requestId, and must skip the cancel block.
+    deferredA.resolve("/repoA");
+    await Promise.resolve();
+    // Flush microtasks so A's continuation runs fully.
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(cancelReadsMock).not.toHaveBeenCalled();
+    expect(cancelRepositoryScansMock).not.toHaveBeenCalled();
+    expect(cancelSupersededStatusReadsMock).not.toHaveBeenCalled();
+
+    // Now resolve B (the latest load). It should invoke the cancel functions.
+    deferredB.resolve("/repoB");
+    await new Promise((r) => setTimeout(r, 0));
+
+    const [a, b] = await Promise.all([runA, runB]);
+
+    // A was superseded — it rejects at the final latestRequestId guard.
+    expect(a.meta.requestStatus).toBe("rejected");
+
+    // B is the latest — it fulfils and invoked the cancel functions.
+    expect(b.meta.requestStatus).toBe("fulfilled");
+    expect(cancelReadsMock).toHaveBeenCalledWith(
+      "branchList",
+      expect.any(Function)
+    );
+    expect(cancelReadsMock).toHaveBeenCalledWith(
+      "revisionHistory",
+      expect.any(Function)
+    );
+    expect(cancelRepositoryScansMock).toHaveBeenCalled();
+    expect(cancelSupersededStatusReadsMock).toHaveBeenCalled();
+  });
+});
+
+describe("a background activate:false refresh never supersedes an activating load", () => {
+  // applyRepositoryView's deferred reconciliation refresh is exactly this
+  // shape: activate:false, fire-and-forget, can land well after it started.
+  // Before the fix, its top-level dispatch still advanced the global
+  // latestRequestId cursor, so a real activating load of a different
+  // repository racing it could be rejected as superseded even though it was
+  // the more recent user intent.
+  it("still fulfils the activating load even when the background refresh resolves after it starts", async () => {
+    const { loreLoadRepository } = await import("./loreLoadRepository");
+
+    type Deferred = {
+      promise: Promise<string>;
+      resolve: (v: string) => void;
+    };
+    const makeDeferred = (): Deferred => {
+      let resolve!: (v: string) => void;
+      const promise = new Promise<string>((r) => {
+        resolve = r;
+      });
+      return { promise, resolve };
+    };
+
+    const deferredBackground = makeDeferred();
+    const deferredActivating = makeDeferred();
+    const deferreds = [deferredBackground, deferredActivating];
+    let callIndex = 0;
+
+    (globalThis as { window?: unknown }).window ??= {};
+    (window as { api?: unknown }).api = {
+      normalizeRepositoryPath: () => deferreds[callIndex++].promise,
+      loadRepository: () => Promise.resolve(true),
+      getPathBasename: (p: string) => Promise.resolve(p.split("/").pop()!),
+      loreCancel: vi.fn(),
+    };
+
+    awaitLoreInvokeMock.mockImplementation(
+      (options: AwaitLoreInvokeOptions<unknown>) => {
+        if (options.args.loreLibCall === "repositoryStatus") {
+          options.onEvent?.({
+            tag: LoreEventTag.REPOSITORY_STATUS_REVISION,
+            data: { repository: "repo-id", revisionLocal: "r1" },
+          } as unknown as LoreEvent);
+        }
+        return Promise.resolve({ status: 0 });
+      }
+    );
+
+    const getState = () => ({ repositories: { list: {} } }) as never;
+    const dispatch = (() => undefined) as never;
+
+    // Background refresh for repo A dispatched first (the deferred
+    // reconciliation), then the user starts an activating load of repo B.
+    const runBackground = loreLoadRepository({
+      path: "/repoA",
+      localOnly: true,
+      activate: false,
+    })(dispatch, getState, undefined);
+
+    const runActivating = loreLoadRepository({
+      path: "/repoB",
+      localOnly: true,
+    })(dispatch, getState, undefined);
+
+    await Promise.resolve();
+
+    // Resolve the background refresh first, even though it was dispatched
+    // first and B started after it — its completion landing late is exactly
+    // the scenario that used to steal the cursor from B.
+    deferredBackground.resolve("/repoA");
+    await new Promise((r) => setTimeout(r, 0));
+
+    deferredActivating.resolve("/repoB");
+    await new Promise((r) => setTimeout(r, 0));
+
+    const [background, activating] = await Promise.all([
+      runBackground,
+      runActivating,
+    ]);
+
+    expect(activating.meta.requestStatus).toBe("fulfilled");
+    // The background refresh never contends for the cursor either way, so
+    // its own result still lands.
+    expect(background.meta.requestStatus).toBe("fulfilled");
+  });
+
+  // Known, accepted trade-off (a follow-up ticket tracks a proper
+  // per-repository cursor): since activate:false no longer
+  // claims or checks latestRequestId at all, an older background load of
+  // the SAME repository that resolves after a newer activating load of that
+  // repository is no longer rejected as superseded either — whichever
+  // settles last simply lands, which can mean the older background read's
+  // (possibly stale) data overwrites the newer activating load's. This test
+  // documents that both calls fulfil regardless of order, which is the
+  // mechanism behind that gap, not a guarantee the data staleness itself is
+  // safe.
+  it("documents that an older background load of the same repository still fulfils after a newer activating load", async () => {
+    const { loreLoadRepository } = await import("./loreLoadRepository");
+
+    type Deferred = {
+      promise: Promise<string>;
+      resolve: (v: string) => void;
+    };
+    const makeDeferred = (): Deferred => {
+      let resolve!: (v: string) => void;
+      const promise = new Promise<string>((r) => {
+        resolve = r;
+      });
+      return { promise, resolve };
+    };
+
+    const deferredBackground = makeDeferred();
+    const deferredActivating = makeDeferred();
+    const deferreds = [deferredBackground, deferredActivating];
+    let callIndex = 0;
+
+    (globalThis as { window?: unknown }).window ??= {};
+    (window as { api?: unknown }).api = {
+      normalizeRepositoryPath: () => deferreds[callIndex++].promise,
+      loadRepository: () => Promise.resolve(true),
+      getPathBasename: (p: string) => Promise.resolve(p.split("/").pop()!),
+      loreCancel: vi.fn(),
+    };
+
+    awaitLoreInvokeMock.mockImplementation(
+      (options: AwaitLoreInvokeOptions<unknown>) => {
+        if (options.args.loreLibCall === "repositoryStatus") {
+          options.onEvent?.({
+            tag: LoreEventTag.REPOSITORY_STATUS_REVISION,
+            data: { repository: "repo-id", revisionLocal: "r1" },
+          } as unknown as LoreEvent);
+        }
+        return Promise.resolve({ status: 0 });
+      }
+    );
+
+    const getState = () => ({ repositories: { list: {} } }) as never;
+    const dispatch = (() => undefined) as never;
+
+    // Both target the SAME repository this time — e.g. applyRepositoryView's
+    // deferred reconciliation refresh for a repo the user then immediately
+    // reopens (an activating load of that same repo).
+    const runBackground = loreLoadRepository({
+      path: REPO_PATH,
+      localOnly: true,
+      activate: false,
+    })(dispatch, getState, undefined);
+
+    const runActivating = loreLoadRepository({
+      path: REPO_PATH,
+      localOnly: true,
+    })(dispatch, getState, undefined);
+
+    await Promise.resolve();
+
+    // The newer activating load resolves first, the older background one
+    // resolves last — with no per-repository cursor, nothing marks the
+    // background one stale for having been issued first.
+    deferredActivating.resolve(REPO_PATH);
+    await new Promise((r) => setTimeout(r, 0));
+
+    deferredBackground.resolve(REPO_PATH);
+    await new Promise((r) => setTimeout(r, 0));
+
+    const [background, activating] = await Promise.all([
+      runBackground,
+      runActivating,
+    ]);
+
+    expect(activating.meta.requestStatus).toBe("fulfilled");
+    // Neither rejects — this is the gap: a real store applying both actions
+    // in settlement order would have the background load's result land
+    // last, overwriting the activating load's fresher data.
+    expect(background.meta.requestStatus).toBe("fulfilled");
+  });
+});
+
+describe("forceCheckAuth on an authless server", () => {
+  const AUTHLESS_MESSAGE = "No authentication configured on server";
+  const AUTHLESS_COMPLETE = {
+    tag: LoreEventTag.COMPLETE,
+    data: { status: -1, error: { message: AUTHLESS_MESSAGE } },
+  } as unknown as LoreEvent;
+
+  const loadWith = async ({
+    userInfoEvents,
+    loginError,
+    authToken,
+  }: {
+    userInfoEvents: LoreEvent[];
+    loginError: Error;
+    authToken?: string;
+  }) => {
+    const { loreLoadRepository } = await import("./loreLoadRepository");
+
+    (globalThis as { window?: unknown }).window ??= {};
+    (window as { api?: unknown }).api = {
+      normalizeRepositoryPath: (p: string) => Promise.resolve(p),
+      loadRepository: () => Promise.resolve(true),
+      getPathBasename: (p: string) => Promise.resolve(p.split("/").pop()!),
+      loreCancel: vi.fn(),
+    };
+
+    awaitLoreInvokeMock.mockImplementation(
+      (options: AwaitLoreInvokeOptions<unknown>) => {
+        switch (options.args.loreLibCall) {
+          case "repositoryConfigGet":
+            options.onEvent?.(
+              configEvent("remote_url", "lores://localhost:41337")
+            );
+            return Promise.resolve({ status: 0 });
+          case "authLocalUserInfo":
+            userInfoEvents.forEach((e) => options.onEvent?.(e));
+            return Promise.reject(new Error(AUTHLESS_MESSAGE));
+          case "authLoginInteractive":
+          case "authLoginWithToken":
+            return Promise.reject(loginError);
+          case "repositoryStatus":
+            options.onEvent?.({
+              tag: LoreEventTag.REPOSITORY_STATUS_REVISION,
+              data: { repository: "repo-id", revisionLocal: "r1" },
+            } as unknown as LoreEvent);
+            return Promise.resolve({ status: 0 });
+          default:
+            return Promise.resolve({ status: 0 });
+        }
+      }
+    );
+
+    const getState = () => ({ repositories: { list: {} } }) as never;
+    const dispatch = (() => undefined) as never;
+
+    return loreLoadRepository({
+      path: REPO_PATH,
+      authToken,
+      forceCheckAuth: true,
+    })(dispatch, getState, undefined);
+  };
+
+  const loginCalls = () =>
+    awaitLoreInvokeMock.mock.calls.filter(
+      ([options]: [AwaitLoreInvokeOptions<unknown>]) =>
+        options.args.loreLibCall === "authLoginInteractive" ||
+        options.args.loreLibCall === "authLoginWithToken"
+    );
+
+  it("loads as authless without a login when authLocalUserInfo completes with the error message", async () => {
+    const result = await loadWith({
+      userInfoEvents: [AUTHLESS_COMPLETE],
+      loginError: new Error("login should not run"),
+    });
+
+    expect(loginCalls()).toHaveLength(0);
+    expect(result.meta.requestStatus).toBe("fulfilled");
+    expect(result.payload).toMatchObject({ isAuthless: true });
+  });
+
+  it("loads as authless when the reply arrives before any events", async () => {
+    const result = await loadWith({
+      userInfoEvents: [],
+      loginError: new Error(AUTHLESS_MESSAGE),
+    });
+
+    expect(loginCalls()).toHaveLength(1);
+    expect(result.meta.requestStatus).toBe("fulfilled");
+    expect(result.payload).toMatchObject({ isAuthless: true });
+  });
+
+  it("loads as authless when token login reports no authentication", async () => {
+    const result = await loadWith({
+      userInfoEvents: [],
+      loginError: new Error(AUTHLESS_MESSAGE),
+      authToken: "api-key",
+    });
+
+    expect(loginCalls()[0][0].args.loreLibCall).toBe("authLoginWithToken");
+    expect(result.meta.requestStatus).toBe("fulfilled");
+    expect(result.payload).toMatchObject({ isAuthless: true });
+  });
+
+  it("still rejects when login fails for another reason", async () => {
+    const result = await loadWith({
+      userInfoEvents: [],
+      loginError: new Error("Login cancelled by user"),
+    });
+
+    expect(result.meta.requestStatus).toBe("rejected");
+    expect((result as { error: { message: string } }).error.message).toBe(
+      "Login cancelled by user"
+    );
+  });
+});
+
+// Regression (ref 23020): a background refresh opened the browser login.
+describe("browser login on an expired token", () => {
+  const NOT_AUTHENTICATED_LOG = {
+    tag: LoreEventTag.LOG,
+    data: { location: "lorecore::error", message: "Not authenticated" },
+  } as unknown as LoreEvent;
+  const NOT_AUTHENTICATED_COMPLETE = {
+    tag: LoreEventTag.COMPLETE,
+    data: { status: 12 },
+  } as unknown as LoreEvent;
+
+  // Status stays "not authenticated" until a login runs, forcing the reauth pass.
+  const load = async (arg: {
+    background?: boolean;
+    allowInteractiveLogin?: boolean;
+  }) => {
+    const { loreLoadRepository } = await import("./loreLoadRepository");
+
+    (globalThis as { window?: unknown }).window ??= {};
+    (window as { api?: unknown }).api = {
+      normalizeRepositoryPath: (p: string) => Promise.resolve(p),
+      loadRepository: () => Promise.resolve(true),
+      getPathBasename: (p: string) => Promise.resolve(p.split("/").pop()!),
+      loreCancel: vi.fn(),
+    };
+
+    let loggedIn = false;
+    awaitLoreInvokeMock.mockImplementation(
+      (options: AwaitLoreInvokeOptions<unknown>) => {
+        switch (options.args.loreLibCall) {
+          case "repositoryConfigGet":
+            options.onEvent?.(
+              configEvent("remote_url", "lores://lore.example.com")
+            );
+            return Promise.resolve({ status: 0 });
+          case "authLocalUserInfo":
+            options.onEvent?.(NOT_AUTHENTICATED_COMPLETE);
+            return Promise.reject(new Error("Not authenticated"));
+          case "authLoginInteractive":
+            loggedIn = true;
+            return Promise.resolve({ status: 0 });
+          case "repositoryStatus":
+            if (!loggedIn) {
+              options.onEvent?.(NOT_AUTHENTICATED_LOG);
+              return Promise.reject(new Error("Not authenticated"));
+            }
+            options.onEvent?.({
+              tag: LoreEventTag.REPOSITORY_STATUS_REVISION,
+              data: { repository: "repo-id", revisionLocal: "r1" },
+            } as unknown as LoreEvent);
+            return Promise.resolve({ status: 0 });
+          default:
+            return Promise.resolve({ status: 0 });
+        }
+      }
+    );
+
+    const getState = () => ({ repositories: { list: {} } }) as never;
+    // Runs the reauth re-dispatch for real, so a dropped flag is caught.
+    const dispatched: { arg: unknown }[] = [];
+    const dispatch = ((action: unknown) => {
+      if (typeof action === "function") {
+        return action(dispatch, getState, undefined);
+      }
+      const meta = (action as { meta?: { arg?: unknown } }).meta;
+      if (meta?.arg) dispatched.push({ arg: meta.arg });
+      return action;
+    }) as never;
+
+    const result = await loreLoadRepository({ path: REPO_PATH, ...arg })(
+      dispatch,
+      getState,
+      undefined
+    );
+    return { result, dispatched };
+  };
+
+  const interactiveLogins = () =>
+    awaitLoreInvokeMock.mock.calls.filter(
+      ([options]: [AwaitLoreInvokeOptions<unknown>]) =>
+        options.args.loreLibCall === "authLoginInteractive"
+    );
+
+  it("does not open it for a background refresh", async () => {
+    const { result } = await load({ background: true });
+
+    expect(interactiveLogins()).toHaveLength(0);
+    expect(result.meta.requestStatus).toBe("rejected");
+    expect((result as { error: { name: string } }).error.name).toBe(
+      "NotAuthenticatedError"
+    );
+  });
+
+  it("keeps the background flag on the reauth re-dispatch", async () => {
+    const { dispatched } = await load({ background: true });
+
+    expect(dispatched).toContainEqual({
+      arg: expect.objectContaining({ forceCheckAuth: true, background: true }),
+    });
+  });
+
+  it("still opens it for a load the user asked for", async () => {
+    const { result } = await load({});
+
+    expect(interactiveLogins()).toHaveLength(1);
+    expect(result.meta.requestStatus).toBe("fulfilled");
+  });
+
+  it("opens it for a background load that allows interactive login", async () => {
+    const { result } = await load({
+      background: true,
+      allowInteractiveLogin: true,
+    });
+
+    expect(interactiveLogins()).toHaveLength(1);
+    expect(result.meta.requestStatus).toBe("fulfilled");
+  });
+});
+
+// Regression (ref 24209): the status invoke reply travels on its own IPC
+// channel and can arrive before the streamed REPOSITORY_STATUS_REVISION, which
+// made the load throw on a missing revision right after a successful create.
+describe("status read waits for COMPLETE", () => {
+  const statusRevisionEvent = {
+    tag: LoreEventTag.REPOSITORY_STATUS_REVISION,
+    data: { repository: "repo-id", revisionLocal: "r1" },
+  } as unknown as LoreEvent;
+  const statusFileEvent = {
+    tag: LoreEventTag.REPOSITORY_STATUS_FILE,
+    data: { path: "a.txt" },
+  } as unknown as LoreEvent;
+  const completeEvent = {
+    tag: LoreEventTag.COMPLETE,
+    data: { status: 0 },
+  } as unknown as LoreEvent;
+
+  let statusOptions: AwaitLoreInvokeOptions<unknown> | undefined;
+  let resolveStatusOnComplete: (() => void) | undefined;
+
+  // The reply settles at once; the streamed events arrive only when the test
+  // calls emitStatusStream. With resolveOnComplete the mock instead resolves on
+  // the in-stream COMPLETE, like awaitLoreInvoke.
+  const emitStatusStream = (): void => {
+    statusOptions?.onEvent?.(statusRevisionEvent);
+    statusOptions?.onEvent?.(statusFileEvent);
+    statusOptions?.onEvent?.(completeEvent);
+    resolveStatusOnComplete?.();
+  };
+
+  beforeEach(() => {
+    statusOptions = undefined;
+    resolveStatusOnComplete = undefined;
+
+    (globalThis as { window?: unknown }).window ??= {};
+    (window as { api?: unknown }).api = {
+      normalizeRepositoryPath: (p: string) => Promise.resolve(p),
+      loadRepository: () => Promise.resolve(true),
+      getPathBasename: (p: string) => Promise.resolve(p.split("/").pop()!),
+      loreCancel: vi.fn(),
+    };
+
+    awaitLoreInvokeMock.mockImplementation(
+      (options: AwaitLoreInvokeOptions<unknown>) => {
+        if (options.args.loreLibCall !== "repositoryStatus") {
+          return Promise.resolve({ status: 0 });
+        }
+        statusOptions = options;
+        if (!options.resolveOnComplete) {
+          return Promise.resolve({ status: 0 });
+        }
+        return new Promise((resolve) => {
+          resolveStatusOnComplete = () => resolve({ status: 0 });
+        });
+      }
+    );
+  });
+
+  const loadRepository = async () => {
+    const { loreLoadRepository } = await import("./loreLoadRepository");
+    return loreLoadRepository({ path: "/repoStatus", localOnly: true })(
+      (() => undefined) as never,
+      () => ({ repositories: { list: {} } }) as never,
+      undefined
+    );
+  };
+
+  it("loads when the reply arrives before the revision event", async () => {
+    const run = loadRepository();
+
+    await vi.waitFor(() => expect(statusOptions).toBeDefined());
+    // Let a reply-resolved status read run the thunk on before any event lands.
+    await new Promise((r) => setTimeout(r, 0));
+    emitStatusStream();
+
+    const result = await run;
+
+    expect(result.meta.requestStatus).toBe("fulfilled");
+    const payload = result.payload as {
+      id: string;
+      statusRevision: { revisionLocal: string };
+      statusFiles: { path: string }[];
+    };
+    expect(payload.id).toBe("repo-id");
+    expect(payload.statusRevision.revisionLocal).toBe("r1");
+    expect(payload.statusFiles).toEqual([{ path: "a.txt" }]);
+  });
+
+  it("asks awaitLoreInvoke to resolve on COMPLETE", async () => {
+    const run = loadRepository();
+
+    await vi.waitFor(() => expect(statusOptions).toBeDefined());
+    expect(statusOptions?.resolveOnComplete).toBe(true);
+
+    emitStatusStream();
+    await run;
+  });
+
+  it("rejects when COMPLETE has non-zero status", async () => {
+    awaitLoreInvokeMock.mockImplementation(
+      (options: AwaitLoreInvokeOptions<unknown>) => {
+        if (options.args.loreLibCall !== "repositoryStatus") {
+          return Promise.resolve({ status: 0 });
+        }
+        statusOptions = options;
+        if (!options.resolveOnComplete) {
+          return Promise.resolve({ status: 0 });
+        }
+        return new Promise((_resolve, reject) => {
+          resolveStatusOnComplete = () =>
+            reject(new Error("Lore command failed"));
+        });
+      }
+    );
+
+    const run = loadRepository();
+
+    await vi.waitFor(() => expect(statusOptions).toBeDefined());
+    const nonZeroCompleteEvent = {
+      tag: LoreEventTag.COMPLETE,
+      data: { status: 1 },
+    } as unknown as LoreEvent;
+    statusOptions?.onEvent?.(statusRevisionEvent);
+    statusOptions?.onEvent?.(statusFileEvent);
+    statusOptions?.onEvent?.(nonZeroCompleteEvent);
+    resolveStatusOnComplete?.();
+
+    const result = await run;
+
+    expect(result.meta.requestStatus).toBe("rejected");
+  });
+
+  it("rejects, adding nothing, when main refuses to load the path", async () => {
+    (window.api as { loadRepository: unknown }).loadRepository = () =>
+      Promise.resolve(false);
+    const dispatch = vi.fn();
+    const { loreLoadRepository } = await import("./loreLoadRepository");
+
+    const run = loreLoadRepository({ path: "/repoStatus", localOnly: true })(
+      dispatch as never,
+      () => ({ repositories: { list: {} } }) as never,
+      undefined
+    );
+    await vi.waitFor(() => expect(statusOptions).toBeDefined());
+    emitStatusStream();
+    const result = await run;
+
+    expect(result.meta.requestStatus).toBe("rejected");
+    expect(dispatch.mock.calls.map(([action]) => action?.type)).not.toContain(
+      loreLoadRepository.fulfilled.type
+    );
+  });
+
+  it("rejects when the invoke fails before COMPLETE", async () => {
+    const error = new Error("Lore command failed");
+    awaitLoreInvokeMock.mockImplementation(
+      (options: AwaitLoreInvokeOptions<unknown>) => {
+        if (options.args.loreLibCall !== "repositoryStatus") {
+          return Promise.resolve({ status: 0 });
+        }
+        statusOptions = options;
+        return Promise.reject(error);
+      }
+    );
+
+    const run = loadRepository();
+
+    await vi.waitFor(() => expect(statusOptions).toBeDefined());
+    const result = await run;
+
+    expect(result.meta.requestStatus).toBe("rejected");
+  });
+});
+
+describe("signed-in identity on an authed server", () => {
+  const tokenEvent = {
+    tag: LoreEventTag.AUTH_USER_TOKEN,
+    data: {
+      id: "user-alice",
+      name: "Alice Smith",
+      preferredUsername: "alice",
+      expires: Date.now() + 24 * 60 * 60 * 1000,
+    },
+  } as unknown as LoreEvent;
+  const okComplete = {
+    tag: LoreEventTag.COMPLETE,
+    data: { status: 0 },
+  } as unknown as LoreEvent;
+
+  // What each successive authLocalUserInfo call does; the last one repeats.
+  type UserInfoReply =
+    | "alice"
+    | "bob"
+    | "signedOut"
+    | "notAuthenticated"
+    | "fail";
+  const bobToken = {
+    tag: LoreEventTag.AUTH_USER_TOKEN,
+    data: {
+      id: "user-bob",
+      name: "Bob Jones",
+      preferredUsername: "bob",
+      expires: Date.now() + 24 * 60 * 60 * 1000,
+    },
+  } as unknown as LoreEvent;
+
+  const load = async ({
+    forceCheckAuth,
+    existing,
+    currentUserOrgName = null,
+    userInfo = ["alice"],
+    localOnly,
+  }: {
+    forceCheckAuth?: boolean;
+    existing?: Record<string, unknown>;
+    currentUserOrgName?: string | null;
+    userInfo?: UserInfoReply[];
+    localOnly?: boolean;
+  }) => {
+    const replies = [...userInfo];
+    const { loreLoadRepository } = await import("./loreLoadRepository");
+    const { hashRepositoryPath } =
+      await import("@renderer/utils/hashRepositoryPath");
+
+    (globalThis as { window?: unknown }).window ??= {};
+    (window as { api?: unknown }).api = {
+      normalizeRepositoryPath: (p: string) => Promise.resolve(p),
+      loadRepository: () => Promise.resolve(true),
+      getPathBasename: (p: string) => Promise.resolve(p.split("/").pop()!),
+      loreCancel: vi.fn(),
+    };
+
+    awaitLoreInvokeMock.mockImplementation(
+      (options: AwaitLoreInvokeOptions<unknown>) => {
+        switch (options.args.loreLibCall) {
+          case "repositoryConfigGet":
+            options.onEvent?.(
+              configEvent("remote_url", "lores://lore.example.com")
+            );
+            break;
+          case "authLocalUserInfo": {
+            const reply = replies.length > 1 ? replies.shift()! : replies[0];
+            if (reply === "fail") {
+              return Promise.reject(new Error("auth read failed"));
+            }
+            if (reply === "notAuthenticated") {
+              options.onEvent?.({
+                tag: LoreEventTag.COMPLETE,
+                data: { status: 12 },
+              } as unknown as LoreEvent);
+              break;
+            }
+            if (reply === "alice") options.onEvent?.(tokenEvent);
+            if (reply === "bob") options.onEvent?.(bobToken);
+            options.onEvent?.(okComplete);
+            break;
+          }
+          case "repositoryStatus":
+            options.onEvent?.({
+              tag: LoreEventTag.REPOSITORY_STATUS_REVISION,
+              data: { repository: "repo-id", revisionLocal: "r1" },
+            } as unknown as LoreEvent);
+            break;
+        }
+        return Promise.resolve({ status: 0 });
+      }
+    );
+
+    const list = existing ? { [hashRepositoryPath(REPO_PATH)]: existing } : {};
+    return loreLoadRepository({ path: REPO_PATH, forceCheckAuth, localOnly })(
+      (() => undefined) as never,
+      () => ({ repositories: { list, currentUserOrgName } }) as never,
+      undefined
+    );
+  };
+
+  const userInfoCalls = () =>
+    awaitLoreInvokeMock.mock.calls.filter(
+      ([options]: [AwaitLoreInvokeOptions<unknown>]) =>
+        options.args.loreLibCall === "authLocalUserInfo"
+    );
+
+  const ALICE = { id: "user-alice", name: "Alice Smith" };
+
+  it("captures the user id and name from the forced auth check", async () => {
+    const result = await load({ forceCheckAuth: true });
+
+    expect(result.payload).toMatchObject({
+      currentUser: ALICE,
+      currentUserOrgName: "alice",
+    });
+    // The forced check's token is reused, not fetched a second time.
+    expect(userInfoCalls()).toHaveLength(1);
+  });
+
+  it("captures the user id and name on a first load", async () => {
+    const result = await load({});
+
+    expect(result.payload).toMatchObject({
+      currentUser: ALICE,
+      currentUserOrgName: "alice",
+    });
+  });
+
+  it("resolves the user once for an entry restored without one, even with the username known", async () => {
+    const result = await load({
+      existing: { id: "repo-id", repositoryPath: REPO_PATH },
+      currentUserOrgName: "alice",
+    });
+
+    expect(userInfoCalls()).toHaveLength(1);
+    expect(result.payload).toMatchObject({ currentUser: ALICE });
+  });
+
+  it("skips the lookup when both the username and this repo's user are known", async () => {
+    const result = await load({
+      existing: {
+        id: "repo-id",
+        repositoryPath: REPO_PATH,
+        currentUser: ALICE,
+      },
+      currentUserOrgName: "alice",
+    });
+
+    expect(userInfoCalls()).toHaveLength(0);
+    expect(
+      (result.payload as { currentUser?: unknown }).currentUser
+    ).toBeUndefined();
+  });
+
+  const currentUserOf = (result: { payload: unknown }) =>
+    (result.payload as { currentUser?: unknown }).currentUser;
+
+  it("reports the new account when the forced check finds a different user", async () => {
+    const result = await load({
+      forceCheckAuth: true,
+      existing: {
+        id: "repo-id",
+        repositoryPath: REPO_PATH,
+        currentUser: ALICE,
+      },
+      currentUserOrgName: "alice",
+      userInfo: ["bob"],
+    });
+
+    expect(currentUserOf(result)).toEqual({
+      id: "user-bob",
+      name: "Bob Jones",
+    });
+  });
+
+  it("reports nobody when the lookup completes without a signed-in identity", async () => {
+    const result = await load({ userInfo: ["signedOut"] });
+
+    expect(result.meta.requestStatus).toBe("fulfilled");
+    expect(currentUserOf(result)).toBeNull();
+  });
+
+  it("leaves the stored user alone when the lookup fails", async () => {
+    const result = await load({ userInfo: ["fail"] });
+
+    expect(result.meta.requestStatus).toBe("fulfilled");
+    expect(currentUserOf(result)).toBeUndefined();
+  });
+
+  it("reports nobody for a local-only repository, without asking the auth server", async () => {
+    const result = await load({
+      localOnly: true,
+      existing: {
+        id: "repo-id",
+        repositoryPath: REPO_PATH,
+        currentUser: ALICE,
+      },
+    });
+
+    expect(userInfoCalls()).toHaveLength(0);
+    expect(currentUserOf(result)).toBeNull();
+  });
+
+  it("re-reads after a re-login and reports nobody when that read fails", async () => {
+    const result = await load({
+      forceCheckAuth: true,
+      existing: {
+        id: "repo-id",
+        repositoryPath: REPO_PATH,
+        currentUser: ALICE,
+      },
+      currentUserOrgName: "alice",
+      userInfo: ["notAuthenticated", "fail"],
+    });
+
+    expect(result.meta.requestStatus).toBe("fulfilled");
+    expect(userInfoCalls()).toHaveLength(2);
+    expect(currentUserOf(result)).toBeNull();
+  });
+});
+
+describe("active view rules", () => {
+  const load = async ({
+    activate,
+    getActiveViewRules,
+  }: {
+    activate?: boolean;
+    getActiveViewRules: () => Promise<unknown>;
+  }) => {
+    const { loreLoadRepository } = await import("./loreLoadRepository");
+    const loadRepository = vi.fn(() => Promise.resolve(true));
+    const readRules = vi.fn(getActiveViewRules);
+
+    (globalThis as { window?: unknown }).window ??= {};
+    (window as { api?: unknown }).api = {
+      normalizeRepositoryPath: (p: string) => Promise.resolve(p),
+      loadRepository,
+      getActiveViewRules: readRules,
+      getPathBasename: (p: string) => Promise.resolve(p.split("/").pop()!),
+      loreCancel: vi.fn(),
+    };
+
+    awaitLoreInvokeMock.mockImplementation(
+      (options: AwaitLoreInvokeOptions<unknown>) => {
+        if (options.args.loreLibCall === "repositoryStatus") {
+          options.onEvent?.({
+            tag: LoreEventTag.REPOSITORY_STATUS_REVISION,
+            data: { repository: "repo-id", revisionLocal: "r1" },
+          } as unknown as LoreEvent);
+        }
+        return Promise.resolve({ status: 0 });
+      }
+    );
+
+    const result = await loreLoadRepository({
+      path: REPO_PATH,
+      localOnly: true,
+      activate,
+    })(
+      (() => undefined) as never,
+      () => ({ repositories: { list: {} } }) as never,
+      undefined
+    );
+    return { result, loadRepository, readRules };
+  };
+
+  const rulesOf = (result: { payload: unknown }) =>
+    (result.payload as { activeViewRules?: unknown }).activeViewRules;
+
+  it("reads the loaded repository's view after switching main to it", async () => {
+    const { result, loadRepository, readRules } = await load({
+      getActiveViewRules: () =>
+        Promise.resolve({
+          repositoryPath: REPO_PATH,
+          status: "read",
+          rules: ["/Audio"],
+        }),
+    });
+
+    expect(rulesOf(result)).toEqual(["/Audio"]);
+    expect(loadRepository.mock.invocationCallOrder[0]).toBeLessThan(
+      readRules.mock.invocationCallOrder[0]
+    );
+  });
+
+  it("reports null when the repository has no view file", async () => {
+    const { result } = await load({
+      getActiveViewRules: () =>
+        Promise.resolve({ repositoryPath: REPO_PATH, status: "absent" }),
+    });
+
+    expect(rulesOf(result)).toBeNull();
+  });
+
+  // A refused or failed read is no evidence the whole repository is in
+  // view; null would say exactly that.
+  it("leaves the rules unread, not null, when main couldn't read the view file", async () => {
+    const { result } = await load({
+      getActiveViewRules: () =>
+        Promise.resolve({ repositoryPath: REPO_PATH, status: "unreadable" }),
+    });
+
+    expect(result.meta.requestStatus).toBe("fulfilled");
+    expect(rulesOf(result)).toBeUndefined();
+  });
+
+  it("ignores rules main read from a different repository", async () => {
+    const { result } = await load({
+      getActiveViewRules: () =>
+        Promise.resolve({
+          repositoryPath: "/elsewhere",
+          status: "read",
+          rules: ["/Art"],
+        }),
+    });
+
+    expect(rulesOf(result)).toBeUndefined();
+  });
+
+  it("leaves the rules unread when main has no repository loaded", async () => {
+    const { result } = await load({
+      getActiveViewRules: () => Promise.reject(new Error("No handler")),
+    });
+
+    expect(result.meta.requestStatus).toBe("fulfilled");
+    expect(rulesOf(result)).toBeUndefined();
+  });
+
+  // A newer load can start while this one waits on the view read; the stale
+  // result must not become the active repository.
+  it("rejects as superseded when a newer load starts during the view read", async () => {
+    const { loreLoadRepository } = await import("./loreLoadRepository");
+    const { default: reducer, initialState } =
+      await import("../slices/repositoriesSlice");
+
+    let resolveFirstRead!: (value: unknown) => void;
+    let firstReadStarted!: () => void;
+    const firstReadStartedPromise = new Promise<void>((resolve) => {
+      firstReadStarted = resolve;
+    });
+    const getActiveViewRules = vi
+      .fn()
+      .mockImplementationOnce(() => {
+        firstReadStarted();
+        return new Promise((resolve) => (resolveFirstRead = resolve));
+      })
+      .mockImplementation(() => new Promise(() => {}));
+
+    (globalThis as { window?: unknown }).window ??= {};
+    (window as { api?: unknown }).api = {
+      normalizeRepositoryPath: (p: string) => Promise.resolve(p),
+      loadRepository: () => Promise.resolve(true),
+      getActiveViewRules,
+      getPathBasename: (p: string) => Promise.resolve(p.split("/").pop()!),
+      loreCancel: vi.fn(),
+    };
+    awaitLoreInvokeMock.mockImplementation(
+      (options: AwaitLoreInvokeOptions<unknown>) => {
+        if (options.args.loreLibCall === "repositoryStatus") {
+          options.onEvent?.({
+            tag: LoreEventTag.REPOSITORY_STATUS_REVISION,
+            data: { repository: "repo-id", revisionLocal: "r1" },
+          } as unknown as LoreEvent);
+        }
+        return Promise.resolve({ status: 0 });
+      }
+    );
+    const getState = () => ({ repositories: { list: {} } }) as never;
+    const dispatch = (() => undefined) as never;
+
+    const first = loreLoadRepository({ path: "/repoA", localOnly: true })(
+      dispatch,
+      getState,
+      undefined
+    );
+    await firstReadStartedPromise;
+    // Starting the second load is what moves the latest-request cursor.
+    void loreLoadRepository({ path: "/repoB", localOnly: true })(
+      dispatch,
+      getState,
+      undefined
+    );
+    resolveFirstRead({
+      repositoryPath: "/repoA",
+      status: "read",
+      rules: ["/Audio"],
+    });
+    const action = await first;
+
+    expect(action.meta.requestStatus).toBe("rejected");
+    expect(action.payload).toBe("superseded");
+    expect(reducer(initialState, action).lastLoadedRepositoryHash).toBe(
+      initialState.lastLoadedRepositoryHash
+    );
+  });
+
+  it("does not read the view on a non-activating load, which leaves main on another repository", async () => {
+    const { result, readRules } = await load({
+      activate: false,
+      getActiveViewRules: () =>
+        Promise.resolve({
+          repositoryPath: REPO_PATH,
+          status: "read",
+          rules: ["/Audio"],
+        }),
+    });
+
+    expect(readRules).not.toHaveBeenCalled();
+    expect(rulesOf(result)).toBeUndefined();
+  });
+});

@@ -1,0 +1,323 @@
+// SPDX-FileCopyrightText: 2026 Epic Games, Inc.
+// SPDX-License-Identifier: MIT
+
+import path from "path";
+
+import { ipcEvent } from "@shared/ipcEvents";
+import Database from "better-sqlite3";
+import { app } from "electron";
+import log from "electron-log";
+
+import { ensurePluginRegistryUserDisabledColumn } from "./pluginRegistryMigrations";
+import { backupReduxState } from "./reduxStateBackup";
+
+import type { AppSettings } from "@shared/appSettings";
+import type { Database as SQLiteDB } from "better-sqlite3";
+
+export type RecentProject = { path: string; name: string; openedAt: number };
+
+let db: SQLiteDB;
+const MAX_RECENT_PROJECTS = 10;
+
+export const setupDatabase = () => {
+  const dbPath = path.join(app.getPath("userData"), "app_state.db");
+
+  log.info("Opening db at:", dbPath);
+
+  db = new Database(dbPath);
+
+  // WAL mode allows concurrent reads/writes from multiple processes
+  db.pragma("journal_mode = WAL");
+  db.pragma("busy_timeout = 3000");
+
+  db.prepare(
+    `
+CREATE TABLE IF NOT EXISTS redux_state (
+  id INTEGER PRIMARY KEY CHECK (id = 0),
+  state TEXT NOT NULL CHECK (json_valid(state))
+)
+`
+  ).run();
+
+  db.prepare(
+    `
+  CREATE TABLE IF NOT EXISTS app_settings (
+    id INTEGER PRIMARY KEY CHECK (id = 0),
+    settings TEXT NOT NULL CHECK (json_valid(settings))
+  )
+`
+  ).run();
+
+  db.prepare(
+    `
+  CREATE TABLE IF NOT EXISTS recent_projects (
+    path TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    opened_at INTEGER NOT NULL
+  )
+`
+  ).run();
+
+  db.prepare(
+    `
+  CREATE TABLE IF NOT EXISTS open_instances (
+    pid INTEGER PRIMARY KEY,
+    repo_path TEXT NOT NULL
+  )
+`
+  ).run();
+
+  db.prepare(
+    `
+  CREATE TABLE IF NOT EXISTS plugin_registry (
+    id TEXT PRIMARY KEY,
+    source TEXT NOT NULL,
+    path TEXT NOT NULL,
+    version TEXT NOT NULL,
+    engines_urc TEXT NOT NULL,
+    trust TEXT,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    user_disabled INTEGER NOT NULL DEFAULT 0,
+    installed_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    manifest_json TEXT NOT NULL CHECK (json_valid(manifest_json)),
+    error TEXT
+  )
+`
+  ).run();
+
+  db.prepare(
+    `
+  CREATE TABLE IF NOT EXISTS known_repositories (
+    key TEXT PRIMARY KEY,
+    path TEXT NOT NULL,
+    source TEXT NOT NULL,
+    added_at INTEGER
+  )
+`
+  ).run();
+
+  ensurePluginRegistryUserDisabledColumn(db);
+
+  db.prepare(
+    `
+  CREATE INDEX IF NOT EXISTS idx_plugin_registry_source ON plugin_registry(source)
+`
+  ).run();
+};
+
+export const getDatabase = (): SQLiteDB => db;
+
+export const saveReduxState = (state: Record<string, unknown>) => {
+  const stmt = db.prepare(`
+    INSERT INTO redux_state (id, state) VALUES (0, json(?))
+    ON CONFLICT(id) DO UPDATE SET state = excluded.state
+  `);
+
+  stmt.run(JSON.stringify(state));
+  log.debug("Redux state saved");
+};
+
+export const loadReduxState = () => {
+  const row = db
+    .prepare("SELECT state FROM redux_state WHERE id = 0")
+    .get() as { state: string };
+
+  if (row?.state) {
+    try {
+      log.debug("Redux state loaded");
+      return JSON.parse(row.state);
+    } catch {
+      throw new Error("Invalid redux state JSON in SQLite");
+    }
+  }
+
+  log.debug("No Redux state found in SQLite");
+  return {};
+};
+
+export const saveAppSettings = (settings: AppSettings) => {
+  const stmt = db.prepare(`
+    INSERT INTO app_settings (id, settings) VALUES (0, json(?))
+    ON CONFLICT(id) DO UPDATE SET settings = excluded.settings
+  `);
+  stmt.run(JSON.stringify(settings));
+  log.debug("App settings saved");
+};
+
+export const loadAppSettings = () => {
+  const row = db
+    .prepare("SELECT settings FROM app_settings WHERE id = 0")
+    .get() as { settings?: string } | undefined;
+
+  if (row?.settings) {
+    try {
+      const parsed = JSON.parse(row.settings) as AppSettings;
+      log.debug("App settings loaded");
+      return parsed;
+    } catch {
+      throw new Error("Invalid app settings JSON in SQLite");
+    }
+  }
+
+  log.debug("No app settings found in SQLite");
+  return {} as AppSettings;
+};
+
+export const addRecentProject = (projectPath: string, name: string) => {
+  const insert = db.prepare(`
+    INSERT INTO recent_projects (path, name, opened_at) VALUES (?, ?, ?)
+    ON CONFLICT(path) DO UPDATE SET name = excluded.name, opened_at = excluded.opened_at
+  `);
+
+  const prune = db.prepare(`
+    DELETE FROM recent_projects WHERE path NOT IN (
+      SELECT path FROM recent_projects ORDER BY opened_at DESC LIMIT ?
+    )
+  `);
+
+  db.transaction(() => {
+    insert.run(projectPath, name, Date.now());
+    prune.run(MAX_RECENT_PROJECTS);
+  })();
+};
+
+export const loadRecentProjects = (): RecentProject[] => {
+  const rows = db
+    .prepare(
+      "SELECT path, name, opened_at FROM recent_projects ORDER BY opened_at DESC LIMIT ?"
+    )
+    .all(MAX_RECENT_PROJECTS) as {
+    path: string;
+    name: string;
+    opened_at: number;
+  }[];
+
+  return rows.map((row) => ({
+    path: row.path,
+    name: row.name,
+    openedAt: row.opened_at,
+  }));
+};
+
+export const removeRecentProject = (projectPath: string) => {
+  db.prepare("DELETE FROM recent_projects WHERE path = ?").run(projectPath);
+};
+
+export const clearRecentProjects = () => {
+  db.prepare("DELETE FROM recent_projects").run();
+};
+
+// Re-admitting a path keeps its first source and time: those record how main
+// first came to trust it.
+export const addKnownRepository = (
+  key: string,
+  repoPath: string,
+  source: string
+) => {
+  db.prepare(
+    `
+    INSERT INTO known_repositories (key, path, source, added_at) VALUES (?, ?, ?, ?)
+    ON CONFLICT(key) DO NOTHING
+  `
+  ).run(key, repoPath, source, Date.now());
+};
+
+export const findKnownRepositoryPath = (key: string): string | null => {
+  const row = db
+    .prepare("SELECT path FROM known_repositories WHERE key = ?")
+    .get(key) as { path: string } | undefined;
+  return row?.path ?? null;
+};
+
+export const removeKnownRepository = (key: string) => {
+  db.prepare("DELETE FROM known_repositories WHERE key = ?").run(key);
+};
+
+export const registerOpenInstance = (pid: number, repoPath: string) => {
+  db.prepare(
+    `
+    INSERT INTO open_instances (pid, repo_path) VALUES (?, ?)
+    ON CONFLICT(pid) DO UPDATE SET repo_path = excluded.repo_path
+  `
+  ).run(pid, repoPath);
+};
+
+export const unregisterOpenInstance = (pid: number) => {
+  db.prepare("DELETE FROM open_instances WHERE pid = ?").run(pid);
+};
+
+export const findInstancePidForRepo = (
+  repoPath: string,
+  excludePid: number
+): number | null => {
+  const rows = db
+    .prepare("SELECT pid FROM open_instances WHERE repo_path = ? AND pid != ?")
+    .all(repoPath, excludePid) as { pid: number }[];
+
+  for (const row of rows) {
+    try {
+      process.kill(row.pid, 0);
+      return row.pid;
+    } catch {
+      db.prepare("DELETE FROM open_instances WHERE pid = ?").run(row.pid);
+    }
+  }
+  return null;
+};
+
+export const cleanupStaleInstances = () => {
+  const rows = db.prepare("SELECT pid FROM open_instances").all() as {
+    pid: number;
+  }[];
+
+  for (const row of rows) {
+    try {
+      process.kill(row.pid, 0);
+    } catch {
+      db.prepare("DELETE FROM open_instances WHERE pid = ?").run(row.pid);
+    }
+  }
+};
+
+export function initDbIPC(ipcMain: Electron.IpcMain) {
+  // Redux state IPC
+  ipcMain.handle(ipcEvent.SAVE_REDUX_STATE, (_event, partialState) => {
+    saveReduxState(partialState);
+  });
+
+  ipcMain.handle(ipcEvent.LOAD_REDUX_STATE, () => {
+    return loadReduxState();
+  });
+
+  // Plugins can reach raw ipcRenderer, so main bounds this itself: the
+  // renderer needs it at most once, at boot.
+  let reduxStateBackupTaken = false;
+  ipcMain.handle(ipcEvent.BACKUP_REDUX_STATE, () => {
+    if (reduxStateBackupTaken) return;
+    reduxStateBackupTaken = true;
+    const file = backupReduxState(db, app.getPath("userData"));
+    if (file) {
+      log.warn("Redux state could not be restored; backed up to:", file);
+    } else {
+      log.warn("Redux state could not be restored; nothing stored to back up");
+    }
+  });
+
+  // App settings IPC
+  ipcMain.handle(ipcEvent.SAVE_APP_SETTINGS, (_event, appSettings) => {
+    saveAppSettings(appSettings);
+  });
+
+  ipcMain.handle(ipcEvent.LOAD_APP_SETTINGS, () => {
+    return loadAppSettings();
+  });
+}
+
+export function shutdownDbIPC() {
+  try {
+    db.close();
+  } catch (e) {
+    log.error("Error during DB shutdown:", e);
+  }
+}

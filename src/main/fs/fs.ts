@@ -1,0 +1,241 @@
+// SPDX-FileCopyrightText: 2026 Epic Games, Inc.
+// SPDX-License-Identifier: MIT
+
+import { mkdirSync } from "fs";
+import { copyFile, unlink, writeFile } from "fs/promises";
+import path from "path";
+
+import { REPOSITORY_METADATA_FOLDER_NAMES } from "@shared/fs";
+import { ipcEvent } from "@shared/ipcEvents";
+
+import { writeIgnorePattern } from "./addToIgnore";
+import { downloadAsset } from "./downloadAsset";
+import { createActiveViewRulesHandler } from "./readActiveViewRules";
+import { readDirTree } from "./readDirTree";
+import { readFileForRenderer } from "./readFileForRenderer";
+import {
+  createTmpFilesDir,
+  getTmpFilesDir,
+  removeTmpFilesDir,
+} from "./tmpFilesDir";
+import { shutdownUassetPreviewWorker } from "./uasset/uassetPreview";
+import { watchRepo, type WatchRepoHandle } from "./watchRepo";
+import { broadCastEventToViews } from "../utils/broadcastEventToViews";
+import {
+  clearRealpathRootCache,
+  resolveInsideDirectory,
+} from "../utils/resolveInsideDirectory";
+
+import type { WebContents } from "electron";
+
+let watcherHandle: WatchRepoHandle | null = null;
+let currentIpcMain: Electron.IpcMain | null = null;
+
+function requireTmpFilesDir(): string {
+  const tmpFilesDir = getTmpFilesDir();
+  if (!tmpFilesDir) {
+    throw new Error("Temporary files directory is not initialized");
+  }
+  return tmpFilesDir;
+}
+
+export const shutdownFsIPC = () => {
+  watcherHandle?.close();
+  watcherHandle = null;
+  shutdownUassetPreviewWorker();
+
+  // Drop cached root realpaths so a repo switch doesn't reuse a stale entry.
+  clearRealpathRootCache();
+
+  if (currentIpcMain) {
+    currentIpcMain.removeHandler(ipcEvent.GET_REPOSITORY_FS);
+    currentIpcMain.removeHandler(ipcEvent.LOAD_REPOSITORY_FILE);
+    currentIpcMain.removeHandler(ipcEvent.SAVE_REPOSITORY_FILE);
+    currentIpcMain.removeHandler(ipcEvent.DOWNLOAD_REPOSITORY_ASSET);
+    currentIpcMain.removeHandler(ipcEvent.GET_TMP_FILES_PATH);
+    currentIpcMain.removeHandler(ipcEvent.LOAD_TEMPORARY_FILE);
+    currentIpcMain.removeHandler(ipcEvent.COPY_REPO_FILE_TO_TEMP);
+    currentIpcMain.removeHandler(ipcEvent.REMOVE_TEMP_FILE);
+    currentIpcMain.removeHandler(ipcEvent.SET_REPOSITORY_EXCLUDED_PATHS);
+    currentIpcMain.removeHandler(ipcEvent.ADD_REPOSITORY_TO_IGNORE);
+    currentIpcMain.removeHandler(ipcEvent.GET_ACTIVE_VIEW_RULES);
+  }
+
+  removeTmpFilesDir();
+
+  currentIpcMain = null;
+};
+
+export function initFsIPC(
+  ipcMain: Electron.IpcMain,
+  repositoryPath: string,
+  getBroadcastingViews: () => WebContents[]
+) {
+  const broadcast = broadCastEventToViews(getBroadcastingViews);
+  currentIpcMain = ipcMain;
+
+  createTmpFilesDir(repositoryPath);
+
+  ipcMain.handle(
+    ipcEvent.GET_REPOSITORY_FS,
+    async (_event, level = 1, startPath: string) => {
+      // Symlink-escape check on the read root. resolveInsideDirectory returns
+      // the lexical path, so readDirTree's relativePath values stay consistent
+      // with repositoryPath while the traversal can't be pointed outside it.
+      const root = startPath
+        ? await resolveInsideDirectory(repositoryPath, startPath, {
+            allowMissing: true,
+          })
+        : repositoryPath;
+
+      const tree = await readDirTree(root, level, repositoryPath);
+      return tree;
+    }
+  );
+
+  ipcMain.handle(
+    ipcEvent.LOAD_REPOSITORY_FILE,
+    async (_event, filePath: string) => {
+      try {
+        // Inside the try so an unreadable file (ELOOP/ENOTDIR/etc.) degrades to
+        // empty content instead of rejecting the IPC promise.
+        const fullPath = await resolveInsideDirectory(
+          repositoryPath,
+          filePath,
+          {
+            allowMissing: true,
+          }
+        );
+        return await readFileForRenderer(fullPath);
+      } catch {
+        // Expected for deleted files
+        return { content: "", byteLength: 0, isBinary: false };
+      }
+    }
+  );
+
+  ipcMain.handle(
+    ipcEvent.SAVE_REPOSITORY_FILE,
+    async (_event, filePath: string, content: string) => {
+      // allowMissing: the file may not exist yet. The check covers the
+      // committed-symlink threat; it's check-then-write, so a concurrent
+      // ancestor swap could still escape (would need O_NOFOLLOW to close).
+      const fullPath = await resolveInsideDirectory(repositoryPath, filePath, {
+        allowMissing: true,
+      });
+
+      const buffer = Buffer.from(content, "utf-8");
+      await writeFile(fullPath, buffer);
+      return buffer.length;
+    }
+  );
+
+  ipcMain.handle(
+    ipcEvent.DOWNLOAD_REPOSITORY_ASSET,
+    async (_event, filePath: string) => {
+      const fullPath = await resolveInsideDirectory(repositoryPath, filePath);
+      await downloadAsset(fullPath);
+    }
+  );
+
+  ipcMain.handle(ipcEvent.GET_TMP_FILES_PATH, async (_event, filePath = "") => {
+    const tmpFilesDir = requireTmpFilesDir();
+
+    // lexicalOnly: returns a path string to the renderer; no syscall here, and
+    // the temp file may not exist yet.
+    return await resolveInsideDirectory(tmpFilesDir, filePath, {
+      lexicalOnly: true,
+    });
+  });
+
+  ipcMain.handle(
+    ipcEvent.LOAD_TEMPORARY_FILE,
+    async (_event, filePath: string) => {
+      const tmpFilesDir = requireTmpFilesDir();
+
+      try {
+        // See LOAD_REPOSITORY_FILE: resolution is inside the try so an
+        // unreadable temp file degrades to empty content rather than rejecting.
+        const fullPath = await resolveInsideDirectory(tmpFilesDir, filePath, {
+          allowMissing: true,
+        });
+        return await readFileForRenderer(fullPath);
+      } catch {
+        return { content: "", byteLength: 0, isBinary: false };
+      }
+    }
+  );
+
+  ipcMain.handle(
+    ipcEvent.COPY_REPO_FILE_TO_TEMP,
+    async (_event, filePath: string) => {
+      const tmpFilesDir = requireTmpFilesDir();
+
+      // Source is read (symlink-followed) from the repo; dest is written into
+      // our temp dir. Both get the symlink-escape check.
+      const sourcePath = await resolveInsideDirectory(repositoryPath, filePath);
+      const destPath = await resolveInsideDirectory(tmpFilesDir, filePath, {
+        allowMissing: true,
+      });
+
+      mkdirSync(path.dirname(destPath), { recursive: true });
+      await copyFile(sourcePath, destPath);
+    }
+  );
+
+  ipcMain.handle(
+    ipcEvent.REMOVE_TEMP_FILE,
+    async (_event, filePath: string) => {
+      const tmpFilesDir = requireTmpFilesDir();
+
+      const fullPath = await resolveInsideDirectory(tmpFilesDir, filePath, {
+        allowMissing: true,
+      });
+      try {
+        await unlink(fullPath);
+      } catch {
+        // Ignore errors if already deleted
+      }
+    }
+  );
+
+  // Metadata dirs: their changes still fire REPOSITORY_META_CHANGE. Ignore
+  // paths are pushed later via SET_REPOSITORY_EXCLUDED_PATHS.
+  watcherHandle = watchRepo(
+    repositoryPath,
+    REPOSITORY_METADATA_FOLDER_NAMES,
+    (changes) => {
+      broadcast(ipcEvent.REPOSITORY_FS_CHANGE, changes);
+    },
+    () => {
+      broadcast(ipcEvent.REPOSITORY_META_CHANGE, null);
+    }
+  );
+
+  ipcMain.handle(
+    ipcEvent.SET_REPOSITORY_EXCLUDED_PATHS,
+    async (_event, paths: string[]) => {
+      if (!Array.isArray(paths)) return;
+      // No resolveInsideDirectory: a watcher exclude filter, not FS access. A
+      // malformed entry can only fail to exclude, never grant outside access.
+      watcherHandle?.setExcludedPaths(paths);
+    }
+  );
+
+  ipcMain.handle(
+    ipcEvent.ADD_REPOSITORY_TO_IGNORE,
+    async (_event, relativePath: string, isDirectory: boolean) => {
+      // Reject traversal before writing. allowMissing: the item need not exist.
+      await resolveInsideDirectory(repositoryPath, relativePath, {
+        allowMissing: true,
+      });
+
+      await writeIgnorePattern(repositoryPath, relativePath, isDirectory);
+    }
+  );
+
+  ipcMain.handle(
+    ipcEvent.GET_ACTIVE_VIEW_RULES,
+    createActiveViewRulesHandler(repositoryPath)
+  );
+}

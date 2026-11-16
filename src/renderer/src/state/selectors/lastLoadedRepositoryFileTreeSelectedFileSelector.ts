@@ -1,0 +1,515 @@
+// SPDX-FileCopyrightText: 2026 Epic Games, Inc.
+// SPDX-License-Identifier: MIT
+
+import { LoreFileAction } from "@lore-vcs/sdk/types/enums";
+import { createSelector, lruMemoize } from "@reduxjs/toolkit";
+import { decodeWithBom } from "@renderer/utils/decodeWithBom";
+import { applyClassToHastLineRange } from "@renderer/utils/highlight/applyClassToHastLineRange";
+import { computeCharsDiff } from "@renderer/utils/highlight/computeCharsDiff";
+import { filePathToLanguage } from "@renderer/utils/highlight/filePathToLanguage";
+import {
+  gitDiffParse,
+  isInsert,
+  isModified,
+  isNormal,
+} from "@renderer/utils/highlight/gitDiffParse";
+import { highlightToHastLines } from "@renderer/utils/highlight/highlightToHastLines";
+import { lineRangesFromCharDiffs } from "@renderer/utils/highlight/lineRangesFromCharDiffs";
+import { isSupportedImage } from "@renderer/utils/isSupportedImage";
+import config from "@shared/config";
+
+import { fileTreeSelectedPathSelector } from "./fileTreeSelectedPathSelector";
+import { lastLoadedRepositorySelectedFileStatusSelector } from "./lastLoadedRepositorySelectedFileStatusSelector";
+import { lastLoadedRepositorySelector } from "./lastLoadedRepositorySelector";
+
+import type { RootState } from "../store";
+import type { Change } from "@renderer/utils/highlight/gitDiffParse";
+import type { HighlightLine } from "@renderer/utils/highlight/highlightToHastLines";
+import type { UassetPreview } from "@shared/fs";
+import type { DeleteChange } from "gitdiff-parser";
+
+// Even if some of these are unused, they are split into separate selectors to better leverage
+// memoization in a "compartmentalized" way, where selectors are recomputed at different rates
+export const lastLoadedRepositoryRevisionSelector = createSelector(
+  lastLoadedRepositorySelector,
+  (repo) => repo?.statusRevision.revisionLocal ?? ""
+);
+
+export const selectedFileContentSelector = createSelector(
+  [
+    (s: RootState) => s.filesTree.files,
+    lastLoadedRepositoryRevisionSelector,
+    fileTreeSelectedPathSelector,
+  ],
+  (filesByRev, revision, path) => {
+    if (!revision || !path) return null;
+    return filesByRev[revision]?.[path]?.file.content ?? null;
+  }
+);
+
+export const selectedFileIsBinarySelector = createSelector(
+  [
+    (s: RootState) => s.filesTree.files,
+    lastLoadedRepositoryRevisionSelector,
+    fileTreeSelectedPathSelector,
+    lastLoadedRepositorySelectedFileStatusSelector,
+  ],
+  (filesByRev, revision, path, fileStatus) => {
+    if (!revision || !path) return false;
+    const entry = filesByRev[revision]?.[path];
+    if (!entry) return false;
+    if (entry.file.isBinary) return true;
+    // Main can only sniff a file it can read; one missing on disk (deleted)
+    // reports isBinary:false, so sniff the patch for NUL bytes instead of
+    // rendering it as text. Conflicts are left to their own view.
+    return (
+      !entry.file.byteLength &&
+      !fileStatus?.flagConflict &&
+      !!entry.fileDiffData?.patch?.includes("\0")
+    );
+  }
+);
+
+export const selectedFileByteLengthSelector = createSelector(
+  [
+    (s: RootState) => s.filesTree.files,
+    lastLoadedRepositoryRevisionSelector,
+    fileTreeSelectedPathSelector,
+  ],
+  (filesByRev, revision, path) => {
+    if (!revision || !path) return 0;
+    const file = filesByRev[revision]?.[path]?.file;
+    return file?.size ?? file?.byteLength ?? 0;
+  }
+);
+
+const selectedFileUassetPreviewSelector = createSelector(
+  [
+    (s: RootState) => s.filesTree.files,
+    lastLoadedRepositoryRevisionSelector,
+    fileTreeSelectedPathSelector,
+  ],
+  (filesByRev, revision, path) => {
+    if (!revision || !path) return null;
+    return filesByRev[revision]?.[path]?.file.uassetPreview ?? null;
+  }
+);
+
+export const selectedFileTextContentSelector = createSelector(
+  [selectedFileContentSelector, selectedFileIsBinarySelector],
+  (content, isBinary) => {
+    if (!content || isBinary) return null;
+
+    return decodeWithBom(content);
+  }
+);
+
+export const selectedFileDiffEventDataSelector = createSelector(
+  [
+    (s: RootState) => s.filesTree.files,
+    lastLoadedRepositoryRevisionSelector,
+    fileTreeSelectedPathSelector,
+  ],
+  (filesByRev, revision, path) => {
+    if (!revision || !path) return null;
+    return filesByRev[revision]?.[path]?.fileDiffData ?? null;
+  }
+);
+
+export const selectedFileDiffIsLoadingSelector = createSelector(
+  [
+    (s: RootState) => s.filesTree.files,
+    lastLoadedRepositoryRevisionSelector,
+    fileTreeSelectedPathSelector,
+    lastLoadedRepositorySelectedFileStatusSelector,
+    lastLoadedRepositorySelector,
+    (s: RootState) => s.submitFlow.conflictOriginalContents,
+    (s: RootState) => s.submitFlow.conflictInitialized,
+  ],
+  (
+    filesByRev,
+    revision,
+    path,
+    fileStatus,
+    repository,
+    originalContents,
+    initialized
+  ) => {
+    if (!revision || !path) return false;
+    const fileEntry = filesByRev[revision]?.[path];
+    if (fileEntry?.isLoading) return true;
+
+    const isBinary = fileEntry?.file.isBinary;
+
+    // A conflict text file isn't ready until backed up (empty = uninitialized);
+    // delete/modify conflicts have no markers, so initConflictFile records
+    // conflictInitialized instead. Images are excluded — served via protocol,
+    // they never run initConflictFile and report isBinary:false.
+    if (
+      fileStatus?.flagConflict &&
+      !isBinary &&
+      !isSupportedImage(fileStatus.path) &&
+      repository &&
+      !originalContents[repository.id]?.[fileStatus.path] &&
+      !initialized[repository.id]?.[fileStatus.path]
+    ) {
+      return true;
+    }
+
+    return false;
+  }
+);
+
+const selectedFileActionSelector = createSelector(
+  [lastLoadedRepositorySelector, fileTreeSelectedPathSelector],
+  (repo, path) => {
+    return (
+      repo?.statusFiles?.find((f) => `/${f.path}` === path)?.action ?? null
+    );
+  }
+);
+
+const highlightedLinesSelector = createSelector(
+  [fileTreeSelectedPathSelector, selectedFileTextContentSelector],
+  (path, content) => {
+    const language = filePathToLanguage(path);
+    const data = highlightToHastLines(language, content ?? "");
+    return {
+      language: data.language,
+      highlightedHastLines: data.hast,
+    };
+  },
+  {
+    memoize: lruMemoize,
+    memoizeOptions: { maxSize: config.highlightedFilesCache },
+  }
+);
+
+export const parsedDiffSelector = createSelector(
+  [
+    lastLoadedRepositoryRevisionSelector,
+    fileTreeSelectedPathSelector,
+    selectedFileDiffEventDataSelector,
+    selectedFileIsBinarySelector,
+  ],
+  (revision, path, diffEventData, isBinary): Change[] | null => {
+    // Never text-diff images; a deleted image loads as isBinary:false and would
+    // otherwise be parsed + highlighted line-by-line, freezing the UI.
+    if (
+      !revision ||
+      !path ||
+      !diffEventData?.patch ||
+      isBinary ||
+      isSupportedImage(path)
+    )
+      return null;
+    const diffText =
+      `diff --git a${path} b${path}\n${diffEventData.patch}`.replace(
+        /\n(?=\n)/g,
+        "\n "
+      );
+    try {
+      return gitDiffParse(diffText).output;
+    } catch {
+      throw Error(`Error when parsing the diff for file ${path}`);
+    }
+  },
+  {
+    memoize: lruMemoize,
+    memoizeOptions: { maxSize: config.highlightedFilesCache },
+  }
+);
+
+type DeletedRow = {
+  kind: "deleted";
+  content: string;
+  lineNumber: number;
+  hast: HighlightLine;
+  conflictBlockIndex?: number;
+};
+
+type LineRow = {
+  kind: "line";
+  lineNumber: number;
+  isInsert: boolean;
+  isAddition?: boolean;
+  hast: HighlightLine;
+  conflictBlockIndex?: number;
+};
+
+type SpacerRow = {
+  kind: "spacer";
+  hast: HighlightLine;
+  conflictBlockIndex?: number;
+  isBlockPadding?: boolean;
+};
+
+export type RowItem = DeletedRow | LineRow | SpacerRow;
+
+const buildRowsCore = (params: {
+  language: string | undefined;
+  highlightedHastLines: HighlightLine[];
+  parsedDiff: Change[] | null;
+  action: LoreFileAction | null;
+  content: string | null;
+}): RowItem[] => {
+  const { language, highlightedHastLines, parsedDiff, action, content } =
+    params;
+  const lineCount = highlightedHastLines.length;
+
+  if (!parsedDiff) {
+    if (action === LoreFileAction.ADD) {
+      return Array.from({ length: lineCount }, (_, i) => ({
+        kind: "line",
+        lineNumber: i + 1,
+        isInsert: true,
+        hast: highlightedHastLines[i] ?? [],
+      }));
+    }
+
+    if (action === LoreFileAction.DELETE) {
+      const deletedHast = highlightToHastLines(language, content ?? "").hast;
+      return Array.from({ length: deletedHast.length }, (_, i) => ({
+        kind: "deleted",
+        lineNumber: i + 1,
+        content: "",
+        hast: deletedHast[i] ?? [],
+      }));
+    }
+
+    return Array.from({ length: lineCount }, (_, i) => ({
+      kind: "line",
+      lineNumber: i + 1,
+      isInsert: false,
+      hast: highlightedHastLines[i] ?? [],
+    }));
+  }
+
+  const isLineInserted: Record<number, true> = {};
+  const deletedBefore: Record<number, DeletedRow[]> = {};
+
+  const pushDeleted = (
+    targetNewLine: number,
+    delContent: string,
+    oldLn: number | undefined
+  ) => {
+    const key = targetNewLine ?? lineCount + 1;
+    const deletedHast = (highlightToHastLines(language, `${delContent}\n`)
+      .hast[0] ?? []) as HighlightLine;
+
+    deletedBefore[key] ??= [];
+    deletedBefore[key].push({
+      kind: "deleted",
+      lineNumber: oldLn ?? 0,
+      content: delContent,
+      hast: deletedHast,
+    });
+
+    return deletedBefore[key];
+  };
+
+  // Pre-scan: find the first newLineNumber for each contiguous run of 2+
+  // modified changes so their deleted rows can be grouped before the first
+  // insert instead of interleaved one-by-one.
+  const modifiedGroupAnchor: Record<number, number> = {};
+  for (let i = 0; i < parsedDiff.length; i++) {
+    const c = parsedDiff[i];
+    if (!isModified(c)) continue;
+    // Count contiguous modified changes starting at i
+    let runEnd = i + 1;
+    while (runEnd < parsedDiff.length && isModified(parsedDiff[runEnd])) {
+      runEnd++;
+    }
+    const runLen = runEnd - i;
+    if (runLen >= 2) {
+      const anchor = c.newLineNumber;
+      for (let j = i; j < runEnd; j++) {
+        modifiedGroupAnchor[j] = anchor;
+      }
+    }
+    // Skip past the run (the outer loop will increment i past it)
+    i = runEnd - 1;
+  }
+
+  for (let i = 0; i < parsedDiff.length; i++) {
+    const change = parsedDiff[i];
+
+    if (change.type === "insert") {
+      isLineInserted[change.lineNumber] = true;
+    } else if (change.type === "modified") {
+      isLineInserted[change.newLineNumber] = true;
+
+      // For contiguous runs of modified changes, anchor all deletes to the
+      // first line of the run so they appear grouped before the inserts.
+      const anchor = modifiedGroupAnchor[i] ?? change.newLineNumber;
+      const deletedArr = pushDeleted(
+        anchor,
+        change.oldContent,
+        change.oldLineNumber
+      );
+      const delRow = deletedArr[deletedArr.length - 1];
+
+      const diffs = computeCharsDiff(change.oldContent, change.newContent);
+
+      const addedRanges = lineRangesFromCharDiffs(diffs.new, "added");
+      for (const addedRange of addedRanges) {
+        highlightedHastLines[change.newLineNumber - 1] =
+          applyClassToHastLineRange(
+            highlightedHastLines[change.newLineNumber - 1],
+            addedRange,
+            "diff-add"
+          );
+      }
+
+      const removedRanges = lineRangesFromCharDiffs(diffs.old, "removed");
+      for (const removedRange of removedRanges) {
+        delRow.hast = applyClassToHastLineRange(
+          delRow.hast,
+          removedRange,
+          "diff-rem"
+        );
+      }
+    } else if (change.type === "delete") {
+      let anchor: number | null = null;
+      for (let j = i + 1; j < parsedDiff.length; j++) {
+        const nx = parsedDiff[j];
+        if (isNormal(nx)) {
+          anchor = nx.newLineNumber;
+          break;
+        }
+        if (isInsert(nx)) {
+          anchor = nx.lineNumber;
+          break;
+        }
+        if (isModified(nx)) {
+          anchor = nx.newLineNumber;
+          break;
+        }
+      }
+
+      pushDeleted(
+        anchor ?? lineCount + 1,
+        (change as DeleteChange).content,
+        change.lineNumber
+      );
+    }
+  }
+
+  const rows: RowItem[] = [];
+  for (let i = 0; i < lineCount; i++) {
+    const newLine = i + 1;
+    const deletedRowsBefore = deletedBefore[newLine];
+    if (deletedRowsBefore) rows.push(...deletedRowsBefore);
+
+    rows.push({
+      kind: "line",
+      lineNumber: newLine,
+      isInsert: !!isLineInserted[newLine],
+      hast: highlightedHastLines[i] ?? [],
+    });
+  }
+
+  const eofDeletedRows = deletedBefore[lineCount + 1];
+  if (eofDeletedRows) rows.push(...eofDeletedRows);
+
+  return rows;
+};
+
+export const buildRowsFromParsedDiff = (params: {
+  path: string;
+  content: string;
+  parsedDiff: Change[] | null;
+}): { rows: RowItem[]; rowsCount: number } => {
+  const { path, content, parsedDiff } = params;
+  const language = filePathToLanguage(path);
+  const { hast: highlightedHastLines } = highlightToHastLines(
+    language,
+    content
+  );
+  const rows = buildRowsCore({
+    language,
+    highlightedHastLines,
+    parsedDiff,
+    action: null,
+    content,
+  });
+  return { rows, rowsCount: highlightedHastLines.length };
+};
+
+export const fileRowsSelector = createSelector(
+  [
+    highlightedLinesSelector,
+    parsedDiffSelector,
+    selectedFileActionSelector,
+    selectedFileTextContentSelector,
+  ],
+  (
+    { language, highlightedHastLines },
+    parsedDiff,
+    action,
+    content
+  ): RowItem[] => {
+    return buildRowsCore({
+      language,
+      highlightedHastLines,
+      parsedDiff,
+      action,
+      content,
+    });
+  },
+  {
+    memoize: lruMemoize,
+    memoizeOptions: { maxSize: config.highlightedFilesCache },
+  }
+);
+
+export type FilesTreeFile = {
+  path: string;
+  revision: string;
+  content: ArrayBuffer | null;
+  parsedDiff: Change[] | null;
+  rows: RowItem[];
+  rowsCount: number;
+  isBinary: boolean;
+  byteLength: number;
+  uassetPreview?: UassetPreview | null;
+};
+
+export const lastLoadedRepositoryFileTreeSelectedFileSelector = createSelector(
+  [
+    lastLoadedRepositoryRevisionSelector,
+    fileTreeSelectedPathSelector,
+    selectedFileContentSelector,
+    parsedDiffSelector,
+    fileRowsSelector,
+    selectedFileIsBinarySelector,
+    selectedFileByteLengthSelector,
+    selectedFileUassetPreviewSelector,
+  ],
+  (
+    revision,
+    path,
+    content,
+    parsedDiff,
+    rows,
+    isBinary,
+    byteLength,
+    uassetPreview
+  ) => {
+    if (!revision || !path) {
+      return null;
+    }
+
+    return {
+      revision,
+      path,
+      content,
+      rowsCount: Math.max(parsedDiff?.length ?? 0, rows.length),
+      parsedDiff,
+      rows,
+      isBinary,
+      byteLength,
+      uassetPreview,
+    } as FilesTreeFile;
+  }
+);
