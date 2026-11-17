@@ -7,6 +7,7 @@ All notable changes to `@lore-vcs/branch-visualizer`. The format follows [Keep a
 ### Changed
 
 - **Breaking:** Renamed the package from `@ucs/branch-visualizer` to `@lore-vcs/branch-visualizer`; hosts change the dependency name and every import specifier.
+- Changed the `@lore-vcs/sdk` peer dependency to 0.14.0, so the event parser and enums match the editor.
 
 ### Added
 

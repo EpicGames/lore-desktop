@@ -52,7 +52,7 @@
     "@electron-toolkit/preload": "^3.0.2",
     "@electron-toolkit/utils": "^4.0.0",
     "@lore-vcs/desktop-plugins-sdk": "workspace:*",
-    "@lore-vcs/sdk": "0.13.0",
+    "@lore-vcs/sdk": "0.14.0",
     "better-sqlite3": "^13.0.3",
     "dotenv": "^16.6.1",
     "electron-log": "^5.4.4",
