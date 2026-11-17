@@ -129,6 +129,13 @@ describe("branchInfo projection", () => {
     const data = env.data as Record<string, unknown>;
     expect(data.parent).toBe("parent-branch");
     expect(data.branchPoint).toBe("fork-rev");
+    expect(data.stack).toEqual(b.stack);
+  });
+
+  it("sends an empty stack when the branch has none", () => {
+    const b = makeBranch({ stack: undefined as unknown as Branch["stack"] });
+    const data = branchInfo(b).data as Record<string, unknown>;
+    expect(data.stack).toEqual([]);
   });
 
   it("puts latest under `latest` and empties `latestRemote` for local branches", () => {

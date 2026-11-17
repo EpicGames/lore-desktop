@@ -101,9 +101,7 @@ const branchesSlice = createSlice({
           name: event.name,
           category: event.category,
           latest: event.latest,
-          stack: event.parent
-            ? [{ branch: event.parent, revision: event.branchPoint }]
-            : [],
+          stack: event.stack,
           creator: event.creator,
           created: event.created,
           isCurrent: false,
@@ -127,9 +125,7 @@ const branchesSlice = createSlice({
           name: event.name,
           category: event.category,
           latest: event.latestRemote,
-          stack: event.parent
-            ? [{ branch: event.parent, revision: event.branchPoint }]
-            : [],
+          stack: event.stack,
           creator: event.creator,
           created: event.created,
           isCurrent: false,

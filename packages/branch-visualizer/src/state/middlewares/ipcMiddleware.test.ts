@@ -1192,6 +1192,7 @@ describe("ipcMiddleware", () => {
             latestRemote: "remote-head-hash",
             parent: "parent-id",
             branchPoint: "bp-hash",
+            stack: [{ branch: "parent-id", revision: "bp-hash" }],
             creator: "user-1",
             created: 1700000000,
           })
@@ -1263,6 +1264,7 @@ describe("ipcMiddleware", () => {
             latestRemote: "bp-hash",
             parent: "parent-id",
             branchPoint: "bp-hash",
+            stack: [{ branch: "parent-id", revision: "bp-hash" }],
             creator: "user-1",
             created: 1700000000,
           })
@@ -2250,11 +2252,14 @@ describe("ipcMiddleware", () => {
           latestRemote: string;
           parent: string;
           branchPoint: string;
+          stack: Array<{ branch: string; revision: string }>;
           creator: string;
           created: number;
           archived: boolean;
         }>
       ) => {
+        const parent = data.parent ?? "parent-branch";
+        const branchPoint = data.branchPoint ?? "fork-rev";
         ipcProvider.triggerCallback(
           createLorePayload(commandId, LoreEventTag.BRANCH_INFO, {
             id: data.id ?? "branch-only-local",
@@ -2262,8 +2267,9 @@ describe("ipcMiddleware", () => {
             category: data.category ?? "default",
             latest: data.latest ?? "rev-latest",
             latestRemote: data.latestRemote ?? "rev-latest",
-            parent: data.parent ?? "parent-branch",
-            branchPoint: data.branchPoint ?? "fork-rev",
+            parent,
+            branchPoint,
+            stack: data.stack ?? [{ branch: parent, revision: branchPoint }],
             creator: data.creator ?? "user-1",
             created: data.created ?? 1700000000,
             archived: data.archived ?? false,
@@ -2844,6 +2850,7 @@ describe("ipcMiddleware", () => {
           latestRemote: "0000000000000000000000000000000000000000",
           parent: "parent-branch",
           branchPoint: "fork-rev",
+          stack: [{ branch: "parent-branch", revision: "fork-rev" }],
           archived: false,
         });
 

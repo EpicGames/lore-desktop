@@ -343,27 +343,32 @@ describe("branchesSlice", () => {
       expect(result.list.remote[0].latest).toBe("new-remote-hash");
     });
 
-    it("Should include stack with parent information", () => {
+    it("stores the full ancestry stack Lore reports, not just the direct parent", () => {
+      const stack = [
+        { branch: "parent-id", revision: "branch-point-hash" },
+        { branch: "grandparent-id", revision: "grandparent-fork-hash" },
+        { branch: "main-id", revision: "main-fork-hash" },
+      ];
       const event = createMockBranchInfoEvent({
         parent: "parent-id",
         branchPoint: "branch-point-hash",
+        stack,
         latest: "local-hash",
-        latestRemote: "0000000000000000000000000000000000000000",
+        latestRemote: "remote-hash",
       });
 
       const result = branchesSlice(initialState, loreBranchInfo(event));
 
-      expect(result.list.local[0].stack).toEqual([
-        { branch: "parent-id", revision: "branch-point-hash" },
-      ]);
+      expect(result.list.local[0].stack).toEqual(stack);
+      expect(result.list.remote[0].stack).toEqual(stack);
     });
 
-    it("Should have empty stack when no parent exists", () => {
+    it("keeps the root branch's stack empty when Lore reports a zero-hash parent and an empty stack (local entry)", () => {
       const event = createMockBranchInfoEvent({
-        parent: "",
-        branchPoint: "",
+        parent: "0".repeat(32),
+        branchPoint: "0".repeat(64),
         latest: "local-hash",
-        latestRemote: "0000000000000000000000000000000000000000",
+        latestRemote: "0".repeat(64),
       });
 
       const result = branchesSlice(initialState, loreBranchInfo(event));
@@ -371,11 +376,11 @@ describe("branchesSlice", () => {
       expect(result.list.local[0].stack).toEqual([]);
     });
 
-    it("Should have empty stack for remote entry when no parent exists", () => {
+    it("keeps the root branch's stack empty when Lore reports a zero-hash parent and an empty stack (remote entry)", () => {
       const event = createMockBranchInfoEvent({
-        parent: "",
-        branchPoint: "",
-        latest: "0000000000000000000000000000000000000000",
+        parent: "0".repeat(32),
+        branchPoint: "0".repeat(64),
+        latest: "0".repeat(64),
         latestRemote: "remote-hash",
       });
 

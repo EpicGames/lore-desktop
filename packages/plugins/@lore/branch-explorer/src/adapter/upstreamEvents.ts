@@ -85,6 +85,7 @@ export function branchInfo(b: Branch): UpstreamEvent {
       latestRemote: b.location === "remote" ? (b.latest ?? "") : "",
       parent: sp ? sp.branch : "",
       branchPoint: sp ? sp.revision : "",
+      stack: b.stack ?? [],
       creator: b.creator ?? "",
       created: b.created ?? 0,
     },

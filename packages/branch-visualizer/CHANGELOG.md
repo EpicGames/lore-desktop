@@ -19,6 +19,7 @@ All notable changes to `@lore-vcs/branch-visualizer`. The format follows [Keep a
 
 - Fixed a `focusRevision` arriving within 150 ms of the previous one being dropped, which left the previous branch selected in the graph; the newest request in a burst now lands once the window closes, and each visualizer store keeps its own window.
 - Fixed a focus request still in flight moving the focus back after a newer focus or a label click had replaced it, whether it was waiting for its revision to load, queued at the end of the 150 ms window, or set in the frame before the graph rendered it.
+- Fixed the root branch's label disappearing when its branch info was refreshed after a commit or push. Lore reports a parentless branch's parent as a zero-hash id, which the store had turned into a bogus fork point. Branch info now stores the `stack` Lore sends instead of rebuilding a one-entry stack from `parent` and `branchPoint`, so a refresh also keeps a branch's full ancestry.
 
 ## [1.9.0] - 2026-11-09
 

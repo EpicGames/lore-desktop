@@ -246,9 +246,7 @@ const remoteArchivedEntryFromInfo = (
   name: info.name,
   category: info.category,
   latest: info.latestRemote,
-  stack: info.parent
-    ? [{ branch: info.parent, revision: info.branchPoint }]
-    : [],
+  stack: info.stack,
   creator: info.creator,
   created: info.created,
   isCurrent: false,
@@ -492,14 +490,7 @@ export const createIPCMiddleware =
             name: info.name,
             category: info.category,
             latest: info.latest,
-            stack: info.parent
-              ? [
-                  {
-                    branch: info.parent,
-                    revision: info.branchPoint,
-                  },
-                ]
-              : [],
+            stack: info.stack,
             creator: info.creator,
             created: info.created,
             isCurrent: false,
