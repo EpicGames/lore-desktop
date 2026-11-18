@@ -14,6 +14,7 @@
 
 import { DEBUG_DUMP_ENABLED } from "./captureConsole";
 
+import type { IViewportDimensions } from "../types/types";
 import type { IViewportState } from "../utils/hooks/useViewport";
 
 export interface IDebugComputedState {
@@ -30,7 +31,10 @@ export interface IDebugComputedState {
   props: Record<string, unknown>;
 }
 
+export type IDebugViewport = IViewportState & IViewportDimensions;
+
 let currentDebugState: IDebugComputedState | null = null;
+let currentViewport: IDebugViewport | null = null;
 
 /**
  * Register the current computed state (called from RevisionsGraph)
@@ -48,9 +52,23 @@ export const getDebugState = (): IDebugComputedState | null => {
   return currentDebugState;
 };
 
+export const setDebugViewport = (
+  viewport: IViewportState,
+  dimensions: IViewportDimensions
+): void => {
+  if (!DEBUG_DUMP_ENABLED) return;
+  currentViewport = { ...viewport, ...dimensions };
+};
+
+export const getDebugViewport = (): IDebugViewport | null => {
+  if (!DEBUG_DUMP_ENABLED) return null;
+  return currentViewport;
+};
+
 /**
  * Clear the debug state
  */
 export const clearDebugState = (): void => {
   currentDebugState = null;
+  currentViewport = null;
 };

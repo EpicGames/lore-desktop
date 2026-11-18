@@ -8,6 +8,8 @@ import {
 } from "@reduxjs/toolkit";
 
 import { frameBatchedNotificationsEnhancer } from "./frameBatchedNotifications";
+import { createDebugMiddleware } from "../debug/eventHistory";
+import { instrumentIpcProvider } from "../debug/instrumentIpcProvider";
 import { createArchiveVisibilityMiddleware } from "./middlewares/archiveVisibilityMiddleware";
 import { createAutoRevealMiddleware } from "./middlewares/autoRevealMiddleware";
 import { createIPCMiddleware } from "./middlewares/ipcMiddleware";
@@ -49,7 +51,8 @@ export const createStoreWithIpcProvider = (
         },
       })
         .concat([
-          createIPCMiddleware(ipcProvider),
+          createDebugMiddleware(),
+          createIPCMiddleware(instrumentIpcProvider(ipcProvider)),
           createAutoRevealMiddleware(),
           createArchiveVisibilityMiddleware(),
           createUserResolutionMiddleware(),

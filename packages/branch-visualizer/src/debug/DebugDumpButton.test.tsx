@@ -4,15 +4,24 @@
 /**
  * @vitest-environment jsdom
  */
+import { LoreBranchLocation } from "@lore-vcs/sdk/types/enums";
 import { configureStore } from "@reduxjs/toolkit";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DebugDumpButton } from "./DebugDumpButton";
+import { clearDebugState, setDebugViewport } from "./debugState";
+import { loreBranchListEntry } from "../state/slices/branchesSlice";
+import { loreRevisionHistoryBatch } from "../state/slices/revisionsSlice";
 import { rootReducer } from "../state/store";
 
 import type { IDebugDump } from "./createDebugDump";
-import type { PropsWithChildren } from "react";
+import type { IRevisionMetadata } from "../state/actions/revisionHistory";
+import type {
+  LoreBranchListEntryEventData,
+  LoreRevisionHistoryEntryEventData,
+} from "@lore-vcs/sdk/types/events";
+import type { PropsWithChildren, ReactNode } from "react";
 
 // @epicgames/eds-react ships raw .css imports that vitest cannot resolve. Any
 // themeVars path resolves to a colour string.
@@ -43,12 +52,54 @@ vi.mock("./captureConsole", () => ({
 
 const writeText = vi.fn<(text: string) => Promise<void>>();
 
-const captureDump = async (reuseLanes?: boolean): Promise<IDebugDump> => {
+const makeStoreWithMainBranch = () => {
+  const store = configureStore({ reducer: rootReducer });
+  store.dispatch(
+    loreBranchListEntry({
+      id: "b1",
+      name: "main",
+      category: "",
+      latest: "r1",
+      stack: [],
+      creator: "user-1",
+      created: 1000,
+      isCurrent: true,
+      location: LoreBranchLocation.REMOTE,
+      archived: false,
+    } as unknown as LoreBranchListEntryEventData)
+  );
+  store.dispatch(
+    loreRevisionHistoryBatch({
+      entries: [
+        {
+          event: {
+            revision: "r1",
+            revisionNumber: 1,
+            parent: ["", ""],
+          } as unknown as LoreRevisionHistoryEntryEventData,
+          metadata: {
+            branch: "b1",
+            timestamp: 1000,
+            "committed-by": "user-1",
+          } as IRevisionMetadata,
+          location: LoreBranchLocation.REMOTE,
+        },
+      ],
+    })
+  );
+  return store;
+};
+
+const captureDump = async (
+  reuseLanes?: boolean,
+  store = configureStore({ reducer: rootReducer }),
+  siblings: ReactNode = null
+): Promise<IDebugDump> => {
   render(
-    <DebugDumpButton
-      store={configureStore({ reducer: rootReducer })}
-      reuseLanes={reuseLanes}
-    />
+    <>
+      {siblings}
+      <DebugDumpButton store={store} reuseLanes={reuseLanes} />
+    </>
   );
   fireEvent.click(screen.getByText("Debug"));
   fireEvent.click(screen.getByText("Copy to Clipboard"));
@@ -60,9 +111,56 @@ describe("DebugDumpButton", () => {
   beforeEach(() => {
     writeText.mockReset();
     writeText.mockResolvedValue();
+    clearDebugState();
     Object.defineProperty(navigator, "clipboard", {
       value: { writeText },
       configurable: true,
+    });
+  });
+
+  it("lists the branch labels rendered in the DOM and reports none missing", async () => {
+    const dump = await captureDump(
+      false,
+      makeStoreWithMainBranch(),
+      <svg>
+        <g data-branch-name="main" />
+      </svg>
+    );
+
+    expect(dump.computed.renderedBranchLabels).toEqual(["main"]);
+    expect(dump.diagnostics.branchesWithoutLabels).toEqual([]);
+  });
+
+  it("reports a branch with nodes whose label is not in the DOM", async () => {
+    const dump = await captureDump(false, makeStoreWithMainBranch());
+
+    expect(dump.computed.renderedBranchLabels).toEqual([]);
+    expect(dump.diagnostics.branchesWithoutLabels).toEqual(["main"]);
+  });
+
+  it("records the viewport the graph registered", async () => {
+    setDebugViewport({ x: 12, y: 34, scale: 2 }, { width: 800, height: 600 });
+
+    const dump = await captureDump();
+
+    expect(dump.viewport).toEqual({
+      x: 12,
+      y: 34,
+      scale: 2,
+      width: 800,
+      height: 600,
+    });
+  });
+
+  it("falls back to the window size when no graph registered a viewport", async () => {
+    const dump = await captureDump();
+
+    expect(dump.viewport).toEqual({
+      x: 0,
+      y: 0,
+      scale: 1,
+      width: window.innerWidth,
+      height: window.innerHeight,
     });
   });
 

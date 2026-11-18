@@ -5,6 +5,10 @@ import { themeVars } from "@epicgames/eds-react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { shallowEqual } from "react-redux";
 
+import {
+  startConsoleCapture,
+  stopConsoleCapture,
+} from "../../debug/captureConsole";
 import { InternalDebugDumpButton } from "../../debug/InternalDebugDumpButton";
 import {
   branchListRequested,
@@ -207,6 +211,7 @@ export const BranchVisualizerConnected = ({
   }, [telemetryEnabled]);
 
   useEffect(() => {
+    startConsoleCapture();
     dispatch(initStore());
     dispatch(currentUserInfoRequested());
     dispatch(
@@ -215,6 +220,7 @@ export const BranchVisualizerConnected = ({
         : branchListRequested({ revisionBatchSize })
     );
     dispatch(revisionInfoRequested({ isCurrentRevision: true }));
+    return () => stopConsoleCapture();
   }, [dispatch, revisionBatchSize]);
 
   // These effect commits are the transitions we time: reveal (current branch in,

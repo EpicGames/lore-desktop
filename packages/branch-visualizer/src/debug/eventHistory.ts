@@ -3,7 +3,7 @@
 
 import { DEBUG_DUMP_ENABLED } from "./captureConsole";
 
-import type { Action } from "@reduxjs/toolkit";
+import type { Action, Middleware } from "@reduxjs/toolkit";
 
 interface IEventEntry {
   timestamp: string;
@@ -24,8 +24,12 @@ interface IPendingRequest {
   startedAt: string;
 }
 
-const MAX_EVENTS = 50;
-const MAX_ACTIONS = 50;
+const MAX_EVENTS = 200;
+const MAX_ACTIONS = 300;
+const MAX_PENDING_REQUESTS = 100;
+const UNRECORDED_ACTION_TYPES: ReadonlySet<string> = new Set([
+  "revisionsSlice/setProgressiveLoadStatus",
+]);
 
 const recentEvents: IEventEntry[] = [];
 const recentActions: IActionEntry[] = [];
@@ -63,6 +67,7 @@ export const recordEvent = (type: string, payload: unknown): void => {
 
 export const recordAction = (action: Action): void => {
   if (!DEBUG_DUMP_ENABLED) return;
+  if (UNRECORDED_ACTION_TYPES.has(action.type)) return;
 
   recentActions.push({
     timestamp: new Date().toISOString(),
@@ -88,6 +93,10 @@ export const trackPendingRequest = (
     params: sanitizePayload(params),
     startedAt: new Date().toISOString(),
   });
+  if (pendingRequests.size > MAX_PENDING_REQUESTS) {
+    const oldest = pendingRequests.keys().next().value;
+    if (oldest !== undefined) pendingRequests.delete(oldest);
+  }
 };
 
 export const completePendingRequest = (id: string): void => {
@@ -120,14 +129,12 @@ export const clearEventHistory = (): void => {
   pendingRequests.clear();
 };
 
-export const createDebugMiddleware = () => {
+export const createDebugMiddleware = (): Middleware => {
   if (!DEBUG_DUMP_ENABLED) {
-    return () => (next: (action: Action) => unknown) => (action: Action) =>
-      next(action);
+    return () => (next) => (action) => next(action);
   }
-
-  return () => (next: (action: Action) => unknown) => (action: Action) => {
-    recordAction(action);
+  return () => (next) => (action) => {
+    recordAction(action as Action);
     return next(action);
   };
 };

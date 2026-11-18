@@ -9,6 +9,7 @@ import { BranchStateControllerContext } from "./BranchStateControllerContext";
 import { Grid } from "./Grid";
 import { isBackgroundClick } from "./isBackgroundClick";
 import { ZoomControls } from "./ZoomControls";
+import { setDebugViewport } from "../../debug/debugState";
 import { createBranchStateController } from "../../utils/graph/branchStateController";
 import {
   BASE_SCALE,
@@ -123,6 +124,10 @@ export const GraphViewport = memo(function GraphViewport({
     },
     [onBackgroundClick]
   );
+
+  useEffect(() => {
+    setDebugViewport(viewport, dimensions);
+  }, [viewport, dimensions]);
 
   // Observes the container rather than the window, so a host resizing a
   // neighbouring panel also re-sizes the grid, date axis and node culling.

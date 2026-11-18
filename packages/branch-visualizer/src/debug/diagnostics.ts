@@ -68,11 +68,16 @@ const findBranchesWithoutLabels = (
         local?: { id: string; displayName?: string; name?: string }[];
         remote?: { id: string; displayName?: string; name?: string }[];
       };
+      archivedBranches?: Record<
+        string,
+        { id: string; displayName?: string; name?: string }
+      >;
     };
 
     const allBranches = [
       ...(branchesSlice?.list?.local || []),
       ...(branchesSlice?.list?.remote || []),
+      ...Object.values(branchesSlice?.archivedBranches || {}),
     ];
 
     const branch = allBranches.find((b) => b.id === branchId);

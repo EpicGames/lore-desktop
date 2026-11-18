@@ -11,12 +11,14 @@ All notable changes to `@lore-vcs/branch-visualizer`. The format follows [Keep a
 
 ### Added
 
+- The debug dump now records the editor and Lore events the visualizer received, the Redux actions it dispatched, the Lore commands still in flight and the console warnings, when the debug dump is enabled. Until now those sections were always empty because the recorder was never wired into the store.
 - Added an empty-state message to the graph: a repository with no revisions, including one that reports no branches yet, now shows "No revisions yet. Check-in your changes and create your first revision." instead of a blank canvas.
 - Added an optional `onBranchLabelClick(branchId)` prop, with its `BranchLabelClickHandler` type. A host that passes it gets a primary click on any branch label, revealed archived ones included: the click selects that branch's lane without panning, so a double-click still reaches `onSwitchBranchRequest`, and then calls the handler. Labels show a pointer cursor while the prop is set. Without the prop a label click does nothing, as before.
 - Added the `onRevisionSelected` prop with the `SelectedRevision` and `RevisionSelectedHandler` types. A left-click on a revision node reports its branch and revision, a left-click on a branch label selects the branch's lane and reports the branch with a `null` revision, and a background click that clears either selection reports `null`. Nodes and labels are clickable whenever the prop is set, with or without `onMenuTrigger`. Clicks on other users' personal branches report nothing, and a personal branch reports nothing until the current user is known.
 
 ### Fixed
 
+- Fixed the debug dump reporting every branch as missing its label and a viewport stuck at position 0,0 and scale 1. The dump now lists the labels present in the DOM and the pan, zoom and size of the graph viewport.
 - Fixed a `focusRevision` arriving within 150 ms of the previous one being dropped, which left the previous branch selected in the graph; the newest request in a burst now lands once the window closes, and each visualizer store keeps its own window.
 - Fixed a focus request still in flight moving the focus back after a newer focus or a label click had replaced it, whether it was waiting for its revision to load, queued at the end of the 150 ms window, or set in the frame before the graph rendered it.
 - Fixed the root branch's label disappearing when its branch info was refreshed after a commit or push. Lore reports a parentless branch's parent as a zero-hash id, which the store had turned into a bogus fork point. Branch info now stores the `stack` Lore sends instead of rebuilding a one-entry stack from `parent` and `branchPoint`, so a refresh also keeps a branch's full ancestry.

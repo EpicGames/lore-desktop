@@ -5,6 +5,7 @@ import { Button, Text, themeVars } from "@epicgames/eds-react";
 import { useCallback, useRef, useState } from "react";
 
 import { DEBUG_DUMP_ENABLED, getCapturedLogs } from "./captureConsole";
+import { getDebugViewport } from "./debugState";
 import { runDiagnostics } from "./diagnostics";
 import { getEventHistory } from "./eventHistory";
 import {
@@ -39,6 +40,12 @@ const positionStyles = {
   "bottom-left": { bottom: 10, left: 10 },
   "bottom-right": { bottom: 10, right: 10 },
 };
+
+const readRenderedBranchLabels = (): string[] =>
+  Array.from(document.querySelectorAll("[data-branch-name]")).flatMap((el) => {
+    const name = el.getAttribute("data-branch-name");
+    return name ? [name] : [];
+  });
 
 export const DebugDumpButton = ({
   store,
@@ -90,11 +97,19 @@ export const DebugDumpButton = ({
 
       const consoleLogs = getCapturedLogs();
       const eventHistory = getEventHistory();
+      const renderedBranchLabels = readRenderedBranchLabels();
+      const viewport = getDebugViewport() ?? {
+        x: 0,
+        y: 0,
+        scale: 1,
+        width: window.innerWidth || 0,
+        height: window.innerHeight || 0,
+      };
 
       const diagnostics = runDiagnostics({
         graphLayout,
         visibleNodeIds: Object.keys(graphLayout.nodes),
-        renderedBranchLabels: [],
+        renderedBranchLabels,
         reduxState: reduxState as Record<string, unknown>,
       });
 
@@ -108,18 +123,12 @@ export const DebugDumpButton = ({
         },
         redux: reduxState as Record<string, unknown>,
         props: { reuseLanes },
-        viewport: {
-          x: 0,
-          y: 0,
-          scale: 1,
-          width: window.innerWidth || 0,
-          height: window.innerHeight || 0,
-        },
+        viewport,
         computed: {
           graphLayout,
           visibleNodeIds: Object.keys(graphLayout.nodes),
           visibleEdgeKeys: graphLayout.edges.map((e) => `${e.from}-${e.to}`),
-          renderedBranchLabels: branches.map((b) => b.displayName || b.name),
+          renderedBranchLabels,
         },
         realtime: eventHistory,
         console: consoleLogs,
