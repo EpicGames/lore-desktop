@@ -344,18 +344,125 @@ describe("a background activate:false refresh never supersedes an activating loa
     expect(background.meta.requestStatus).toBe("fulfilled");
   });
 
-  // Known, accepted trade-off (a follow-up ticket tracks a proper
-  // per-repository cursor): since activate:false no longer
-  // claims or checks latestRequestId at all, an older background load of
-  // the SAME repository that resolves after a newer activating load of that
-  // repository is no longer rejected as superseded either — whichever
-  // settles last simply lands, which can mean the older background read's
-  // (possibly stale) data overwrites the newer activating load's. This test
-  // documents that both calls fulfil regardless of order, which is the
-  // mechanism behind that gap, not a guarantee the data staleness itself is
-  // safe.
-  it("documents that an older background load of the same repository still fulfils after a newer activating load", async () => {
+  // Per-repository cursor: an older background load of the same repo is now
+  // rejected once a newer load of it resolves, even though activate:false
+  // never contends the global cursor. Both claim their repo's cursor on the
+  // fast normalised-path step (reflecting dispatch order); only the status
+  // read is deferred here, to match where the real delay lives.
+  it("rejects an older background load of the same repository once a newer load of it resolves", async () => {
     const { loreLoadRepository } = await import("./loreLoadRepository");
+
+    type Deferred = {
+      promise: Promise<{ status: number }>;
+      resolve: (v: { status: number }) => void;
+    };
+    const makeDeferred = (): Deferred => {
+      let resolve!: (v: { status: number }) => void;
+      const promise = new Promise<{ status: number }>((r) => {
+        resolve = r;
+      });
+      return { promise, resolve };
+    };
+
+    const statusDeferredBackground = makeDeferred();
+    const statusDeferredActivating = makeDeferred();
+    const statusDeferreds = [
+      statusDeferredBackground,
+      statusDeferredActivating,
+    ];
+    let statusCallIndex = 0;
+
+    (globalThis as { window?: unknown }).window ??= {};
+    (window as { api?: unknown }).api = {
+      normalizeRepositoryPath: (p: string) => Promise.resolve(p),
+      loadRepository: () => Promise.resolve(true),
+      getPathBasename: (p: string) => Promise.resolve(p.split("/").pop()!),
+      loreCancel: vi.fn(),
+    };
+
+    awaitLoreInvokeMock.mockImplementation(
+      (options: AwaitLoreInvokeOptions<unknown>) => {
+        if (options.args.loreLibCall === "repositoryStatus") {
+          options.onEvent?.({
+            tag: LoreEventTag.REPOSITORY_STATUS_REVISION,
+            data: { repository: "repo-id", revisionLocal: "r1" },
+          } as unknown as LoreEvent);
+          return statusDeferreds[statusCallIndex++].promise;
+        }
+        return Promise.resolve({ status: 0 });
+      }
+    );
+
+    const getState = () => ({ repositories: { list: {} } }) as never;
+    const dispatch = (() => undefined) as never;
+
+    // Dispatched first — e.g. applyRepositoryView's deferred reconciliation
+    // refresh for a repo the user then immediately reopens.
+    const runBackground = loreLoadRepository({
+      path: REPO_PATH,
+      localOnly: true,
+      activate: false,
+    })(dispatch, getState, undefined);
+
+    // Dispatched second, for the same repository — an activating load
+    // claims the per-repository cursor, making the background load stale.
+    const runActivating = loreLoadRepository({
+      path: REPO_PATH,
+      localOnly: true,
+    })(dispatch, getState, undefined);
+
+    await Promise.resolve();
+    await Promise.resolve();
+
+    statusDeferredActivating.resolve({ status: 0 });
+    await new Promise((r) => setTimeout(r, 0));
+
+    statusDeferredBackground.resolve({ status: 0 });
+    await new Promise((r) => setTimeout(r, 0));
+
+    const [background, activating] = await Promise.all([
+      runBackground,
+      runActivating,
+    ]);
+
+    expect(activating.meta.requestStatus).toBe("fulfilled");
+    expect(background.meta.requestStatus).toBe("rejected");
+    expect(background.payload).toBe("superseded");
+  });
+});
+
+describe("per-repository claim ordering survives timing, not just dispatch order", () => {
+  const stubApi = () => {
+    (globalThis as { window?: unknown }).window ??= {};
+    (window as { api?: unknown }).api = {
+      loadRepository: () => Promise.resolve(true),
+      getPathBasename: (p: string) => Promise.resolve(p.split("/").pop()!),
+      loreCancel: vi.fn(),
+    };
+  };
+
+  const resolveStatusImmediately = () => {
+    awaitLoreInvokeMock.mockImplementation(
+      (options: AwaitLoreInvokeOptions<unknown>) => {
+        if (options.args.loreLibCall === "repositoryStatus") {
+          options.onEvent?.({
+            tag: LoreEventTag.REPOSITORY_STATUS_REVISION,
+            data: { repository: "repo-id", revisionLocal: "r1" },
+          } as unknown as LoreEvent);
+        }
+        return Promise.resolve({ status: 0 });
+      }
+    );
+  };
+
+  // The claim write happens right after normalizeRepositoryPath — seq,
+  // assigned at dispatch before that await, orders claims, not whichever
+  // normalization resolves first. Deferring the OLDER load's normalization
+  // (not its status read, as the test above does) pins that down too.
+  it("rejects an older background load even when its own normalization resolves after a newer load's", async () => {
+    const { loreLoadRepository } = await import("./loreLoadRepository");
+    stubApi();
+    resolveStatusImmediately();
 
     type Deferred = {
       promise: Promise<string>;
@@ -369,69 +476,99 @@ describe("a background activate:false refresh never supersedes an activating loa
       return { promise, resolve };
     };
 
-    const deferredBackground = makeDeferred();
-    const deferredActivating = makeDeferred();
-    const deferreds = [deferredBackground, deferredActivating];
-    let callIndex = 0;
-
-    (globalThis as { window?: unknown }).window ??= {};
-    (window as { api?: unknown }).api = {
-      normalizeRepositoryPath: () => deferreds[callIndex++].promise,
-      loadRepository: () => Promise.resolve(true),
-      getPathBasename: (p: string) => Promise.resolve(p.split("/").pop()!),
-      loreCancel: vi.fn(),
-    };
-
-    awaitLoreInvokeMock.mockImplementation(
-      (options: AwaitLoreInvokeOptions<unknown>) => {
-        if (options.args.loreLibCall === "repositoryStatus") {
-          options.onEvent?.({
-            tag: LoreEventTag.REPOSITORY_STATUS_REVISION,
-            data: { repository: "repo-id", revisionLocal: "r1" },
-          } as unknown as LoreEvent);
-        }
-        return Promise.resolve({ status: 0 });
-      }
-    );
+    const normalizeDeferredOlder = makeDeferred();
+    const normalizeDeferreds = [normalizeDeferredOlder];
+    let normalizeCallIndex = 0;
+    (
+      window as { api: { normalizeRepositoryPath: unknown } }
+    ).api.normalizeRepositoryPath = (p: string) =>
+      normalizeCallIndex++ === 0
+        ? normalizeDeferreds[0].promise
+        : Promise.resolve(p);
 
     const getState = () => ({ repositories: { list: {} } }) as never;
     const dispatch = (() => undefined) as never;
 
-    // Both target the SAME repository this time — e.g. applyRepositoryView's
-    // deferred reconciliation refresh for a repo the user then immediately
-    // reopens (an activating load of that same repo).
-    const runBackground = loreLoadRepository({
+    // Dispatched first, but its normalization is the one left pending below.
+    const runOlder = loreLoadRepository({
       path: REPO_PATH,
       localOnly: true,
       activate: false,
     })(dispatch, getState, undefined);
 
-    const runActivating = loreLoadRepository({
+    // Dispatched second, same repository, normalizes immediately and claims
+    // the slot while the older load is still stuck on its own normalization.
+    const runNewer = loreLoadRepository({
       path: REPO_PATH,
       localOnly: true,
+      activate: false,
     })(dispatch, getState, undefined);
 
-    await Promise.resolve();
+    const newer = await runNewer;
+    expect(newer.meta.requestStatus).toBe("fulfilled");
 
-    // The newer activating load resolves first, the older background one
-    // resolves last — with no per-repository cursor, nothing marks the
-    // background one stale for having been issued first.
-    deferredActivating.resolve(REPO_PATH);
-    await new Promise((r) => setTimeout(r, 0));
+    // Only now does the older load's normalization resolve — after the
+    // newer one already claimed and fulfilled.
+    normalizeDeferredOlder.resolve(REPO_PATH);
 
-    deferredBackground.resolve(REPO_PATH);
-    await new Promise((r) => setTimeout(r, 0));
+    // Rejects before even invoking repositoryStatus: by the time it resolves
+    // it's the sole awaiter of an already-superseded queue key, so the dedup
+    // short-circuit aborts it instead of reaching rejectWithValue("superseded")
+    // — either way, it never claims the slot back from the newer load.
+    const older = await runOlder;
+    expect(older.meta.requestStatus).toBe("rejected");
+    expect((older as unknown as { error: { name: string } }).error.name).toBe(
+      "AbortError"
+    );
+  });
 
-    const [background, activating] = await Promise.all([
-      runBackground,
-      runActivating,
-    ]);
+  // A reauth re-dispatch passes its parent's seq through _parentSeq, so it
+  // must keep using it — not draw a fresh, newer one — or a stale reauth
+  // pass could reclaim a slot a real newer load already won.
+  it("treats a passed _parentSeq as the parent's original seq, not a new one", async () => {
+    const { loreLoadRepository } = await import("./loreLoadRepository");
+    stubApi();
+    resolveStatusImmediately();
+    (
+      window as { api: { normalizeRepositoryPath: unknown } }
+    ).api.normalizeRepositoryPath = (p: string) => Promise.resolve(p);
 
-    expect(activating.meta.requestStatus).toBe("fulfilled");
-    // Neither rejects — this is the gap: a real store applying both actions
-    // in settlement order would have the background load's result land
-    // last, overwriting the activating load's fresher data.
-    expect(background.meta.requestStatus).toBe("fulfilled");
+    const getState = () => ({ repositories: { list: {} } }) as never;
+    const dispatch = (() => undefined) as never;
+
+    const parent = loreLoadRepository({
+      path: REPO_PATH,
+      localOnly: true,
+      activate: false,
+    })(dispatch, getState, undefined);
+    const parentRequestId = (parent as unknown as { requestId: string })
+      .requestId;
+    await parent;
+
+    // A newer background load of the same repository claims the slot.
+    const newer = await loreLoadRepository({
+      path: REPO_PATH,
+      localOnly: true,
+      activate: false,
+    })(dispatch, getState, undefined);
+    expect(newer.meta.requestStatus).toBe("fulfilled");
+
+    // Simulates the reauth re-dispatch pattern directly: same path,
+    // _parentRequestId/_parentSeq pointing back at the now-settled parent
+    // (the first dispatch in this test, so seq 1) rather than drawing a
+    // fresh one.
+    const reauthRedispatch = await loreLoadRepository({
+      path: REPO_PATH,
+      localOnly: true,
+      activate: false,
+      _parentRequestId: parentRequestId,
+      _parentSeq: 1,
+    })(dispatch, getState, undefined);
+
+    expect(reauthRedispatch.meta.requestStatus).toBe("rejected");
+    expect(
+      (reauthRedispatch as unknown as { error: { name: string } }).error.name
+    ).toBe("AbortError");
   });
 });
 

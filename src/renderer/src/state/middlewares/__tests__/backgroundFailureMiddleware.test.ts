@@ -46,6 +46,13 @@ const aborted = (type: string, background: boolean, path = "/repo") => ({
   error: { name: "AbortError" },
 });
 
+// loreLoadRepository's per-repository cursor rejects a superseded background
+// load with rejectWithValue("superseded") instead of throwing — no error.name.
+const superseded = (type: string, background: boolean, path = "/repo") => ({
+  ...rejected(type, background, path),
+  payload: "superseded",
+});
+
 const setup = (alerts: { id: string }[] = []) => {
   const dispatch = vi.fn();
   const storeApi = {
@@ -166,6 +173,20 @@ describe("backgroundFailureMiddleware", () => {
     invoke(aborted("lore/revisionHistory", true));
     vi.setSystemTime(120_000);
     invoke(aborted("lore/revisionHistory", true));
+
+    expect(addedAlertIds(dispatch)).toEqual([]);
+  });
+
+  // A background load of the same repository can now win the per-repository
+  // cursor and reject the older one as superseded — not a real failure.
+  it("never warns about a load superseded by a newer load of the same repository", () => {
+    const { dispatch, invoke } = setup();
+
+    invoke(superseded("lore/loadRepository", true));
+    vi.setSystemTime(60_000);
+    invoke(superseded("lore/loadRepository", true));
+    vi.setSystemTime(120_000);
+    invoke(superseded("lore/loadRepository", true));
 
     expect(addedAlertIds(dispatch)).toEqual([]);
   });

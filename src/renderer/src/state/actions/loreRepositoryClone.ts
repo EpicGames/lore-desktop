@@ -6,6 +6,7 @@ import { loreLoadRepository } from "@renderer/state/actions/loreLoadRepository";
 import {
   awaitLoreInvoke,
   createAbortError,
+  isCancellation,
 } from "@renderer/utils/awaitLoreInvoke";
 import { isTransientConnectionError } from "@shared/loreErrors";
 import { ulid } from "ulid";
@@ -163,12 +164,19 @@ export const loreRepositoryClone = createAsyncThunk<
 
     // forceCheckAuth resolves authless state on first load. Non-activating so a
     // background clone finishing doesn't switch the repo the user is in.
-    await dispatch(
-      loreLoadRepository({
-        path: localPath,
-        forceCheckAuth: true,
-        activate: false,
-      })
-    ).unwrap();
+    try {
+      await dispatch(
+        loreLoadRepository({
+          path: localPath,
+          forceCheckAuth: true,
+          activate: false,
+        })
+      ).unwrap();
+    } catch (err) {
+      // Per-repository ordering can lose this to a newer load of the same
+      // path (e.g. the user opening the clone before this read landed) —
+      // the clone itself still succeeded, so that's not a clone failure.
+      if (!isCancellation(err)) throw err;
+    }
   }
 );

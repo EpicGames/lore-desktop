@@ -10,6 +10,7 @@ import { useAppDispatch, useAppSelector } from "@renderer/state/hooks";
 import { selectHasRemoteServers } from "@renderer/state/selectors/remoteServersSelector";
 import { spacing } from "@renderer/theme/spacing";
 import { centeredBoxStyle, type CssProps } from "@renderer/theme/styles";
+import { isCancellation } from "@renderer/utils/awaitLoreInvoke";
 import { runtimeSettings } from "@renderer/utils/runtimeSettings";
 import { use, useCallback, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -65,7 +66,11 @@ export function LandingActionsConnected() {
         })
       ).unwrap();
     } catch (error) {
-      console.error("Error loading repository:", error);
+      // Per-repository ordering means this can now lose to a newer load of
+      // the same path — nothing failed, so don't log it as an error.
+      if (!isCancellation(error)) {
+        console.error("Error loading repository:", error);
+      }
     } finally {
       setIsLoading(false);
     }

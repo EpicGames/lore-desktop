@@ -122,6 +122,21 @@ async function readActiveViewRules(
 
 let latestRequestId: string | null = null;
 
+// Per-repository claim, read only by background loads (isSupersededLoad
+// below), so background can never evict an activating load. Ordered by
+// `seq`, assigned synchronously at dispatch rather than by whichever
+// normalization happens to resolve last.
+interface RepoClaim {
+  requestId: string;
+  seq: number;
+}
+const latestRepoClaim: Record<string, RepoClaim> = Object.create(null);
+
+// Monotonic ordering token, assigned before any await so delayed
+// normalization can't reorder claims. A reauth re-dispatch passes its
+// parent's seq through _parentSeq instead of drawing a fresh one.
+let nextDispatchSeq = 0;
+
 // The username drives the personal filter; the id is what branch creators are
 // compared against.
 interface AuthIdentity {
@@ -186,8 +201,9 @@ async function runRepositoryStatus(
       // Registered so a newer load of this repository can cancel this read.
       // Only the run registers, never a joined caller, so the registry holds
       // one entry per invoke — what isSoleAwaiter is asked about. Skipped for
-      // activate:false (background import) loads so they are never superseded
-      // by an activate:true load of the same path.
+      // activate:false (background import) loads: isSuperseded() above still
+      // catches them once a newer same-path load claims the repo slot, they
+      // are just not actively aborted mid-read.
       const controller = new AbortController();
       const unregister = cancellable
         ? registerCancellableRead("repositoryStatus", {
@@ -296,6 +312,9 @@ export const loreLoadRepository = createAsyncThunk<
     // because plain background refreshes are non-activating too.
     isImport?: boolean;
     _parentRequestId?: string;
+    // The parent's dispatch-ordering seq, carried through so the reauth
+    // re-dispatch keeps it instead of drawing a fresh (newer) one.
+    _parentSeq?: number;
   }
 >(
   "lore/loadRepository",
@@ -310,6 +329,7 @@ export const loreLoadRepository = createAsyncThunk<
       localOnly,
       activate,
       _parentRequestId,
+      _parentSeq,
     },
     thunkAPI
   ) => {
@@ -323,6 +343,13 @@ export const loreLoadRepository = createAsyncThunk<
       latestRequestId = thunkAPI.requestId;
     }
 
+    // Inner reauth re-dispatches inherit the parent's id and seq, so they
+    // count as the same logical load for ordering purposes as the dispatch
+    // that spawned them. Assigned before the normalization await below, so
+    // dispatchSeq reflects dispatch order, not normalization order.
+    const effectiveRequestId = _parentRequestId ?? thunkAPI.requestId;
+    const dispatchSeq = _parentSeq ?? ++nextDispatchSeq;
+
     if (!rawRepositoryPath) {
       throw new Error("Invalid repository path");
     }
@@ -334,6 +361,29 @@ export const loreLoadRepository = createAsyncThunk<
     // Falls back to the raw path if the repo no longer exists.
     const repositoryPath =
       await window.api.normalizeRepositoryPath(rawRepositoryPath);
+
+    const repositoryKey = hashRepositoryPath(repositoryPath);
+
+    // Claim by dispatch order regardless of activate, so a later activating
+    // dispatch beats an earlier background one and that background load can
+    // later detect it and back off. Only background reads this claim below.
+    const currentRepoClaim = latestRepoClaim[repositoryKey];
+    if (!currentRepoClaim || dispatchSeq > currentRepoClaim.seq) {
+      latestRepoClaim[repositoryKey] = {
+        requestId: effectiveRequestId,
+        seq: dispatchSeq,
+      };
+    }
+
+    // Activating: superseded only by a newer activating dispatch
+    // (latestRequestId, unchanged) — never by a background claim, since
+    // background never does the watcher switch/navigation and letting it
+    // "win" would silently drop the user's action. Background: superseded
+    // by whoever holds this repository's claim, activating or background.
+    const isSupersededLoad = (): boolean =>
+      activate !== false
+        ? latestRequestId !== effectiveRequestId
+        : latestRepoClaim[repositoryKey]?.requestId !== effectiveRequestId;
 
     const effectiveStatusArgs = statusArgs ?? {
       staged: true,
@@ -493,13 +543,7 @@ export const loreLoadRepository = createAsyncThunk<
       repositoryPath,
       effectiveStatusArgs,
       isAuthless,
-      // latestRequestId is a single global cursor, not per-repository —
-      // any concurrent load of any repo advances it. Without the activate
-      // term a repositoryMetaMiddleware refresh of the active repo would
-      // abort an in-flight import of an unrelated path.
-      () =>
-        activate !== false &&
-        latestRequestId !== (_parentRequestId ?? thunkAPI.requestId),
+      isSupersededLoad,
       activate !== false
     );
 
@@ -517,6 +561,7 @@ export const loreLoadRepository = createAsyncThunk<
             statusArgs,
             activate,
             _parentRequestId: thunkAPI.requestId,
+            _parentSeq: dispatchSeq,
           })
         )
         .unwrap();
@@ -668,14 +713,10 @@ export const loreLoadRepository = createAsyncThunk<
     const repositoryName =
       repositoryFullName ?? existing?.repositoryName ?? basename;
 
-    // Bail out if a newer dispatch has arrived while we were awaiting — prevents
-    // stale thunks from overwriting the watcher with the wrong repository.
-    // Inner reauth dispatches use their parent's requestId so a concurrent switch can still win.
-    // Only activating loads are subject to this: a background refresh never
-    // claimed the cursor above, so checking it here would drop its result
-    // whenever an unrelated activating load happened to be racing it.
-    const effectiveRequestId = _parentRequestId ?? thunkAPI.requestId;
-    if (activate !== false && latestRequestId !== effectiveRequestId) {
+    // Bail out if a newer load has arrived while we were awaiting — prevents
+    // stale thunks (activating or background) from overwriting the watcher,
+    // or this repository's slice entry, with superseded data.
+    if (isSupersededLoad()) {
       return thunkAPI.rejectWithValue("superseded");
     }
     // Skip the FS-watcher switch for non-activating loads (import).
@@ -690,7 +731,7 @@ export const loreLoadRepository = createAsyncThunk<
       activeViewRules = await readActiveViewRules(repositoryPath);
     }
     // Same guard again: a newer load can start during the reads above.
-    if (activate !== false && latestRequestId !== effectiveRequestId) {
+    if (isSupersededLoad()) {
       return thunkAPI.rejectWithValue("superseded");
     }
 

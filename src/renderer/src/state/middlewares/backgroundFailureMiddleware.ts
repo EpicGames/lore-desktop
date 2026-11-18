@@ -38,6 +38,7 @@ interface BackgroundAction {
   type: string;
   meta?: { arg?: { background?: boolean; path?: string } };
   error?: { name?: string };
+  payload?: unknown;
 }
 
 const isBackgroundLoreAction = (
@@ -75,7 +76,14 @@ export const backgroundFailureMiddleware: Middleware = (
     // A branch or repository switch cancels in-flight reads; a superseded read
     // gives no verdict on freshness, so counting it would banner stale data on
     // ordinary branch switching. Not a reset either — silence is not success.
-    if (!isFulfilled && action.error?.name === "AbortError") return result;
+    // "superseded" is loreLoadRepository's rejectWithValue equivalent for the
+    // same case — it carries no error.name, since it's not a thrown abort.
+    if (
+      !isFulfilled &&
+      (action.error?.name === "AbortError" || action.payload === "superseded")
+    ) {
+      return result;
+    }
 
     // Signed out isn't stale data; signedOutAlertMiddleware owns that banner.
     if (!isFulfilled && action.error?.name === NOT_AUTHENTICATED_ERROR_NAME) {

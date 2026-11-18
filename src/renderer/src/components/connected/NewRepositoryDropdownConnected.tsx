@@ -24,6 +24,7 @@ import { useAppDispatch, useAppSelector } from "@renderer/state/hooks";
 import { selectHasRemoteServers } from "@renderer/state/selectors/remoteServersSelector";
 import { spacing } from "@renderer/theme/spacing";
 import { type CssProps } from "@renderer/theme/styles";
+import { isCancellation } from "@renderer/utils/awaitLoreInvoke";
 import { runtimeSettings } from "@renderer/utils/runtimeSettings";
 import { getErrorMessage, isUefnUnsupportedError } from "@shared/loreErrors";
 import { use, useCallback, useState } from "react";
@@ -97,6 +98,12 @@ export function NewRepositoryDropdownConnected({
       ).unwrap();
       onImported?.();
     } catch (error) {
+      // Per-repository ordering can now lose this to a newer load of the
+      // same path — the import still succeeded, so skip the generic dialog.
+      if (isCancellation(error)) {
+        onImported?.();
+        return;
+      }
       // UEFN gets its own dialog (via middleware); skip the generic one.
       // getErrorMessage is required because .unwrap() rejects with a
       // SerializedError, not an Error instance.
