@@ -82,6 +82,11 @@ export const GlobalStyles = (overrides: CssProps = {}) => {
           "button, input, textarea": {
             letterSpacing: "0.02em",
           },
+          // Overrides EDS's `.menu:empty { display: none }`, whose none -> block flip on
+          // first open can leave the popover invisible. [data-rac] spares ComboBox.
+          '[data-rac][role="menu"]:empty': {
+            display: "block",
+          },
         },
         css(githubDark),
         overrides,
