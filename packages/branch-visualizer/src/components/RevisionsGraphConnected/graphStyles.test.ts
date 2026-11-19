@@ -10,8 +10,9 @@ import {
   renderStyleRules,
 } from "./graphStyles";
 import {
-  ARCHIVE_ICON_HOVER_COLOR,
   BASE_SCALE,
+  GRAPH_WHITE,
+  PILL_DIVIDER_HOVER_COLOR,
 } from "../../utils/graph/constants";
 
 import type { IStyleRule } from "./graphStyles";
@@ -193,15 +194,14 @@ describe("graphStyles", () => {
     const glyphRule = GRAPH_STYLE_RULES.find(
       (rule) => rule.selector === ".archive-icon:hover .archive-glyph path"
     );
-    expect(boxRule?.declarations).toEqual({ stroke: ARCHIVE_ICON_HOVER_COLOR });
-    expect(glyphRule?.declarations).toEqual({ fill: ARCHIVE_ICON_HOVER_COLOR });
-    expect(ARCHIVE_ICON_HOVER_COLOR).toBe("#FFFFFF");
+    expect(boxRule?.declarations).toEqual({ stroke: GRAPH_WHITE });
+    expect(glyphRule?.declarations).toEqual({ fill: GRAPH_WHITE });
     const css = renderStyleRules(GRAPH_STYLE_RULES, graphRootClass);
     expect(css).toContain(
-      `.${graphRootClass} .archive-icon:hover .archive-box { stroke: #FFFFFF; }`
+      `.${graphRootClass} .archive-icon:hover .archive-box { stroke: ${GRAPH_WHITE}; }`
     );
     expect(css).toContain(
-      `.${graphRootClass} .archive-icon:hover .archive-glyph path { fill: #FFFFFF; }`
+      `.${graphRootClass} .archive-icon:hover .archive-glyph path { fill: ${GRAPH_WHITE}; }`
     );
     expect(css).not.toContain("drop-shadow");
   });
@@ -213,13 +213,13 @@ describe("graphStyles", () => {
     expect(NODE_INTERACTIVE_CLASS).toBe("node-interactive");
     expect(
       declarationsFor(`.${NODE_INTERACTIVE_CLASS}:hover .node-shape`)
-    ).toEqual({ stroke: "#fff" });
+    ).toEqual({ stroke: GRAPH_WHITE });
     expect(
       declarationsFor(`.${NODE_INTERACTIVE_CLASS}:hover .pill-divider`)
-    ).toEqual({ stroke: "rgba(255,255,255,0.15)" });
+    ).toEqual({ stroke: PILL_DIVIDER_HOVER_COLOR });
     expect(declarationsFor(".pill-divider")).toEqual({ stroke: "#222222" });
     expect(declarationsFor("[data-selected-node] .pill-divider")).toEqual({
-      stroke: "rgba(255,255,255,0.15)",
+      stroke: PILL_DIVIDER_HOVER_COLOR,
     });
     const hoverSelectors = GRAPH_STYLE_RULES.map(
       (rule) => rule.selector

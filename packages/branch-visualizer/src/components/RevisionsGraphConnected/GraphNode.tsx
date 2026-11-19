@@ -9,6 +9,7 @@ import { posTransform } from "../../utils/graph/appearance/elementProps";
 import {
   BASE_SCALE,
   CANVAS_BACKGROUND_COLOR,
+  GRAPH_WHITE,
   LABEL_MAX_WIDTH_PX,
   NODE_RADIUS,
   PILL_FILL,
@@ -20,7 +21,6 @@ import {
 } from "../../utils/graph/constants";
 import {
   type HexColor,
-  WHITE_HEX,
   getContrastingColor,
 } from "../../utils/graph/getColorFromString";
 
@@ -57,7 +57,7 @@ interface IEmptyBranchNodeProps extends IGraphNodeProps {
   node: IBranchLabelNode;
 }
 
-const ICON_COLOR = WHITE_HEX;
+const ICON_COLOR = GRAPH_WHITE;
 const NODE_STROKE_WIDTH = 3;
 
 const EVENT_ICON_VIEWBOX_SIZE = 24;
@@ -103,7 +103,7 @@ const PILL_SYNCED_DOT_OFFSET = PILL_STROKE_WIDTH / 2 - SYNCED_DOT_RADIUS_NODE;
 
 interface IEventIconProps {
   box: IIconBox;
-  color: HexColor;
+  color: string;
 }
 
 const EventIconSvg = ({
@@ -222,7 +222,7 @@ export const RevisionNode = ({
     : nodeHasIcon
       ? CANVAS_BACKGROUND_COLOR
       : innerColor || color;
-  const strokeColor = selected ? WHITE_HEX : color;
+  const strokeColor = selected ? GRAPH_WHITE : color;
   const circleDotOffset =
     radius + NODE_STROKE_WIDTH / 2 - SYNCED_DOT_RADIUS_NODE;
   const syncedDot = isPill
@@ -260,7 +260,7 @@ export const RevisionNode = ({
           <text
             textAnchor="middle"
             dominantBaseline="central"
-            fill={WHITE_HEX}
+            fill={GRAPH_WHITE}
             fontSize="12"
             fontWeight="400"
             fontFamily="Roboto, sans-serif"

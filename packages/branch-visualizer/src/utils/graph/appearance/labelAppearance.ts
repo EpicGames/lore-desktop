@@ -3,11 +3,10 @@
 
 import { isCreatorPending } from "../../isCreatorPending";
 import { isPersonal } from "../../isPersonal";
-import { ELLIPSIS } from "../constants";
+import { ELLIPSIS, GRAPH_WHITE } from "../constants";
 import {
   PERSONAL_BRANCH_HEX,
   TEXT_ON_PERSONAL_BRANCH_HEX,
-  WHITE_HEX,
 } from "../getColorFromString";
 import { semanticAttrs } from "./edgeAppearance";
 
@@ -35,7 +34,7 @@ export interface ILabelAppearanceContext {
 
 export interface ILabelVars {
   "--label-fill": HexColor;
-  "--label-text": HexColor;
+  "--label-text": string;
 }
 
 export interface ILabelAppearance {
@@ -71,7 +70,7 @@ export const resolveLabelAppearance = (
   return {
     vars: {
       "--label-fill": entry.color,
-      "--label-text": contrastText ? TEXT_ON_PERSONAL_BRANCH_HEX : WHITE_HEX,
+      "--label-text": contrastText ? TEXT_ON_PERSONAL_BRANCH_HEX : GRAPH_WHITE,
     },
     attrs: semanticAttrs({
       "data-personal": isPersonal(entry.branch),

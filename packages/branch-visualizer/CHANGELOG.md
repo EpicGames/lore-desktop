@@ -9,6 +9,7 @@ All notable changes to `@lore-vcs/branch-visualizer`. The format follows [Keep a
 - **Breaking:** Renamed the package from `@ucs/branch-visualizer` to `@lore-vcs/branch-visualizer`; hosts change the dependency name and every import specifier.
 - Changed the `@lore-vcs/sdk` peer dependency to 0.14.0, so the event parser and enums match the editor.
 - Revealing or hiding an archived branch from its archive icon keeps the icon's branch point in place, and later rebuilds, including the one that adds the revealed branch's revisions, keep it there until another icon is clicked.
+- Graph whites, the date-axis divider black and the pill divider hover colour now come from EDS theme tokens through `themeVars`; colours without an exact EDS token stay literal.
 
 ### Added
 

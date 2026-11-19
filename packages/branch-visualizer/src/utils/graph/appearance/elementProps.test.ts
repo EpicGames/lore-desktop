@@ -12,11 +12,12 @@ import {
   ARCHIVE_ICON_HALF_SIZE,
   ARCHIVE_ICON_Y_OFFSET,
   BASE_SCALE,
+  GRAPH_WHITE,
   NODE_RADIUS,
   SYNCED_DOT_RADIUS_ICON,
 } from "../constants";
 import { cullGraph } from "../culling";
-import { TEXT_ON_PERSONAL_BRANCH_HEX, WHITE_HEX } from "../getColorFromString";
+import { TEXT_ON_PERSONAL_BRANCH_HEX } from "../getColorFromString";
 import { createAppearanceCache, labelKey } from "./appearanceCache";
 import { buildAppearanceFixture } from "./appearanceFixture";
 import { relativeEdgePath, toCssPath } from "../edgePath";
@@ -120,7 +121,7 @@ describe("elementProps", () => {
       const props = labelProps(labelId);
       expect(props.appearance.vars["--label-fill"], labelId).toBe(want.color);
       expect(props.appearance.vars["--label-text"], labelId).toBe(
-        want.contrastText ? TEXT_ON_PERSONAL_BRANCH_HEX : WHITE_HEX
+        want.contrastText ? TEXT_ON_PERSONAL_BRANCH_HEX : GRAPH_WHITE
       );
       expect(props.appearance.displayedName, labelId).toBe(want.displayedName);
       expect(props.laneY, labelId).toBe(0);

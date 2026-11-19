@@ -15,7 +15,7 @@ import { rootReducer } from "../state/store";
 
 // @epicgames/eds-react ships raw .css imports that vitest cannot resolve for an
 // externalized dep; only Text and themeVars are needed here.
-vi.mock("@epicgames/eds-react", () => ({
+vi.mock("@epicgames/eds-react", async () => ({
   Text: ({
     children,
     variant: _variant,
@@ -23,7 +23,7 @@ vi.mock("@epicgames/eds-react", () => ({
   }: React.PropsWithChildren<{ variant?: string }>) => (
     <span {...rest}>{children}</span>
   ),
-  themeVars: { color: { transparent: { dark: { "100": "#000" } } } },
+  ...(await import("../utils/edsThemeVarsMock")),
 }));
 
 const renderOverlay = (total = 5) => {

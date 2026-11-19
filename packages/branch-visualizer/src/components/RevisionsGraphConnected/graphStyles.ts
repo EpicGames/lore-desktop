@@ -4,8 +4,8 @@
 import { css, keyframes } from "@emotion/css";
 
 import {
-  ARCHIVE_ICON_HOVER_COLOR,
   BASE_SCALE,
+  GRAPH_WHITE,
   PILL_DIVIDER_COLOR,
   PILL_DIVIDER_HOVER_COLOR,
 } from "../../utils/graph/constants";
@@ -23,7 +23,7 @@ export const EDGE_VARS = [
 export const LABEL_VARS = ["--label-fill", "--label-text"] as const;
 
 const HIT_STROKE_WIDTH_PX = 10;
-const NODE_HOVER_STROKE = "#fff";
+const NODE_HOVER_STROKE = GRAPH_WHITE;
 
 const LABEL_HOVER_BRIGHTNESS = "brightness(1.135)";
 const BRANCH_PULSE_BRIGHTNESS = "brightness(1.4)";
@@ -65,11 +65,11 @@ export const GRAPH_STYLE_RULES: IStyleRule[] = [
   },
   {
     selector: ".archive-icon:hover .archive-box",
-    declarations: { stroke: ARCHIVE_ICON_HOVER_COLOR },
+    declarations: { stroke: GRAPH_WHITE },
   },
   {
     selector: ".archive-icon:hover .archive-glyph path",
-    declarations: { fill: ARCHIVE_ICON_HOVER_COLOR },
+    declarations: { fill: GRAPH_WHITE },
   },
   {
     selector: `.${NODE_INTERACTIVE_CLASS}:hover .node-shape`,

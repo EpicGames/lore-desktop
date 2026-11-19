@@ -21,8 +21,8 @@ const received = vi.hoisted(() => ({
   backgroundClick: [] as Array<(() => void) | undefined>,
 }));
 
-vi.mock("@epicgames/eds-react", () => ({
-  themeVars: { color: { foreground: { primary: "#fff" } } },
+vi.mock("@epicgames/eds-react", async () => ({
+  ...(await import("../../utils/edsThemeVarsMock")),
 }));
 
 vi.mock("../GraphLayoutProviderConnected/GraphLayoutProviderConnected", () => ({

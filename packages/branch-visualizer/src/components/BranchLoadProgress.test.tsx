@@ -26,8 +26,8 @@ import type { LoreBranchListEntryEventData } from "@lore-vcs/sdk/types/events";
 
 // @epicgames/eds-react ships raw .css imports that vitest cannot resolve for an
 // externalized dep; only Text and themeVars are needed here.
-vi.mock("@epicgames/eds-react", () => ({
-  themeVars: { color: { background: { elevated: { high: "#1a1a1a" } } } },
+vi.mock("@epicgames/eds-react", async () => ({
+  ...(await import("../utils/edsThemeVarsMock")),
   Text: ({
     children,
     variant: _variant,

@@ -27,7 +27,8 @@ import type {
 } from "@lore-vcs/sdk/types/events";
 
 // @epicgames/eds-react's raw .css imports don't resolve in vitest.
-vi.mock("@epicgames/eds-react", () => ({
+vi.mock("@epicgames/eds-react", async () => ({
+  ...(await import("../utils/edsThemeVarsMock")),
   Text: ({
     children,
     variant: _variant,

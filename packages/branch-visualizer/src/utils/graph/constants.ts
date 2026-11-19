@@ -1,6 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
+import { themeVars } from "@epicgames/eds-react";
+
+export const GRAPH_WHITE = themeVars.color.transparent.light["100"];
 export const NODE_DISTANCE = 40; // World units between consecutive nodes
 export const S_SHAPE_Y_OFFSET = NODE_DISTANCE / 2;
 export const TARGET_NODE_SPACING_PX = 40; // Desired pixel spacing at base zoom
@@ -32,7 +35,6 @@ export const ARCHIVE_ICON_CONNECTOR_GAP = 6;
 export const ARCHIVE_ICON_FILL = "#171717";
 export const ARCHIVE_ICON_STROKE = "#575757";
 export const ARCHIVE_ICON_GLYPH_SIZE = 12;
-export const ARCHIVE_ICON_HOVER_COLOR = "#FFFFFF";
 export const ARCHIVE_ICON_Y_OFFSET =
   NODE_RADIUS + ARCHIVE_ICON_CONNECTOR_GAP + ARCHIVE_ICON_HALF_SIZE;
 export const SYNCED_DOT_COLOR = "#8BC24A";
@@ -59,7 +61,7 @@ export const DATE_AXIS_PANEL_BOTTOM_PX =
 export const DATE_AXIS_HEIGHT_PX =
   DATE_AXIS_PANEL_BOTTOM_PX + DATE_AXIS_BORDER_PX;
 export const DATE_AXIS_PANEL_FILL = "#242424";
-export const DATE_AXIS_DIVIDER_COLOR = "#000000";
+export const DATE_AXIS_DIVIDER_COLOR = themeVars.color.transparent.dark["100"];
 export const DATE_AXIS_LABEL_COLOR = "#C0C0C0";
 export const DATE_AXIS_DIVIDER_WIDTH_PX = 1;
 // Inset a full stroke: centred on 0 the marker snaps outside the viewport.
@@ -72,7 +74,7 @@ export const CURRENT_PERSONAL_BRANCH_NODE_RADIUS = 10;
 export const ELLIPSIS = "…";
 export const PILL_FILL = "#171717";
 export const PILL_DIVIDER_COLOR = "#222222";
-export const PILL_DIVIDER_HOVER_COLOR = "rgba(255,255,255,0.15)";
+export const PILL_DIVIDER_HOVER_COLOR = themeVars.color.border.subtle;
 
 // Bottom-right overlay stack. ZoomControls holds the floor slot; the
 // branch-load pill stacks above it so it never hides the zoom and focus

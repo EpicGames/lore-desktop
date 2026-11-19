@@ -4,7 +4,8 @@
 import { expectTypeOf } from "vitest";
 
 import { GraphNodeType } from "../../../types/types";
-import { TEXT_ON_PERSONAL_BRANCH_HEX, WHITE_HEX } from "../getColorFromString";
+import { GRAPH_WHITE } from "../constants";
+import { TEXT_ON_PERSONAL_BRANCH_HEX } from "../getColorFromString";
 import { buildAppearanceFixture } from "./appearanceFixture";
 import { resolveLabelAppearance } from "./labelAppearance";
 
@@ -108,7 +109,7 @@ describe("resolveLabelAppearance", () => {
       const appearance = floating(labelKey);
       expect(appearance?.vars["--label-fill"], labelKey).toBe(want.color);
       expect(appearance?.vars["--label-text"], labelKey).toBe(
-        want.contrastText ? TEXT_ON_PERSONAL_BRANCH_HEX : WHITE_HEX
+        want.contrastText ? TEXT_ON_PERSONAL_BRANCH_HEX : GRAPH_WHITE
       );
     }
     const attrKeys = (labelKey: string) =>
