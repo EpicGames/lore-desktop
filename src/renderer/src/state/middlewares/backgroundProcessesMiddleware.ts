@@ -12,13 +12,24 @@ import { isUefnUnsupportedError } from "@shared/loreErrors";
 import { addAlertBanner } from "../slices/alertBannersSlice";
 import {
   addBackgroundProcess,
+  dropLingeringBackgroundProcess,
   ProcessStatus,
   removeBackgroundProcess,
+  revealBackgroundProcess,
 } from "../slices/backgroundProcessesSlice";
 
 import type { AppDispatch, RootState } from "../store";
 
 const ERROR_DISPLAY_DURATION = 5000;
+
+// Deferred rows (showDeferredProgress) appear only after this long, so fast
+// operations such as a local revisions page never flash a toast.
+export const DEFERRED_ROW_DELAY_MS = 750;
+
+// Revisions load page by page; holding a finished row this long lets the next
+// page take it over instead of the toast blinking.
+export const ROW_LINGER_MS = 500;
+const LINGERING_TYPES = new Set(["lore/revisionHistory"]);
 
 // The only thunks a deliberate cancel (Stop button, navigation, branch/repo
 // switch) ever aborts — all reads, mirroring isCancellable's routing. Writes
@@ -41,6 +52,16 @@ const CANCELLED_AS_SUPERSEDED_TYPES = new Set([
 const PROGRESS_REPORTING_TYPES = new Set([
   "lore/branchSwitch",
   "lore/revisionSync",
+]);
+
+// Stream their own progress too, but start as the plain indeterminate bar
+// until the first value lands: their first phase is not always the same.
+const UNSEEDED_PROGRESS_REPORTING_TYPES = new Set([
+  "lore/revisionCommit",
+  "lore/branchPush",
+  "lore/branchMerge",
+  "lore/branchMergeAbort",
+  "lore/fileReset",
 ]);
 
 const messageKeyMap: Record<string, string> = {
@@ -108,6 +129,37 @@ const isAsyncThunkAction = (action: any): action is AsyncThunkAction => {
 export const backgroundProcessesMiddleware: Middleware = (
   storeApi: MiddlewareAPI<AppDispatch, RootState>
 ) => {
+  const revealTimers: Record<
+    string,
+    ReturnType<typeof setTimeout>
+  > = Object.create(null);
+  const clearRevealTimer = (requestId: string) => {
+    const timer = revealTimers[requestId];
+    if (timer === undefined) return;
+    clearTimeout(timer);
+    delete revealTimers[requestId];
+  };
+  // Keyed by row id; rescheduled so a re-lingering row isn't dropped early.
+  const lingerTimers: Record<
+    string,
+    ReturnType<typeof setTimeout>
+  > = Object.create(null);
+  const settleLingering = (requestId: string) => {
+    const row = storeApi
+      .getState()
+      .backgroundProcesses.processes.find((process) =>
+        process.requestIds.includes(requestId)
+      );
+    storeApi.dispatch(removeBackgroundProcess({ id: requestId, linger: true }));
+    if (!row || row.requestIds.length > 1) return;
+    const rowId = row.id;
+    clearTimeout(lingerTimers[rowId]);
+    lingerTimers[rowId] = setTimeout(() => {
+      delete lingerTimers[rowId];
+      storeApi.dispatch(dropLingeringBackgroundProcess({ rowId }));
+    }, ROW_LINGER_MS);
+  };
+
   return (next) => async (unknownAction) => {
     if (!isAsyncThunkAction(unknownAction)) {
       return next(unknownAction);
@@ -117,17 +169,19 @@ export const backgroundProcessesMiddleware: Middleware = (
       return next(action);
     }
     const showProgress = action.meta.arg?.showProgress;
-    if (!showProgress) {
+    const isDeferred = !showProgress && !!action.meta.arg?.showDeferredProgress;
+    if (!showProgress && !isDeferred) {
       return next(action);
     }
 
     const baseType = action.type.replace(/\/(pending|fulfilled|rejected)$/, "");
     const message = getMessage(baseType, action.meta.arg);
+    const { requestId } = action.meta;
 
     if (action.type.endsWith("/pending")) {
       storeApi.dispatch(
         addBackgroundProcess({
-          id: action.meta.requestId,
+          id: requestId,
           baseType,
           status: ProcessStatus.RUNNING,
           ...message,
@@ -135,14 +189,34 @@ export const backgroundProcessesMiddleware: Middleware = (
           ...(PROGRESS_REPORTING_TYPES.has(baseType)
             ? { progress: { ...initialSyncProgress } }
             : {}),
+          ...(UNSEEDED_PROGRESS_REPORTING_TYPES.has(baseType)
+            ? { reportsProgress: true }
+            : {}),
+          ...(isDeferred ? { isDeferred: true } : {}),
         })
       );
+      if (isDeferred) {
+        revealTimers[requestId] = setTimeout(() => {
+          delete revealTimers[requestId];
+          storeApi.dispatch(revealBackgroundProcess({ id: requestId }));
+        }, DEFERRED_ROW_DELAY_MS);
+      }
     }
 
     if (action.type.endsWith("/fulfilled")) {
-      storeApi.dispatch(removeBackgroundProcess({ id: action.meta.requestId }));
+      clearRevealTimer(requestId);
+      if (LINGERING_TYPES.has(baseType)) {
+        settleLingering(requestId);
+      } else {
+        storeApi.dispatch(removeBackgroundProcess({ id: requestId }));
+      }
     }
-    if (action.type.endsWith("/rejected")) {
+    // Deferred requests had no toast before and their callers handle failure,
+    // so they settle silently: no FAILED row, no banner.
+    if (action.type.endsWith("/rejected") && isDeferred) {
+      clearRevealTimer(requestId);
+      storeApi.dispatch(removeBackgroundProcess({ id: requestId }));
+    } else if (action.type.endsWith("/rejected")) {
       const errorMessage = action.error?.message ?? "";
       // A cancelled READ is supersession, not failure: no FAILED state, no
       // warning banner. Scoped to the cancellable read thunks so an aborted

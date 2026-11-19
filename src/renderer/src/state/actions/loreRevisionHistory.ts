@@ -12,6 +12,8 @@ import {
 import { getErrorMessage, isNotFoundError } from "@shared/loreErrors";
 import { ulid } from "ulid";
 
+import { createRowRequestCountReporter, progressRowIdFor } from "./progressRow";
+
 import type { RootState } from "../store";
 import type { LoreRevisionHistoryArgs } from "@lore-vcs/sdk/types/args";
 import type { InvokeArguments } from "@shared/invoke";
@@ -53,6 +55,9 @@ interface RevisionsHistoryRequest {
   length?: number;
   force?: boolean;
   showProgress?: boolean;
+  // See ProgressRowRequest. Unlike showProgress, leaves the revisions page's
+  // loading bar alone (revisionsSlice keys isLoadingMore on showProgress).
+  showDeferredProgress?: boolean;
   // See loreLoadRepository's `background`.
   background?: boolean;
   // Set by the page that started this read, so leaving that page cancels it.
@@ -118,8 +123,17 @@ export const loreRevisionHistory = createAsyncThunk<
     knownHashes && Object.keys(knownHashes).length > 0
   );
 
+  // A concurrent local + remote pair reads the same page and shares one toast
+  // row, which shows the higher of the two counts rather than their sum.
+  const loadedCounter = createRowRequestCountReporter(
+    thunkAPI.dispatch,
+    progressRowIdFor(request, thunkAPI.requestId),
+    "revisions"
+  );
+
   // Count entries streamed: partial result vs total failure.
   let streamedEntries = 0;
+  let loadedEntries = 0;
   let lastHash: string | undefined;
   let stoppedAtCache = false;
   let completed = false;
@@ -181,6 +195,12 @@ export const loreRevisionHistory = createAsyncThunk<
               streamedEntries++;
               const hash = event.data.revision;
               lastHash = hash;
+              // The anchor of a paged read is already loaded, so it would
+              // overcount the toast by one.
+              if (hash !== fromRevision) {
+                loadedEntries++;
+                loadedCounter?.update(loadedEntries);
+              }
               // Skip the anchor: lore emits it as the first entry, and a
               // paged read is anchored at a hash that is by definition
               // already stored — stopping on it would fetch nothing.
@@ -211,6 +231,7 @@ export const loreRevisionHistory = createAsyncThunk<
   } finally {
     unregister();
     thunkAPI.signal.removeEventListener("abort", onRtkAbort);
+    loadedCounter?.flush();
   }
 
   // A full page with no cache hit means more than `length` revisions landed

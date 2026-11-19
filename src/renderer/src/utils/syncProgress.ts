@@ -8,7 +8,16 @@ import type {
   LoreRevisionSyncProgressEventData,
 } from "@lore-vcs/sdk/types/events";
 
-export type SyncPhase = "resolving" | "discovering" | "writing" | "finishing";
+export type SyncPhase =
+  | "resolving"
+  | "discovering"
+  | "writing"
+  | "uploading"
+  | "finishing";
+
+// What a running count with no known total is counting; picks the toast's
+// "N files staged" / "N revisions loaded" wording.
+export type ProgressCountKind = "staged" | "unstaged" | "reset" | "revisions";
 
 export interface SyncProgress {
   phase: SyncPhase;
@@ -17,7 +26,15 @@ export interface SyncProgress {
   value?: number;
   filesDone?: number;
   filesTotal?: number;
+  bytesDone?: number;
+  bytesTotal?: number;
+  processed?: number;
+  countKind?: ProgressCountKind;
 }
+
+// Caps renderer dispatches (each re-renders the toast and mirrors it over IPC)
+// when several Core ticks land in one 50 ms IPC batch.
+export const PROGRESS_REPORT_INTERVAL_MS = 250;
 
 // Where a sync starts: the target revision is still being resolved, so there is
 // nothing to measure yet.
@@ -31,6 +48,7 @@ const phaseRank: Record<SyncPhase, number> = {
   resolving: 0,
   discovering: 1,
   writing: 2,
+  uploading: 2,
   finishing: 3,
 };
 
@@ -38,33 +56,47 @@ function toPercent(done: number, total: number): number {
   return Math.min(100, Math.max(0, Math.round((done / total) * 100)));
 }
 
-// Bytes describe the remaining work far better than file counts do (one 2 GB
-// asset against two thousand tiny ones), so they win whenever the SDK has a
-// byte total. Both totals can be 0 — a sync with nothing to realize — and then
-// there is no honest percentage to show.
-function realizationValue(
-  data: LoreRevisionSyncProgressEventData
+// Bytes measure remaining work better than file counts (one 2 GB asset vs
+// thousands of tiny files); with neither total there is no honest percentage.
+export function measuredPercent(
+  bytesDone: number,
+  bytesTotal: number,
+  itemsDone: number,
+  itemsTotal: number
 ): number | undefined {
-  if (data.bytesUpdateTotal > 0) {
-    return toPercent(data.bytesUpdate, data.bytesUpdateTotal);
-  }
-  const filesTotal = data.fileUpdateTotal + data.fileDeleteTotal;
-  if (filesTotal > 0) {
-    return toPercent(data.fileUpdate + data.fileDelete, filesTotal);
-  }
+  if (bytesTotal > 0) return toPercent(bytesDone, bytesTotal);
+  if (itemsTotal > 0) return toPercent(itemsDone, itemsTotal);
   return undefined;
 }
 
-function isSameProgress(a: SyncProgress, b: SyncProgress): boolean {
+function realizationValue(
+  data: LoreRevisionSyncProgressEventData
+): number | undefined {
+  return measuredPercent(
+    data.bytesUpdate,
+    data.bytesUpdateTotal,
+    data.fileUpdate + data.fileDelete,
+    data.fileUpdateTotal + data.fileDeleteTotal
+  );
+}
+
+export function isSameProgress(a: SyncProgress, b: SyncProgress): boolean {
   return (
     a.phase === b.phase &&
     a.value === b.value &&
     a.filesDone === b.filesDone &&
-    a.filesTotal === b.filesTotal
+    a.filesTotal === b.filesTotal &&
+    a.bytesDone === b.bytesDone &&
+    a.bytesTotal === b.bytesTotal &&
+    a.processed === b.processed &&
+    a.countKind === b.countKind
   );
 }
 
-function advance(current: SyncProgress, candidate: SyncProgress): SyncProgress {
+export function advance(
+  current: SyncProgress,
+  candidate: SyncProgress
+): SyncProgress {
   if (phaseRank[candidate.phase] < phaseRank[current.phase]) return current;
 
   // Within one phase a bar never retreats: realization switches between the
@@ -81,10 +113,30 @@ function advance(current: SyncProgress, candidate: SyncProgress): SyncProgress {
   if (measured.value !== undefined) next.value = measured.value;
   if (measured.filesDone !== undefined) next.filesDone = measured.filesDone;
   if (measured.filesTotal !== undefined) next.filesTotal = measured.filesTotal;
+  if (measured.bytesDone !== undefined) next.bytesDone = measured.bytesDone;
+  if (measured.bytesTotal !== undefined) next.bytesTotal = measured.bytesTotal;
+  if (measured.processed !== undefined) next.processed = measured.processed;
+  if (measured.countKind !== undefined) next.countKind = measured.countKind;
 
   // Identity doubles as the "nothing observable changed" signal, so callers can
   // use it to throttle their dispatches.
   return isSameProgress(current, next) ? current : next;
+}
+
+// Deletions write no bytes, so a byte percentage sits near 0 while files are
+// removed ("0% · 3013 of 3014 files"); count files instead.
+function deletionAwareValue(
+  data: LoreRevisionSyncProgressEventData
+): number | undefined {
+  if (data.fileDeleteTotal > 0) {
+    return measuredPercent(
+      0,
+      0,
+      data.fileUpdate + data.fileDelete,
+      data.fileUpdateTotal + data.fileDeleteTotal
+    );
+  }
+  return realizationValue(data);
 }
 
 // Folds one streamed event into the progress so far. Returns `current` itself
@@ -92,6 +144,23 @@ function advance(current: SyncProgress, candidate: SyncProgress): SyncProgress {
 export function nextSyncProgress(
   current: SyncProgress,
   event: LoreEvent
+): SyncProgress {
+  return foldSyncEvent(current, event, realizationValue);
+}
+
+// For merge, abort merge and reset; sync and branch switch keep
+// nextSyncProgress unchanged.
+export function nextDeletionAwareSyncProgress(
+  current: SyncProgress,
+  event: LoreEvent
+): SyncProgress {
+  return foldSyncEvent(current, event, deletionAwareValue);
+}
+
+function foldSyncEvent(
+  current: SyncProgress,
+  event: LoreEvent,
+  realize: (data: LoreRevisionSyncProgressEventData) => number | undefined
 ): SyncProgress {
   if (event.tag === LoreEventTag.REVISION_SYNC_TARGET) {
     return advance(current, { phase: "discovering" });
@@ -107,7 +176,7 @@ export function nextSyncProgress(
       data.discoveryComplete
         ? {
             phase: "writing",
-            value: realizationValue(data),
+            value: realize(data),
             filesDone: data.fileUpdate + data.fileDelete,
             filesTotal: data.fileUpdateTotal + data.fileDeleteTotal,
           }
@@ -124,18 +193,68 @@ export function nextSyncProgress(
   return current;
 }
 
-// One report per observable change, and none at all for an event that moves
-// nothing a user could see. The starting phase is not reported: the row is born
-// with it at the thunk's /pending (backgroundProcessesMiddleware).
+export type ProgressFold = (
+  current: SyncProgress,
+  event: LoreEvent
+) => SyncProgress;
+
+// Reports only visible changes, never the starting phase (seeded at /pending).
+// With minIntervalMs, same-phase changes inside the window are skipped.
+export function createProgressReporter(
+  fold: ProgressFold,
+  report: (progress: SyncProgress) => void,
+  minIntervalMs = 0
+): (event: LoreEvent) => void {
+  let current = initialSyncProgress;
+  let reported = initialSyncProgress;
+  let reportedAt = -Infinity;
+
+  return (event: LoreEvent) => {
+    const next = fold(current, event);
+    if (next === current) return;
+    current = next;
+    if (minIntervalMs > 0) {
+      const now = Date.now();
+      const samePhase = next.phase === reported.phase;
+      if (samePhase && now - reportedAt < minIntervalMs) return;
+      reportedAt = now;
+    }
+    reported = next;
+    report(next);
+  };
+}
+
 export function createSyncProgressReporter(
   report: (progress: SyncProgress) => void
 ): (event: LoreEvent) => void {
-  let current = initialSyncProgress;
+  return createProgressReporter(nextSyncProgress, report);
+}
 
-  return (event: LoreEvent) => {
-    const next = nextSyncProgress(current, event);
-    if (next === current) return;
-    current = next;
-    report(next);
+// Reports deltas of a growing count at most once per window, so requests
+// sharing a row can sum them; flush() sends the remainder on settle.
+export function createCountReporter(
+  report: (delta: number) => void,
+  minIntervalMs = PROGRESS_REPORT_INTERVAL_MS
+): { add: (count: number) => void; flush: () => void } {
+  let pending = 0;
+  let reportedAt = -Infinity;
+
+  const flush = () => {
+    if (pending === 0) return;
+    const delta = pending;
+    pending = 0;
+    report(delta);
+  };
+
+  return {
+    add: (count) => {
+      if (count <= 0) return;
+      pending += count;
+      const now = Date.now();
+      if (now - reportedAt < minIntervalMs) return;
+      reportedAt = now;
+      flush();
+    },
+    flush,
   };
 }

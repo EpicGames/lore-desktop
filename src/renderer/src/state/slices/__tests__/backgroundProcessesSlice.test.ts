@@ -9,11 +9,15 @@
 
 import reducer, {
   addBackgroundProcess,
+  addBackgroundProcessCount,
   clearAllProcesses,
+  dropLingeringBackgroundProcess,
   initialState,
   ProcessStatus,
   removeBackgroundProcess,
+  revealBackgroundProcess,
   setBackgroundProcessProgress,
+  setBackgroundProcessRequestCount,
 } from "../backgroundProcessesSlice";
 
 const running = (id: string, baseType = "lore/branchList") => ({
@@ -284,5 +288,239 @@ describe("backgroundProcessesSlice — progress", () => {
         requestIds: ["req-clone"],
       },
     ]);
+  });
+});
+
+describe("backgroundProcessesSlice — counts", () => {
+  const loading = (id: string, extra: Record<string, unknown> = {}) => ({
+    ...running(id, "lore/revisionHistory"),
+    messageKey: "revisions.toast.loading",
+    ...extra,
+  });
+
+  // A revisions load is a local + remote pair; both feed one row's count.
+  it("sums counts from every request on a collapsed row", () => {
+    let state = add(initialState, loading("req-local"), loading("req-remote"));
+    state = reducer(
+      state,
+      addBackgroundProcessCount({
+        id: "req-local",
+        delta: 25,
+        countKind: "revisions",
+      })
+    );
+    state = reducer(
+      state,
+      addBackgroundProcessCount({
+        id: "req-remote",
+        delta: 10,
+        countKind: "revisions",
+      })
+    );
+
+    expect(state.processes).toHaveLength(1);
+    expect(state.processes[0].progress).toEqual({
+      phase: "writing",
+      processed: 35,
+      countKind: "revisions",
+    });
+  });
+
+  it("keeps collapsing counting rows once they carry progress", () => {
+    let state = add(initialState, loading("req-1"));
+    state = reducer(
+      state,
+      addBackgroundProcessCount({
+        id: "req-1",
+        delta: 5,
+        countKind: "revisions",
+      })
+    );
+    state = add(state, loading("req-2"));
+
+    expect(state.processes.map((process) => process.requestIds)).toEqual([
+      ["req-1", "req-2"],
+    ]);
+  });
+
+  // An inner stage counts into its commit's row, then the commit's own
+  // progress takes over; a different kind of count must not add to it.
+  it("starts over for a different kind of count", () => {
+    const committing = {
+      ...running("req-commit", "lore/revisionCommit"),
+      reportsProgress: true,
+    };
+    let state = add(initialState, committing);
+    state = reducer(
+      state,
+      addBackgroundProcessCount({
+        id: "req-commit",
+        delta: 4,
+        countKind: "staged",
+      })
+    );
+    state = reducer(
+      state,
+      addBackgroundProcessCount({
+        id: "req-commit",
+        delta: 1,
+        countKind: "unstaged",
+      })
+    );
+
+    expect(state.processes[0].progress).toEqual({
+      phase: "writing",
+      processed: 1,
+      countKind: "unstaged",
+    });
+  });
+
+  it("ignores a count for a request no row stands for", () => {
+    const state = add(initialState, loading("req-1"));
+
+    expect(
+      reducer(
+        state,
+        addBackgroundProcessCount({
+          id: "req-unknown",
+          delta: 1,
+          countKind: "revisions",
+        })
+      )
+    ).toEqual(state);
+  });
+
+  it("never collapses rows that will report their own progress", () => {
+    const pushing = (id: string) => ({
+      ...running(id, "lore/branchPush"),
+      reportsProgress: true,
+    });
+
+    const state = add(initialState, pushing("req-1"), pushing("req-2"));
+
+    expect(state.processes).toHaveLength(2);
+  });
+});
+
+describe("backgroundProcessesSlice — deferred rows", () => {
+  const loading = (id: string, isDeferred?: boolean) => ({
+    ...running(id, "lore/revisionHistory"),
+    ...(isDeferred ? { isDeferred } : {}),
+  });
+
+  it("reveals a deferred row by any of its requestIds", () => {
+    const state = add(initialState, loading("req-1", true));
+
+    expect(state.processes[0].isDeferred).toBe(true);
+    expect(
+      reducer(state, revealBackgroundProcess({ id: "req-1" })).processes[0]
+        .isDeferred
+    ).toBeUndefined();
+  });
+
+  // The remote read of a revisions pair is shown right away today; joining
+  // the deferred local read's row must not hide it.
+  it("reveals a deferred row when an immediate request joins it", () => {
+    const state = add(
+      initialState,
+      loading("req-local", true),
+      loading("req-remote")
+    );
+
+    expect(state.processes).toHaveLength(1);
+    expect(state.processes[0].isDeferred).toBeUndefined();
+  });
+
+  it("keeps a visible row visible when a deferred request joins it", () => {
+    const state = add(
+      initialState,
+      loading("req-remote"),
+      loading("req-local", true)
+    );
+
+    expect(state.processes[0].isDeferred).toBeUndefined();
+  });
+
+  it("ignores a reveal for a row that has already gone", () => {
+    expect(
+      reducer(initialState, revealBackgroundProcess({ id: "req-gone" }))
+    ).toEqual(initialState);
+  });
+});
+
+describe("backgroundProcessesSlice — lingering rows", () => {
+  const loading = (id: string) => running(id, "lore/revisionHistory");
+
+  it("keeps a row whose last request settled when asked to linger", () => {
+    let state = add(initialState, loading("req-1"));
+    state = reducer(
+      state,
+      removeBackgroundProcess({ id: "req-1", linger: true })
+    );
+
+    expect(state.processes).toHaveLength(1);
+    expect(state.processes[0].isLingering).toBe(true);
+    expect(state.processes[0].requestIds).toEqual([]);
+  });
+
+  it("does not linger while other requests still hold the row", () => {
+    let state = add(initialState, loading("req-1"), loading("req-2"));
+    state = reducer(
+      state,
+      removeBackgroundProcess({ id: "req-1", linger: true })
+    );
+
+    expect(state.processes[0].isLingering).toBeUndefined();
+  });
+
+  it("hands a lingering row to the next request with a fresh count", () => {
+    let state = add(initialState, loading("req-1"));
+    state = reducer(
+      state,
+      setBackgroundProcessRequestCount({
+        id: "req-1",
+        count: 25,
+        countKind: "revisions",
+      })
+    );
+    state = reducer(
+      state,
+      removeBackgroundProcess({ id: "req-1", linger: true })
+    );
+    state = add(state, loading("req-2"));
+
+    expect(state.processes).toHaveLength(1);
+    expect(state.processes[0].id).toBe("req-1");
+    expect(state.processes[0].requestIds).toEqual(["req-2"]);
+    expect(state.processes[0].isLingering).toBeUndefined();
+    expect(state.processes[0].progress).toBeUndefined();
+    expect(state.processes[0].requestCounts).toBeUndefined();
+  });
+
+  it("drops a lingering row, but not one a new request picked up", () => {
+    let state = add(initialState, loading("req-1"));
+    state = reducer(
+      state,
+      removeBackgroundProcess({ id: "req-1", linger: true })
+    );
+    const pickedUp = add(state, loading("req-2"));
+
+    expect(
+      reducer(state, dropLingeringBackgroundProcess({ rowId: "req-1" }))
+        .processes
+    ).toEqual([]);
+    expect(
+      reducer(pickedUp, dropLingeringBackgroundProcess({ rowId: "req-1" }))
+        .processes
+    ).toHaveLength(1);
+  });
+
+  it("removes without lingering by default", () => {
+    const state = reducer(
+      add(initialState, loading("req-1")),
+      removeBackgroundProcess({ id: "req-1" })
+    );
+
+    expect(state.processes).toEqual([]);
   });
 });

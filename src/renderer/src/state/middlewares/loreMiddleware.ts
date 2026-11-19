@@ -3,6 +3,11 @@
 
 import { LoreEventTag } from "@lore-vcs/sdk/types/enums";
 import { subscribeGlobalBatch } from "@renderer/utils/loreEventDispatcher";
+import { cloneProgress } from "@renderer/utils/operationProgress";
+import {
+  isSameProgress,
+  PROGRESS_REPORT_INTERVAL_MS,
+} from "@renderer/utils/syncProgress";
 
 import { setBackgroundProcessProgress } from "../slices/backgroundProcessesSlice";
 import {
@@ -26,6 +31,7 @@ import type {
   LoreRevisionHistoryEntryEventData,
 } from "@lore-vcs/sdk/types/events";
 import type { Middleware, MiddlewareAPI } from "@reduxjs/toolkit";
+import type { SyncProgress } from "@renderer/utils/syncProgress";
 
 // Keyed by commandId (user/runtime-controlled ulid) — Object.create(null)
 // prevents a commandId like "__proto__" from corrupting these lookups.
@@ -43,10 +49,9 @@ const branchSwitchState: {
   };
 } = Object.create(null);
 
-// Batches land every 50ms; each progress dispatch re-renders the toast and
-// mirrors it to the console over IPC, so cap a long clone well below that.
-const CLONE_PROGRESS_INTERVAL_MS = 250;
 const lastCloneProgressAt: { [commandId: string]: number } =
+  Object.create(null);
+const lastCloneProgress: { [commandId: string]: SyncProgress } =
   Object.create(null);
 
 export const loreMiddleware: Middleware =
@@ -58,6 +63,7 @@ export const loreMiddleware: Middleware =
       delete partialRevisionEntries[commandId];
       delete branchSwitchState[commandId];
       delete lastCloneProgressAt[commandId];
+      delete lastCloneProgress[commandId];
     });
 
     // One batch = one IPC flush for one command. High-volume streams fold into
@@ -210,25 +216,19 @@ export const loreMiddleware: Middleware =
         ?.progressRequestId;
       if (latestCloneProgress && progressRequestId) {
         const now = Date.now();
+        const progress = cloneProgress(latestCloneProgress.data.count);
+        const previous = lastCloneProgress[commandId];
+        // Core keeps ticking during a large download with nothing visible
+        // changing; skipping repeats saves a toast render and console IPC each.
         if (
+          !(previous && isSameProgress(previous, progress)) &&
           now - (lastCloneProgressAt[commandId] ?? 0) >=
-          CLONE_PROGRESS_INTERVAL_MS
+            PROGRESS_REPORT_INTERVAL_MS
         ) {
           lastCloneProgressAt[commandId] = now;
-          const { fileComplete, fileCount } = latestCloneProgress.data.count;
+          lastCloneProgress[commandId] = progress;
           storeApi.dispatch(
-            setBackgroundProcessProgress({
-              id: progressRequestId,
-              progress: {
-                phase: "writing",
-                value:
-                  fileCount > 0
-                    ? Math.round((fileComplete / fileCount) * 100)
-                    : undefined,
-                filesDone: fileComplete,
-                filesTotal: fileCount,
-              },
-            })
+            setBackgroundProcessProgress({ id: progressRequestId, progress })
           );
         }
       }

@@ -9,10 +9,17 @@
 //
 // @vitest-environment jsdom
 
+import { configureStore } from "@reduxjs/toolkit";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { ProcessStatus } from "../../slices/backgroundProcessesSlice";
-import { backgroundProcessesMiddleware } from "../backgroundProcessesMiddleware";
+import backgroundProcessesReducer, {
+  ProcessStatus,
+} from "../../slices/backgroundProcessesSlice";
+import {
+  backgroundProcessesMiddleware,
+  DEFERRED_ROW_DELAY_MS,
+  ROW_LINGER_MS,
+} from "../backgroundProcessesMiddleware";
 
 import type { AppDispatch, RootState } from "../../store";
 import type { MiddlewareAPI } from "@reduxjs/toolkit";
@@ -21,7 +28,9 @@ const setup = () => {
   const dispatch = vi.fn();
   const storeApi = {
     dispatch,
-    getState: vi.fn(() => ({}) as RootState),
+    getState: vi.fn(
+      () => ({ backgroundProcesses: { processes: [] } }) as unknown as RootState
+    ),
   } as unknown as MiddlewareAPI<AppDispatch, RootState>;
   const invoke = backgroundProcessesMiddleware(storeApi)(vi.fn((a) => a));
   return { dispatch, invoke };
@@ -161,5 +170,161 @@ describe("backgroundProcessesMiddleware — clone label", () => {
     const row = addedRow(dispatch);
     expect(row.messageKey).toBe("clone.toast.cloning");
     expect(row.messageParams).toBeUndefined();
+  });
+});
+
+describe("backgroundProcessesMiddleware — deferred rows", () => {
+  const action = (
+    type: string,
+    phase: "pending" | "fulfilled" | "rejected",
+    arg: Record<string, unknown>,
+    requestId = "req-1"
+  ) => ({
+    type: `${type}/${phase}`,
+    meta: { requestId, arg },
+    ...(phase === "rejected"
+      ? { error: { name: "Error", message: "boom" } }
+      : {}),
+  });
+
+  const dispatchedOf = (dispatch: ReturnType<typeof vi.fn>, name: string) =>
+    dispatch.mock.calls
+      .map(([dispatched]) => dispatched)
+      .filter((dispatched) => dispatched?.type?.includes(name));
+
+  const deferred = { showDeferredProgress: true };
+
+  it("adds a hidden row and reveals it once the delay has passed", async () => {
+    const { dispatch, invoke } = setup();
+
+    await invoke(action("lore/revisionHistory", "pending", deferred));
+
+    expect(
+      dispatchedOf(dispatch, "addBackgroundProcess")[0].payload
+    ).toMatchObject({ isDeferred: true });
+    vi.advanceTimersByTime(DEFERRED_ROW_DELAY_MS - 1);
+    expect(dispatchedOf(dispatch, "revealBackgroundProcess")).toEqual([]);
+    vi.advanceTimersByTime(1);
+    expect(
+      dispatchedOf(dispatch, "revealBackgroundProcess").map((a) => a.payload)
+    ).toEqual([{ id: "req-1" }]);
+  });
+
+  it("never reveals a row whose operation finished within the delay", async () => {
+    const { dispatch, invoke } = setup();
+
+    await invoke(action("lore/revisionHistory", "pending", deferred));
+    await invoke(action("lore/revisionHistory", "fulfilled", deferred));
+    vi.runAllTimers();
+
+    expect(dispatchedOf(dispatch, "revealBackgroundProcess")).toEqual([]);
+    expect(dispatchedOf(dispatch, "removeBackgroundProcess")).toHaveLength(1);
+  });
+
+  // Deferred reads ran with no toast before, and their callers handle the
+  // failure; a new FAILED row and banner would be new error noise.
+  it("settles a failed deferred request silently", async () => {
+    const { dispatch, invoke } = setup();
+
+    await invoke(action("lore/revisionHistory", "pending", deferred));
+    await invoke(action("lore/revisionHistory", "rejected", deferred));
+    vi.runAllTimers();
+
+    expect(dispatchedFailures(dispatch)).toEqual([]);
+    expect(dispatchedBanners(dispatch)).toEqual([]);
+    expect(dispatchedOf(dispatch, "revealBackgroundProcess")).toEqual([]);
+  });
+
+  it("shows a showProgress row right away, even with the deferred flag", async () => {
+    const { dispatch, invoke } = setup();
+
+    await invoke(
+      action("lore/revisionHistory", "pending", {
+        showProgress: true,
+        showDeferredProgress: true,
+      })
+    );
+
+    const row = dispatchedOf(dispatch, "addBackgroundProcess")[0].payload;
+    expect(row.isDeferred).toBeUndefined();
+  });
+
+  it("adds no row for a request asking for neither", async () => {
+    const { dispatch, invoke } = setup();
+
+    await invoke(action("lore/revisionHistory", "pending", {}));
+
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "lore/revisionCommit",
+    "lore/branchPush",
+    "lore/branchMerge",
+    "lore/branchMergeAbort",
+    "lore/fileReset",
+  ])("marks a %s row as reporting its own progress, unseeded", async (type) => {
+    const { dispatch, invoke } = setup();
+
+    await invoke(action(type, "pending", { showProgress: true }));
+
+    const row = dispatchedOf(dispatch, "addBackgroundProcess")[0].payload;
+    expect(row.reportsProgress).toBe(true);
+    expect(row.progress).toBeUndefined();
+  });
+});
+
+describe("backgroundProcessesMiddleware — lingering revisions rows", () => {
+  // A real store, so the middleware can see which row a request settles.
+  const makeStore = () =>
+    configureStore({
+      reducer: { backgroundProcesses: backgroundProcessesReducer },
+      middleware: (getDefaultMiddleware) =>
+        getDefaultMiddleware({ serializableCheck: false }).concat(
+          backgroundProcessesMiddleware
+        ),
+    });
+
+  const thunkAction = (
+    type: string,
+    phase: "pending" | "fulfilled",
+    requestId: string
+  ) => ({
+    type: `${type}/${phase}`,
+    meta: { requestId, arg: { showProgress: true } },
+  });
+
+  it("keeps a settled revisions row for ROW_LINGER_MS, then drops it", () => {
+    const store = makeStore();
+    store.dispatch(thunkAction("lore/revisionHistory", "pending", "req-1"));
+    store.dispatch(thunkAction("lore/revisionHistory", "fulfilled", "req-1"));
+
+    expect(store.getState().backgroundProcesses.processes).toHaveLength(1);
+    vi.advanceTimersByTime(ROW_LINGER_MS);
+    expect(store.getState().backgroundProcesses.processes).toEqual([]);
+  });
+
+  // The row lingers, is picked up, and lingers again; the first timer must
+  // not cut the second linger short.
+  it("restarts the linger when a picked-up row settles again", () => {
+    const store = makeStore();
+    store.dispatch(thunkAction("lore/revisionHistory", "pending", "req-1"));
+    store.dispatch(thunkAction("lore/revisionHistory", "fulfilled", "req-1"));
+    vi.advanceTimersByTime(ROW_LINGER_MS - 100);
+    store.dispatch(thunkAction("lore/revisionHistory", "pending", "req-2"));
+    store.dispatch(thunkAction("lore/revisionHistory", "fulfilled", "req-2"));
+
+    vi.advanceTimersByTime(200);
+    expect(store.getState().backgroundProcesses.processes).toHaveLength(1);
+    vi.advanceTimersByTime(ROW_LINGER_MS);
+    expect(store.getState().backgroundProcesses.processes).toEqual([]);
+  });
+
+  it("does not linger other operations", () => {
+    const store = makeStore();
+    store.dispatch(thunkAction("lore/branchList", "pending", "req-1"));
+    store.dispatch(thunkAction("lore/branchList", "fulfilled", "req-1"));
+
+    expect(store.getState().backgroundProcesses.processes).toEqual([]);
   });
 });

@@ -107,6 +107,7 @@ describe("loreBranchCreate", () => {
       repositoryId: "repo-1",
       repositoryPath: REPOSITORY_PATH,
       branch: "main",
+      showDeferredProgress: true,
     });
     expect(order).toEqual(["switch", "create"]);
     const { args } = awaitLoreInvokeMock.mock.calls[0][0];

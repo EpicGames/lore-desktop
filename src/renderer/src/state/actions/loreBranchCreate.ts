@@ -47,6 +47,8 @@ export const loreBranchCreate = createAsyncThunk<
           repositoryId: repositoryId,
           repositoryPath,
           branch: baseBranch,
+          // Switching to the base can be a full sync; only toast it if long.
+          showDeferredProgress: true,
         })
       ).unwrap();
     }

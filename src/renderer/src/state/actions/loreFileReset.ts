@@ -5,12 +5,14 @@ import { LoreFileAction } from "@lore-vcs/sdk/types/enums";
 import { createAsyncThunk } from "@reduxjs/toolkit";
 import { awaitLoreInvoke } from "@renderer/utils/awaitLoreInvoke";
 import { hashRepositoryPath } from "@renderer/utils/hashRepositoryPath";
+import { nextResetProgress } from "@renderer/utils/operationProgress";
 import { removeTempFiles } from "@renderer/utils/removeTempFiles";
 import { toForwardSlashes } from "@renderer/utils/toForwardSlashes";
 import { toRepositoryRelativePath } from "@renderer/utils/toRepositoryRelativePaths";
 import { ulid } from "ulid";
 
 import { loreFileUnstage } from "./loreFileUnstage";
+import { createRowProgressReporter, progressRowIdFor } from "./progressRow";
 
 import type { RootState } from "../store";
 import type { LoreFileResetArgs } from "@lore-vcs/sdk/types/args";
@@ -32,7 +34,7 @@ export const loreFileReset = createAsyncThunk<
   "lore/fileReset",
   async (
     { repositoryPath, paths, repositoryId, showProgress },
-    { getState, dispatch }
+    { getState, dispatch, requestId }
   ) => {
     const state = getState() as RootState;
     const repository =
@@ -96,6 +98,11 @@ export const loreFileReset = createAsyncThunk<
 
     // Then reset
     await awaitLoreInvoke<LoreFileResetArgs>({
+      onEvent: createRowProgressReporter(
+        dispatch,
+        progressRowIdFor({ showProgress }, requestId),
+        nextResetProgress
+      ),
       args: {
         commandId: ulid(),
         loreLibCall: "fileReset",

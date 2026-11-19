@@ -12,17 +12,24 @@ import {
   zIndexes,
 } from "@epicgames/eds-react";
 import { useAppDispatch, useAppSelector } from "@renderer/state/hooks";
+import { visibleBackgroundProcessesSelector } from "@renderer/state/selectors/visibleBackgroundProcessesSelector";
 import {
   ProcessStatus,
   setExpanded,
 } from "@renderer/state/slices/backgroundProcessesSlice";
 import { spacing } from "@renderer/theme/spacing";
 import { cancelClone } from "@renderer/utils/cloneCancellation";
+import { formatFileSize } from "@renderer/utils/formatFileSize";
 import { memo, useCallback, useEffect } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { CssProps } from "@renderer/theme/styles";
-import type { SyncPhase } from "@renderer/utils/syncProgress";
+import type {
+  ProgressCountKind,
+  SyncPhase,
+  SyncProgress,
+} from "@renderer/utils/syncProgress";
+import type { TFunction } from "i18next";
 
 const containerStyle: CssProps = {
   position: "absolute",
@@ -70,8 +77,40 @@ const phaseMessageKeys: Record<SyncPhase, string> = {
   resolving: "toast.progress.resolving",
   discovering: "toast.progress.discovering",
   writing: "toast.progress.writing",
+  uploading: "toast.progress.uploading",
   finishing: "toast.progress.finishing",
 };
+
+const countMessageKeys: Record<ProgressCountKind, string> = {
+  staged: "toast.progress.staged",
+  unstaged: "toast.progress.unstaged",
+  reset: "toast.progress.reset",
+  revisions: "toast.progress.revisions",
+};
+
+function progressDetail(progress: SyncProgress, t: TFunction): string {
+  const isMeasuring =
+    progress.phase === "writing" || progress.phase === "uploading";
+  // Bytes first: when there is a byte total the bar is measured in bytes too.
+  if (isMeasuring && progress.bytesTotal) {
+    return t("toast.progress.bytes", {
+      done: formatFileSize(progress.bytesDone ?? 0),
+      total: formatFileSize(progress.bytesTotal),
+    });
+  }
+  if (isMeasuring && progress.filesTotal) {
+    return t("toast.progress.files", {
+      done: progress.filesDone ?? 0,
+      total: progress.filesTotal,
+    });
+  }
+  if (progress.processed !== undefined && progress.countKind) {
+    return t(countMessageKeys[progress.countKind], {
+      count: progress.processed,
+    });
+  }
+  return t(phaseMessageKeys[progress.phase]);
+}
 
 // The FAILED row fills its bar to signal the end of the operation, not 100% of
 // anything; suppressing the formatter keeps "100%" off it.
@@ -134,9 +173,7 @@ export const BackgroundProcessesToastConnected = () => {
   const isExpanded = useAppSelector(
     (state) => state.backgroundProcesses.isExpanded
   );
-  const processes = useAppSelector(
-    (state) => state.backgroundProcesses.processes
-  );
+  const processes = useAppSelector(visibleBackgroundProcessesSelector);
 
   useEffect(() => {
     const unsubscribe = window.api.onSetProcessMonitorExpanded(
@@ -185,12 +222,7 @@ export const BackgroundProcessesToastConnected = () => {
             ) : null}
             {progress ? (
               <Text css={progressDetailStyle} variant="uiSM" color="secondary">
-                {progress.phase === "writing" && progress.filesTotal
-                  ? t("toast.progress.files", {
-                      done: progress.filesDone ?? 0,
-                      total: progress.filesTotal,
-                    })
-                  : t(phaseMessageKeys[progress.phase])}
+                {progressDetail(progress, t)}
               </Text>
             ) : null}
             {isFailed ? (

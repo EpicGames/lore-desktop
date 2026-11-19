@@ -55,6 +55,8 @@ export const ReloadRevisionsButtonConnected = () => {
           repositoryId,
           branch: selectedBranchId,
           force: true,
+          // Toast only if slow; see RevisionsHistoryConnected.
+          showDeferredProgress: true,
           // Only this branch's own revisions, not inherited parent ancestry.
           onlyBranch: true,
           surface: "revisionsPage",

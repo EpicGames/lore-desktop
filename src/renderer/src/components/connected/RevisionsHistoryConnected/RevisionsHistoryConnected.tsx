@@ -205,6 +205,9 @@ export const RevisionsHistoryConnected = ({
           // Bypass the renderer-side result cache so entries re-stream and
           // repopulate the stale bucket (in-flight dedup still applies).
           force: true,
+          // Toast only, and only if slow: local reads are usually instant,
+          // and the page's loading bar stays reserved for the remote read.
+          showDeferredProgress: true,
           surface: "revisionsPage",
         })
       ),
@@ -280,6 +283,7 @@ export const RevisionsHistoryConnected = ({
         path: repo.repositoryPath,
         fromRevision,
         force: true,
+        showDeferredProgress: true,
         onlyBranch: true,
         surface: "revisionsPage",
       })
