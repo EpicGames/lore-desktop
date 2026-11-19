@@ -66,6 +66,27 @@ describe("isCallerRelevantEvent", () => {
     ).toBe(true);
   });
 
+  // repositoryLockAlertMiddleware turns this into the "repository locked" banner.
+  it("keeps the WARN LOG Lore emits while blocked on a repository lock", () => {
+    expect(
+      isCallerRelevantEvent(
+        makeLog(
+          LoreLogLevel.WARN,
+          'Still waiting for lock "/repo/.lore/immutable/lock" held by another process after 5 seconds',
+          "lore_base::fs::lock"
+        )
+      )
+    ).toBe(true);
+  });
+
+  it("drops other lore_base::fs::lock LOGs", () => {
+    expect(
+      isCallerRelevantEvent(
+        makeLog(LoreLogLevel.DEBUG, "acquired lock", "lore_base::fs::lock")
+      )
+    ).toBe(false);
+  });
+
   it("drops an unrelated lorecore::error LOG", () => {
     expect(
       isCallerRelevantEvent(

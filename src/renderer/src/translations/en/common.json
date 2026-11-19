@@ -264,6 +264,7 @@
   "backgroundRefresh.banner.stale": "Repository data may be stale — retry",
   "backgroundRefresh.banner.signedOut": "You're signed out, so repository data can't refresh.",
   "backgroundRefresh.banner.signIn": "Sign in",
+  "repositoryLock.banner.waiting": "The repository is locked by another Lore process. Waiting for it to finish…",
   "repository.markDirty.error": "Error marking files dirty",
   "conflicts.tag_one": "{{count}} conflict",
   "conflicts.tag_other": "{{count}} conflicts",

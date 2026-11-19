@@ -33,6 +33,7 @@ import { repoLastUpdatedMiddleware } from "./middlewares/repoLastUpdatedMiddlewa
 import { repositoryCreatorResolverMiddleware } from "./middlewares/repositoryCreatorResolverMiddleware";
 import { repositoryFsMiddleware } from "./middlewares/repositoryFsMiddleware";
 import { repositoryImportAlertMiddleware } from "./middlewares/repositoryImportAlertMiddleware";
+import { repositoryLockAlertMiddleware } from "./middlewares/repositoryLockAlertMiddleware";
 import { repositoryMetaMiddleware } from "./middlewares/repositoryMetaMiddleware";
 import { repoSwitchMiddleware } from "./middlewares/repoSwitchMiddleware";
 import { revisionsNavigationMiddleware } from "./middlewares/revisionsNavigationMiddleware";
@@ -224,6 +225,7 @@ export const store = configureStore({
         backgroundProcessesMiddleware,
         backgroundFailureMiddleware,
         signedOutAlertMiddleware,
+        repositoryLockAlertMiddleware,
         conflictAlertMiddleware,
         conflictBranchTrackingMiddleware,
         conflictFileWriteMiddleware,
