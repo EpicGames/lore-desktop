@@ -5,10 +5,8 @@ import { Tag, Text } from "@epicgames/eds-react";
 import { BranchesListConnected } from "@renderer/components/connected/BranchesListConnected";
 import { NewBranchButtonConnected } from "@renderer/components/connected/NewBranchButtonConnected";
 import { ReloadBranchesButtonConnected } from "@renderer/components/connected/ReloadBranchesButtonConnected";
-import { LoadingProgressBar } from "@renderer/components/LoadingProgressBar";
 import { repositoryContentStyle } from "@renderer/layouts/RepositoryRouteLayout";
 import { useAppSelector } from "@renderer/state/hooks";
-import { branchesIsListingSelector } from "@renderer/state/selectors/branchesIsListingSelector";
 import { lastLoadedRepositoryCombinedBranchesSelector } from "@renderer/state/selectors/lastLoadedRepositoryCombinedBranches";
 import { lastLoadedRepositorySelectedBranchSelector } from "@renderer/state/selectors/lastLoadedRepositorySelectedBranchSelector";
 import { spacing } from "@renderer/theme/spacing";
@@ -32,11 +30,6 @@ const branchesHeaderWrapperStyle: CssProps = {
 const branchesListWrapperStyle: CssProps = {
   flexGrow: 1,
 };
-const branchesLoadingCtaWrapperStyle: CssProps = {
-  position: "sticky",
-  bottom: 0,
-};
-const branchesProgressStyle = { padding: spacing(0, 2) };
 
 export const RepositoryBranchesPage = () => {
   const { t } = useTranslation();
@@ -47,7 +40,6 @@ export const RepositoryBranchesPage = () => {
   const currentBranch = useAppSelector(
     lastLoadedRepositorySelectedBranchSelector
   );
-  const isListing = useAppSelector(branchesIsListingSelector);
   const branches = useAppSelector(lastLoadedRepositoryCombinedBranchesSelector);
 
   const contentStyle = useMemo(
@@ -71,14 +63,6 @@ export const RepositoryBranchesPage = () => {
           scrollElement={scrollElement}
           currentBranch={currentBranch}
         />
-      </div>
-      <div css={branchesLoadingCtaWrapperStyle}>
-        {isListing && (
-          <LoadingProgressBar
-            ariaLabel="Loading branches"
-            wrapperCss={branchesProgressStyle}
-          />
-        )}
       </div>
       <Outlet />
     </div>

@@ -1,15 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
-import { Text, themeVars } from "@epicgames/eds-react";
+import { Text } from "@epicgames/eds-react";
 import { ReloadRevisionsButtonConnected } from "@renderer/components/connected/ReloadRevisionsButtonConnected";
 import { RevisionsBranchSelectorConnected } from "@renderer/components/connected/RevisionsBranchSelectorConnected";
 import { RevisionsHistoryConnected } from "@renderer/components/connected/RevisionsHistoryConnected";
-import { LoadingProgressBar } from "@renderer/components/LoadingProgressBar";
 import { REVISIONS_CONTAINER_NAME } from "@renderer/components/RevisionHistoryItem/revisionGridColumns";
 import { repositoryContentStyle } from "@renderer/layouts/RepositoryRouteLayout";
-import { useAppSelector } from "@renderer/state/hooks";
-import { revisionsIsLoadingMoreSelector } from "@renderer/state/selectors/revisionsIsLoadingMoreSelector";
 import { spacing } from "@renderer/theme/spacing";
 import { alignedItemsWithSpacingStyle } from "@renderer/theme/styles";
 import { useState } from "react";
@@ -40,23 +37,16 @@ const revisionsScrollAreaStyle: CssProps = {
   overflowX: "hidden",
   margin: spacing(0, 4),
 };
-const revisionsHistoryCtaWrapperStyle: CssProps = {
-  position: "sticky",
-  bottom: 0,
-  backgroundColor: themeVars.color.background.default,
-};
 const revisionsHeaderFiltersStyle: CssProps = {
   display: "inline-block",
   margin: spacing(2, 0),
 };
-const revisionsProgressStyle = { padding: spacing(0, 2, 0, 11) };
 
 export const RepositoryRevisionsPage = () => {
   const { t } = useTranslation();
   const [scrollElement, setScrollElement] = useState<HTMLDivElement | null>(
     null
   );
-  const isLoadingMore = useAppSelector(revisionsIsLoadingMoreSelector);
 
   return (
     <div css={pageStyle}>
@@ -71,14 +61,6 @@ export const RepositoryRevisionsPage = () => {
       </header>
       <div ref={setScrollElement} css={revisionsScrollAreaStyle}>
         <RevisionsHistoryConnected scrollElement={scrollElement} />
-        <div css={revisionsHistoryCtaWrapperStyle}>
-          {isLoadingMore && (
-            <LoadingProgressBar
-              ariaLabel="Loading more revisions"
-              wrapperCss={revisionsProgressStyle}
-            />
-          )}
-        </div>
       </div>
     </div>
   );
