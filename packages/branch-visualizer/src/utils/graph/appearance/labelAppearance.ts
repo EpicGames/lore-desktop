@@ -59,7 +59,7 @@ export const resolveLabelAppearance = (
   const isRevealedArchived = label.branchId in ctx.revealedArchivedBranchIds;
   const displayedName = isCreatorPending(entry.branch, ctx.users)
     ? ELLIPSIS
-    : kind === "floating" && isRevealedArchived
+    : isRevealedArchived
       ? ctx.t("archive.displayName", { name: label.branchName })
       : label.branchName;
   const showSyncedCheck =

@@ -64,7 +64,7 @@ describe("createAppearanceCache", () => {
       archivedPermanent &&
         "displayedName" in archivedPermanent &&
         archivedPermanent.displayedName
-    ).toBe("old-archived");
+    ).toBe("archived_old-archived");
 
     const floating = cache.get("label", cases.labels.revealedArchivedRegular);
     expect(floating?.displayedName).toBe("archived_old-archived");

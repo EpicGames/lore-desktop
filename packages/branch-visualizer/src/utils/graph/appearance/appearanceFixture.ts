@@ -668,7 +668,7 @@ export const buildAppearanceFixture = () => {
       ),
       [cases.permanentLabel]: label("feature-t", FEATURE_T_HEX),
       [cases.permanentLabelArchived]: label(
-        "old-archived",
+        "archived_old-archived",
         ARCHIVED_LINEAGE_HEX,
         { isRevealedArchived: true }
       ),

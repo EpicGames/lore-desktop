@@ -50,12 +50,12 @@ describe("resolveLabelAppearance", () => {
     return resolveLabelAppearance(node, context, "permanent");
   };
 
-  it("floating revealed-archive label is localised, permanent one is not; personal-other's floating label carries the pending-creator ellipsis and feature-t's labels show its name; revealed-archived personal label has no contrast text", () => {
+  it("floating and permanent revealed-archive labels are both localised; personal-other's floating label carries the pending-creator ellipsis and feature-t's labels show its name; revealed-archived personal label has no contrast text", () => {
     expect(floating(cases.labels.revealedArchivedRegular)?.displayedName).toBe(
       "archived_old-archived"
     );
     expect(permanent(cases.permanentLabelArchived)?.displayedName).toBe(
-      "old-archived"
+      "archived_old-archived"
     );
     expect(floating(cases.labels.otherPersonal)?.displayedName).toBe("…");
     expect(permanent(cases.permanentLabelPendingCreator)?.displayedName).toBe(
