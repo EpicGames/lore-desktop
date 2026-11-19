@@ -73,6 +73,7 @@ const initialState: IInitialStateType = {
   revealedArchivedBranchIds: [],
   pendingVisibleArchivedBranchIds: [],
   hiddenArchivedParents: {},
+  layoutAnchorNodeId: null,
 };
 
 const createMockArchivedBranchListEntry = (
@@ -643,6 +644,34 @@ describe("branchesSlice", () => {
   });
 
   describe("revealArchivedBranches", () => {
+    it("Should set layoutAnchorNodeId when the payload carries an anchorNodeId", () => {
+      branchesSliceTester(
+        initialState,
+        revealArchivedBranches({
+          branchIds: ["archived-1"],
+          anchorNodeId: "rev-2",
+        }),
+        {
+          ...initialState,
+          revealedArchivedBranchIds: ["archived-1"],
+          layoutAnchorNodeId: "rev-2",
+        }
+      );
+    });
+
+    it("Should leave layoutAnchorNodeId as it was when the payload has no anchorNodeId", () => {
+      const anchor = "rev-2";
+      branchesSliceTester(
+        { ...initialState, layoutAnchorNodeId: anchor },
+        revealArchivedBranches({ branchIds: ["archived-1"] }),
+        {
+          ...initialState,
+          revealedArchivedBranchIds: ["archived-1"],
+          layoutAnchorNodeId: anchor,
+        }
+      );
+    });
+
     it("Should add a single id to R when R is empty", () => {
       branchesSliceTester(
         initialState,
@@ -716,6 +745,17 @@ describe("branchesSlice", () => {
   });
 
   describe("hideArchivedBranches", () => {
+    it("Should set layoutAnchorNodeId when the payload carries an anchorNodeId", () => {
+      branchesSliceTester(
+        { ...initialState, revealedArchivedBranchIds: ["archived-1"] },
+        hideArchivedBranches({
+          branchIds: ["archived-1"],
+          anchorNodeId: "rev-2",
+        }),
+        { ...initialState, layoutAnchorNodeId: "rev-2" }
+      );
+    });
+
     it("Should remove a single id from R", () => {
       const stateWithR: IInitialStateType = {
         ...initialState,

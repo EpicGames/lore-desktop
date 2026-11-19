@@ -3,7 +3,6 @@
 
 import { useEffect, useMemo, useRef } from "react";
 
-import { GraphNodeType } from "../../types/types";
 import { buildGraphLayout } from "../graph/graphLayout";
 import { recordGraphLayoutBuilt } from "../revisionFetchTelemetry";
 
@@ -21,7 +20,8 @@ export const useStableGraphLayout = (
   revealedArchivedBranchIds?: string[],
   syncedBranchId?: string | null,
   currentRevisionId?: string | null,
-  reuseLanes = false
+  reuseLanes = false,
+  layoutAnchorNodeId: string | null = null
 ) => {
   const previousPositionsRef = useRef<Record<string, number>>({});
 
@@ -37,7 +37,7 @@ export const useStableGraphLayout = (
       revealedArchivedBranchIds,
       syncedBranchId ?? null,
       currentRevisionId ?? null,
-      { reuseLanes }
+      { reuseLanes, anchorNodeId: layoutAnchorNodeId ?? undefined }
     );
     recordGraphLayoutBuilt(performance.now() - start);
     return layout;
@@ -51,14 +51,13 @@ export const useStableGraphLayout = (
     syncedBranchId,
     currentRevisionId,
     reuseLanes,
+    layoutAnchorNodeId,
   ]);
 
   useEffect(() => {
     const next: Record<string, number> = {};
     for (const node of Object.values(graphStructure.nodes)) {
-      if (node.type === GraphNodeType.REVISION) {
-        next[node.id] = node.x;
-      }
+      next[node.id] = node.x;
     }
     previousPositionsRef.current = next;
   }, [graphStructure.nodes]);

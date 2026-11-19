@@ -1146,16 +1146,26 @@ const buildCascadeReservationDepths = (
 };
 
 // Shifts every node's X so a revision present in both previous and current
-// builds keeps its previous X. Without overlap, seeds newest revision at X = 0.
+// builds keeps its previous X: the anchor when usable, else the newest overlap.
+// Without overlap, seeds newest revision at X = 0.
 const applyPositionOffset = (
   nodes: Record<string, TGraphNode>,
   revisions: IRevisionData[],
-  previousPositions: Record<string, number> | undefined
+  previousPositions: Record<string, number> | undefined,
+  anchorNodeId: string | undefined
 ) => {
   let referenceNode: TGraphNode | undefined;
   let referencePreviousX: number | undefined;
 
-  if (previousPositions) {
+  if (
+    previousPositions &&
+    anchorNodeId !== undefined &&
+    previousPositions[anchorNodeId] !== undefined &&
+    nodes[anchorNodeId]
+  ) {
+    referenceNode = nodes[anchorNodeId];
+    referencePreviousX = previousPositions[anchorNodeId];
+  } else if (previousPositions) {
     // Last match in ascending-timestamp order = newest revision in overlap
     for (const revision of revisions) {
       const node = nodes[revision.revision];
@@ -1315,6 +1325,7 @@ export interface IGraphLayoutOptions {
   // Branches with disjoint extents share a lane, each child below its parent.
   // Off: one lane per branch in orderBranchesForLayout order.
   reuseLanes?: boolean;
+  anchorNodeId?: string;
 }
 
 export const buildGraphLayout = (
@@ -1327,7 +1338,7 @@ export const buildGraphLayout = (
   revealedArchivedBranchIds: string[] = [],
   syncedBranchId: string | null = null,
   currentRevisionId: string | null = null,
-  { reuseLanes = false }: IGraphLayoutOptions = {}
+  { reuseLanes = false, anchorNodeId }: IGraphLayoutOptions = {}
 ) => {
   const existingBranchIds = new Set(branches.map((b) => b.id));
   const revealedArchivedBranches = revealedArchivedBranchEntries(
@@ -1473,7 +1484,7 @@ export const buildGraphLayout = (
   );
   assignBranchingNodes(nodes, edges, allBranches, branchesById);
 
-  applyPositionOffset(nodes, revisions, previousPositions);
+  applyPositionOffset(nodes, revisions, previousPositions, anchorNodeId);
 
   const archiveIcons = computeArchiveIcons(
     archivedBranches,

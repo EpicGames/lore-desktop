@@ -762,10 +762,14 @@ export const RevisionsGraphConnected = ({
       const shouldReveal = icon.branchIds.some(
         (id) => !(id in revealedArchivedBranchIdLookup)
       );
+      const payload = {
+        branchIds: icon.branchIds,
+        anchorNodeId: icon.branchPointRevisionId,
+      };
       dispatch(
         shouldReveal
-          ? revealArchivedBranches({ branchIds: icon.branchIds })
-          : hideArchivedBranches({ branchIds: icon.branchIds })
+          ? revealArchivedBranches(payload)
+          : hideArchivedBranches(payload)
       );
     },
     [dispatch, revealedArchivedBranchIdLookup]

@@ -53,6 +53,7 @@ describe("handleBranchSwitched", () => {
         revealedArchivedBranchIds: [],
         pendingVisibleArchivedBranchIds: [],
         hiddenArchivedParents: {},
+        layoutAnchorNodeId: null,
       },
     });
 
@@ -88,6 +89,7 @@ describe("handleBranchSwitched", () => {
         revealedArchivedBranchIds: [],
         pendingVisibleArchivedBranchIds: [],
         hiddenArchivedParents: {},
+        layoutAnchorNodeId: null,
       },
     });
 
@@ -116,6 +118,7 @@ describe("handleBranchSwitched", () => {
         revealedArchivedBranchIds: [],
         pendingVisibleArchivedBranchIds: [],
         hiddenArchivedParents: {},
+        layoutAnchorNodeId: null,
       },
     });
 
@@ -160,6 +163,7 @@ describe("handleBranchSwitched", () => {
         revealedArchivedBranchIds: [],
         pendingVisibleArchivedBranchIds: [],
         hiddenArchivedParents: {},
+        layoutAnchorNodeId: null,
       },
     });
 
@@ -195,6 +199,7 @@ describe("handleBranchSwitched", () => {
         revealedArchivedBranchIds: [],
         pendingVisibleArchivedBranchIds: [],
         hiddenArchivedParents: {},
+        layoutAnchorNodeId: null,
       },
     });
 
@@ -233,6 +238,7 @@ describe("handleBranchSwitched", () => {
         revealedArchivedBranchIds: [],
         pendingVisibleArchivedBranchIds: [],
         hiddenArchivedParents: {},
+        layoutAnchorNodeId: null,
       },
     });
 

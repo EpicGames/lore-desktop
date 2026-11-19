@@ -1069,6 +1069,99 @@ describe("buildGraphLayout", () => {
       expect(result.nodes["1"].x).toBe(-2 * NODE_DISTANCE);
     });
 
+    describe("reveal and hide of an archived branch", () => {
+      const mainBranch = makeBranch({ id: "b1", name: "main", latest: "3" });
+      const archivedBranches = {
+        "arch-1": makeArchivedEntry({
+          id: "arch-1",
+          name: "feature-x",
+          branchPointRevisionId: "2",
+          parentBranchId: "b1",
+          latest: "11",
+        }),
+      };
+      const hiddenRevisions = [
+        makeRevision("1", "b1"),
+        makeRevision("2", "b1", ["1", ""]),
+        makeRevision("3", "b1", ["2", ""]),
+      ];
+      const revealedRevisions = [
+        makeRevision("1", "b1"),
+        makeRevision("2", "b1", ["1", ""]),
+        makeRevision("10", "arch-1", ["2", ""]),
+        makeRevision("11", "arch-1", ["10", ""]),
+        makeRevision("3", "b1", ["2", ""]),
+      ];
+
+      const positionsOf = (result: ReturnType<typeof buildGraphLayout>) => {
+        const positions: Record<string, number> = {};
+        for (const node of Object.values(result.nodes)) {
+          if (node.type === GraphNodeType.REVISION) positions[node.id] = node.x;
+        }
+        return positions;
+      };
+
+      const build = (
+        revisions: IRevisionData[],
+        revealed: string[],
+        previousPositions?: Record<string, number>,
+        anchorNodeId?: string
+      ) =>
+        buildGraphLayout(
+          revisions,
+          [mainBranch],
+          null,
+          undefined,
+          previousPositions,
+          archivedBranches,
+          revealed,
+          null,
+          null,
+          { anchorNodeId }
+        );
+
+      it("reveal with the branch point as anchor keeps the branch point x and moves the newest revision", () => {
+        const hidden = positionsOf(build(hiddenRevisions, []));
+        const revealed = build(revealedRevisions, ["arch-1"], hidden, "2");
+
+        expect(revealed.nodes["2"].x).toBe(hidden["2"]);
+        expect(revealed.nodes["3"].x).not.toBe(hidden["3"]);
+      });
+
+      it("reveal without an anchor keeps the newest overlapping revision x", () => {
+        const hidden = positionsOf(build(hiddenRevisions, []));
+        const revealed = build(revealedRevisions, ["arch-1"], hidden);
+
+        expect(revealed.nodes["3"].x).toBe(hidden["3"]);
+        expect(revealed.nodes["2"].x).not.toBe(hidden["2"]);
+      });
+
+      it("hide with the branch point as anchor keeps the branch point x", () => {
+        const revealed = positionsOf(
+          build(revealedRevisions, ["arch-1"], undefined)
+        );
+        const hidden = build(hiddenRevisions, [], revealed, "2");
+
+        expect(hidden.nodes["2"].x).toBe(revealed["2"]);
+        expect(hidden.nodes["3"].x).not.toBe(revealed["3"]);
+      });
+
+      it.each(["label:arch-1", "evicted"])(
+        "anchor %s that is not a laid-out revision falls back to the newest overlapping revision",
+        (anchorNodeId) => {
+          const hidden = positionsOf(build(hiddenRevisions, []));
+          const revealed = build(
+            revealedRevisions,
+            ["arch-1"],
+            hidden,
+            anchorNodeId
+          );
+
+          expect(revealed.nodes["3"].x).toBe(hidden["3"]);
+        }
+      );
+    });
+
     it("empty-branch label nodes shift together with their parent revision across rebuilds", () => {
       const mainBranch = makeBranch({ id: "b1", name: "main", latest: "3" });
       const emptyBranch = makeBranch({

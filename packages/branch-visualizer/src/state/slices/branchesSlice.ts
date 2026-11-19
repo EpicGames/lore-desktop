@@ -32,6 +32,7 @@ export interface IInitialStateType {
   revealedArchivedBranchIds: string[];
   pendingVisibleArchivedBranchIds: string[];
   hiddenArchivedParents: HiddenArchivedParents;
+  layoutAnchorNodeId: string | null;
 }
 
 const initialState: IInitialStateType = {
@@ -44,6 +45,7 @@ const initialState: IInitialStateType = {
   revealedArchivedBranchIds: [],
   pendingVisibleArchivedBranchIds: [],
   hiddenArchivedParents: {},
+  layoutAnchorNodeId: null,
 };
 const branchesSlice = createSlice({
   name: "branchesSlice",
@@ -207,8 +209,11 @@ const branchesSlice = createSlice({
     },
     revealArchivedBranches: (
       state,
-      action: PayloadAction<{ branchIds: string[] }>
+      action: PayloadAction<{ branchIds: string[]; anchorNodeId?: string }>
     ) => {
+      if (action.payload.anchorNodeId) {
+        state.layoutAnchorNodeId = action.payload.anchorNodeId;
+      }
       const existing = new Set(state.revealedArchivedBranchIds);
       for (const id of action.payload.branchIds) {
         if (!existing.has(id)) {
@@ -219,8 +224,11 @@ const branchesSlice = createSlice({
     },
     hideArchivedBranches: (
       state,
-      action: PayloadAction<{ branchIds: string[] }>
+      action: PayloadAction<{ branchIds: string[]; anchorNodeId?: string }>
     ) => {
+      if (action.payload.anchorNodeId) {
+        state.layoutAnchorNodeId = action.payload.anchorNodeId;
+      }
       const removing = new Set(action.payload.branchIds);
       state.revealedArchivedBranchIds = state.revealedArchivedBranchIds.filter(
         (id) => !removing.has(id)

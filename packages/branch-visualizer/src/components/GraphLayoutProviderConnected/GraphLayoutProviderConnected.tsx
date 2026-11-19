@@ -49,6 +49,9 @@ export const GraphLayoutProviderConnected = ({
   const revealedArchivedBranchIds = useAppSelector(
     (state: RootState) => state.branchesSlice.revealedArchivedBranchIds
   );
+  const layoutAnchorNodeId = useAppSelector(
+    (state: RootState) => state.branchesSlice.layoutAnchorNodeId
+  );
   const currentRevisionId = useAppSelector(
     (state: RootState) => state.revisionsSlice.currentRevision
   );
@@ -71,7 +74,8 @@ export const GraphLayoutProviderConnected = ({
     revealedArchivedBranchIds,
     effectiveSyncedBranchId,
     currentRevisionId,
-    reuseLanes
+    reuseLanes,
+    layoutAnchorNodeId
   );
 
   return (

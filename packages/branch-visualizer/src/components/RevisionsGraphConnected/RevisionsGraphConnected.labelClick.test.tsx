@@ -378,3 +378,26 @@ describe("RevisionsGraphConnected label click against a throttled focus", () => 
     expect(store.getState().revisionsSlice.focusTarget).toBeNull();
   });
 });
+
+describe("RevisionsGraphConnected archive icon click", () => {
+  beforeAll(() => {
+    Object.defineProperty(SVGElement.prototype, "getComputedTextLength", {
+      value: () => 40,
+      configurable: true,
+    });
+  });
+
+  it("anchors the layout on the icon's branch point while toggling the branch", () => {
+    const store = makeStore();
+    const { container } = renderGraph({ store });
+    const icon = container.querySelector("[data-archive-icon]");
+    if (!icon) throw new Error("archive icon not found");
+
+    fireEvent.click(icon, { button: 0 });
+
+    expect(store.getState().branchesSlice.layoutAnchorNodeId).toBe("r1");
+    expect(store.getState().branchesSlice.revealedArchivedBranchIds).toEqual(
+      []
+    );
+  });
+});

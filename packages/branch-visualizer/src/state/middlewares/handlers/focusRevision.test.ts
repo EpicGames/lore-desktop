@@ -67,6 +67,7 @@ describe("handleFocusRevision", () => {
         revealedArchivedBranchIds: [],
         pendingVisibleArchivedBranchIds: [],
         hiddenArchivedParents: {},
+        layoutAnchorNodeId: null,
       },
       revisionsSlice: {
         repositoryId: null,
@@ -135,6 +136,7 @@ describe("handleFocusRevision", () => {
         revealedArchivedBranchIds: [],
         pendingVisibleArchivedBranchIds: [],
         hiddenArchivedParents: {},
+        layoutAnchorNodeId: null,
       },
       revisionsSlice: {
         repositoryId: null,
@@ -440,6 +442,7 @@ describe("handleFocusRevision", () => {
         revealedArchivedBranchIds: [],
         pendingVisibleArchivedBranchIds: [],
         hiddenArchivedParents: {},
+        layoutAnchorNodeId: null,
       },
       revisionsSlice: {
         repositoryId: null,
@@ -529,6 +532,7 @@ describe("handleFocusRevision", () => {
         revealedArchivedBranchIds: [],
         pendingVisibleArchivedBranchIds: [],
         hiddenArchivedParents: {},
+        layoutAnchorNodeId: null,
       },
       revisionsSlice: {
         repositoryId: null,
@@ -727,6 +731,7 @@ describe("handleFocusRevision", () => {
         revealedArchivedBranchIds: [],
         pendingVisibleArchivedBranchIds: [],
         hiddenArchivedParents: {},
+        layoutAnchorNodeId: null,
       },
       revisionsSlice: {
         repositoryId: null,
@@ -816,6 +821,7 @@ describe("handleFocusRevision", () => {
         revealedArchivedBranchIds: ["branch-1"],
         pendingVisibleArchivedBranchIds: [],
         hiddenArchivedParents: {},
+        layoutAnchorNodeId: null,
       },
       revisionsSlice: {
         repositoryId: null,
@@ -910,6 +916,7 @@ describe("handleFocusRevision", () => {
           revealedArchivedBranchIds: [],
           pendingVisibleArchivedBranchIds: [],
           hiddenArchivedParents: {},
+          layoutAnchorNodeId: null,
         },
         revisionsSlice: {
           repositoryId: null,

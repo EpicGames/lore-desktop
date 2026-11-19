@@ -69,6 +69,7 @@ describe("handleBranchCommitted", () => {
         revealedArchivedBranchIds: [],
         pendingVisibleArchivedBranchIds: [],
         hiddenArchivedParents: {},
+        layoutAnchorNodeId: null,
       },
       revisionsSlice: {
         repositoryId: null,

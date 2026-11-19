@@ -101,6 +101,7 @@ describe("handleBranchDeleted", () => {
         revealedArchivedBranchIds: [],
         pendingVisibleArchivedBranchIds: [],
         hiddenArchivedParents: {},
+        layoutAnchorNodeId: null,
       },
     });
 
@@ -122,6 +123,7 @@ describe("handleBranchDeleted", () => {
         revealedArchivedBranchIds: [],
         pendingVisibleArchivedBranchIds: [],
         hiddenArchivedParents: {},
+        layoutAnchorNodeId: null,
       },
     });
 
@@ -150,6 +152,7 @@ describe("handleBranchDeleted", () => {
           revealedArchivedBranchIds: [],
           pendingVisibleArchivedBranchIds: [],
           hiddenArchivedParents: {},
+          layoutAnchorNodeId: null,
         },
       });
 
@@ -185,6 +188,7 @@ describe("handleBranchDeleted", () => {
           revealedArchivedBranchIds: [],
           pendingVisibleArchivedBranchIds: [],
           hiddenArchivedParents: {},
+          layoutAnchorNodeId: null,
         },
       });
 
@@ -221,6 +225,7 @@ describe("handleBranchDeleted", () => {
           revealedArchivedBranchIds: [],
           pendingVisibleArchivedBranchIds: [],
           hiddenArchivedParents: {},
+          layoutAnchorNodeId: null,
         },
       });
 
@@ -253,6 +258,7 @@ describe("handleBranchDeleted", () => {
           revealedArchivedBranchIds: [],
           pendingVisibleArchivedBranchIds: [],
           hiddenArchivedParents: {},
+          layoutAnchorNodeId: null,
         },
       });
 
@@ -299,6 +305,7 @@ describe("handleBranchDeleted", () => {
           revealedArchivedBranchIds: [],
           pendingVisibleArchivedBranchIds: [],
           hiddenArchivedParents: {},
+          layoutAnchorNodeId: null,
         },
       });
 
@@ -331,6 +338,7 @@ describe("handleBranchDeleted", () => {
           revealedArchivedBranchIds: [],
           pendingVisibleArchivedBranchIds: [],
           hiddenArchivedParents: {},
+          layoutAnchorNodeId: null,
         },
       });
 
@@ -372,6 +380,7 @@ describe("handleBranchDeleted", () => {
           revealedArchivedBranchIds: [],
           pendingVisibleArchivedBranchIds: [],
           hiddenArchivedParents: {},
+          layoutAnchorNodeId: null,
         },
       });
 
@@ -410,6 +419,7 @@ describe("handleBranchDeleted", () => {
           revealedArchivedBranchIds: [],
           pendingVisibleArchivedBranchIds: [],
           hiddenArchivedParents: {},
+          layoutAnchorNodeId: null,
         },
       });
 
@@ -443,6 +453,7 @@ describe("handleBranchDeleted", () => {
           revealedArchivedBranchIds: [],
           pendingVisibleArchivedBranchIds: [],
           hiddenArchivedParents: {},
+          layoutAnchorNodeId: null,
         },
       });
 
@@ -477,6 +488,7 @@ describe("handleBranchDeleted", () => {
           revealedArchivedBranchIds: [],
           pendingVisibleArchivedBranchIds: [],
           hiddenArchivedParents: {},
+          layoutAnchorNodeId: null,
         },
         revisionsSlice: {
           repositoryId: null,
@@ -561,6 +573,7 @@ describe("handleBranchDeleted", () => {
           revealedArchivedBranchIds: [],
           pendingVisibleArchivedBranchIds: [],
           hiddenArchivedParents: {},
+          layoutAnchorNodeId: null,
         },
         revisionsSlice: {
           repositoryId: null,
@@ -635,6 +648,7 @@ describe("handleBranchDeleted", () => {
           revealedArchivedBranchIds: [],
           pendingVisibleArchivedBranchIds: [],
           hiddenArchivedParents: {},
+          layoutAnchorNodeId: null,
         },
         revisionsSlice: {
           repositoryId: null,
@@ -707,6 +721,7 @@ describe("handleBranchDeleted", () => {
           revealedArchivedBranchIds: [],
           pendingVisibleArchivedBranchIds: [],
           hiddenArchivedParents: {},
+          layoutAnchorNodeId: null,
         },
         revisionsSlice: {
           repositoryId: null,

@@ -282,7 +282,7 @@ describe("useStableGraphLayout", () => {
     expect(result.current.nodes["3"]).toBeDefined();
   });
 
-  it("written positions include only revision-type nodes, not branch labels", () => {
+  it("keeps a branch label at its offset from the parent revision when older revisions are prepended", () => {
     const mainBranch = makeBranch({ id: "b1", name: "main", latest: "2" });
     const emptyBranch = makeBranch({
       id: "e1",
@@ -323,5 +323,164 @@ describe("useStableGraphLayout", () => {
     expect(secondLabel!.x - result.current.nodes["2"].x).toBe(
       firstLabelX - firstRevisionX
     );
+  });
+
+  describe("layout anchor", () => {
+    const mainBranch = makeBranch({ id: "b1", name: "main", latest: "3" });
+    const archivedBranches = {
+      "arch-1": {
+        location: LoreBranchLocation.REMOTE,
+        id: "arch-1",
+        name: "feature-x",
+        category: "default",
+        latest: "11",
+        stack: [{ branch: "b1", revision: "2" }],
+        creator: "user-1",
+        created: 1700000000,
+        isCurrent: false,
+        archived: false,
+      },
+    };
+    const hiddenRevisions = [
+      makeRevision("1", "b1"),
+      makeRevision("2", "b1", ["1", ""]),
+      makeRevision("3", "b1", ["2", ""]),
+    ];
+    const revealedRevisions = [
+      makeRevision("1", "b1"),
+      makeRevision("2", "b1", ["1", ""]),
+      makeRevision("10", "arch-1", ["2", ""]),
+      makeRevision("11", "arch-1", ["10", ""]),
+      makeRevision("3", "b1", ["2", ""]),
+    ];
+    const laterRevisions = [
+      makeRevision("1", "b1"),
+      makeRevision("2", "b1", ["1", ""]),
+      makeRevision("10", "arch-1", ["2", ""]),
+      makeRevision("11", "arch-1", ["10", ""]),
+      makeRevision("12", "arch-1", ["11", ""]),
+      makeRevision("3", "b1", ["2", ""]),
+    ];
+
+    interface IProps {
+      revisions: IRevisionData[];
+      revealed: string[];
+      layoutAnchorNodeId: string | null;
+    }
+
+    const renderLayout = (initialProps: IProps) =>
+      renderHook(
+        ({ revisions, revealed, layoutAnchorNodeId }: IProps) =>
+          useStableGraphLayout(
+            revisions,
+            [mainBranch],
+            null,
+            undefined,
+            archivedBranches,
+            revealed,
+            null,
+            null,
+            false,
+            layoutAnchorNodeId
+          ),
+        { initialProps }
+      );
+
+    it("keeps the anchor revision in place while the same anchor stays set, including when the revealed branch's revisions arrive later", () => {
+      const anchor = "2";
+      const { result, rerender } = renderLayout({
+        revisions: hiddenRevisions,
+        revealed: [],
+        layoutAnchorNodeId: null,
+      });
+      const hiddenX2 = result.current.nodes["2"].x;
+      const hiddenX3 = result.current.nodes["3"].x;
+
+      rerender({
+        revisions: revealedRevisions,
+        revealed: ["arch-1"],
+        layoutAnchorNodeId: anchor,
+      });
+      expect(result.current.nodes["2"].x).toBe(hiddenX2);
+      expect(result.current.nodes["3"].x).not.toBe(hiddenX3);
+
+      rerender({
+        revisions: laterRevisions,
+        revealed: ["arch-1"],
+        layoutAnchorNodeId: anchor,
+      });
+      expect(result.current.nodes["2"].x).toBe(hiddenX2);
+    });
+
+    it("holds an icon anchored on the parent's label node when the fork revision is outside the loaded window", () => {
+      const featureBranch = makeBranch({
+        id: "b2",
+        name: "feature-a",
+        latest: "21",
+        stack: [{ branch: "b1", revision: "1" }],
+        created: 1700000100,
+      });
+      const forkOutsideWindow = {
+        "arch-1": {
+          ...archivedBranches["arch-1"],
+          stack: [{ branch: "b2", revision: "19" }],
+        },
+      };
+      const loaded = [
+        makeRevision("1", "b1"),
+        makeRevision("20", "b2", ["1", ""]),
+        makeRevision("2", "b1", ["1", ""]),
+        makeRevision("21", "b2", ["20", ""]),
+        makeRevision("3", "b1", ["2", ""]),
+      ];
+      const withArchived = [
+        makeRevision("1", "b1"),
+        makeRevision("20", "b2", ["1", ""]),
+        makeRevision("30", "arch-1", ["19", ""]),
+        makeRevision("2", "b1", ["1", ""]),
+        makeRevision("31", "arch-1", ["30", ""]),
+        makeRevision("21", "b2", ["20", ""]),
+        makeRevision("3", "b1", ["2", ""]),
+      ];
+      const render = (initialProps: IProps) =>
+        renderHook(
+          ({ revisions, revealed, layoutAnchorNodeId }: IProps) =>
+            useStableGraphLayout(
+              revisions,
+              [mainBranch, featureBranch],
+              null,
+              undefined,
+              forkOutsideWindow,
+              revealed,
+              null,
+              null,
+              false,
+              layoutAnchorNodeId
+            ),
+          { initialProps }
+        );
+
+      const { result, rerender } = render({
+        revisions: loaded,
+        revealed: [],
+        layoutAnchorNodeId: null,
+      });
+      const icon = result.current.archiveIcons[0];
+      expect(icon.branchPointRevisionId).toBe("label:b2");
+      const labelX = result.current.nodes["label:b2"].x;
+
+      rerender({
+        revisions: loaded,
+        revealed: ["arch-1"],
+        layoutAnchorNodeId: icon.branchPointRevisionId,
+      });
+      rerender({
+        revisions: withArchived,
+        revealed: ["arch-1"],
+        layoutAnchorNodeId: icon.branchPointRevisionId,
+      });
+      expect(result.current.nodes["label:b2"].x).toBe(labelX);
+      expect(result.current.archiveIcons[0].x).toBe(icon.x);
+    });
   });
 });
