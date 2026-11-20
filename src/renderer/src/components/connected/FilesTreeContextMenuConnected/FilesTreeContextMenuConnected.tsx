@@ -35,6 +35,7 @@ import {
   lastLoadedRepositoryStatusFilesSelector,
 } from "@renderer/state/selectors/lastLoadedRepositorySelector";
 import { selectLastLoadedRepositoryStatusFileIndexes } from "@renderer/state/selectors/lastLoadedRepositoryStatusFileIndexesSelector";
+import { addAlertBanner } from "@renderer/state/slices/alertBannersSlice";
 import { spacing } from "@renderer/theme/spacing";
 import {
   criticalDialogTextStyle,
@@ -198,10 +199,21 @@ export const FilesTreeContextMenuConnected = () => {
           relativePath,
           isDirectory,
         })
-      );
+      )
+        .unwrap()
+        .catch(() => {
+          dispatch(
+            addAlertBanner({
+              // Stable id keyed to the repo so repeated failures don't stack.
+              id: `add-to-ignore-error:${repositoryPath}`,
+              status: "warning",
+              message: t("filesTree.contextMenu.addToIgnore.error"),
+            })
+          );
+        });
       cb();
     },
-    [dispatch, repositoryPath]
+    [dispatch, repositoryPath, t]
   );
 
   const onDownloadClick = useCallback(

@@ -150,6 +150,7 @@
   "filesTree.scanBanner.lastScan": "Last scan: {{when}}.",
   "filesTree.contextMenu.scanFolder": "Scan folder",
   "filesTree.contextMenu.addToIgnore": "Add to ignore",
+  "filesTree.contextMenu.addToIgnore.error": "Couldn't add to the ignore file. It may be a symlink or not a regular file.",
   "filesTree.contextMenu.openAsRepository": "Open as repository",
   "filesTree.dialog.reset.title": "Reset files",
   "filesTree.dialog.reset.primaryText": "Are you sure you want to reset the selected files?",

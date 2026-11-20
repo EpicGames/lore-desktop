@@ -1,8 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
-import { readFile, writeFile } from "fs/promises";
+import { constants } from "fs";
+import { lstat, type FileHandle } from "fs/promises";
 import { join } from "path";
+
+import { openRegularFileNoFollow } from "./openRegularFileNoFollow";
 
 // Ignore files are glob syntax, so a file literally named `data[1].json` would
 // otherwise write a character class matching `data1.json` instead.
@@ -71,37 +74,63 @@ export const appendIgnorePattern = (
   return `${existing}${separator}${pattern}\n`;
 };
 
-// Appends the pattern to the target ignore file, writing it back. Returns the
-// file name written, or null when unchanged. Caller must validate relativePath
-// stays inside the repo (resolveInsideDirectory).
+const entryExists = async (filePath: string): Promise<boolean> => {
+  try {
+    await lstat(filePath);
+    return true;
+  } catch (error) {
+    // Only absence may read as "no file". Swallowing perms/lock errors would
+    // pick the wrong ignore file or create one beside an unreadable original.
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
+};
+
+// Appends the pattern to the target ignore file. Returns the file name written,
+// or null when unchanged. Caller must validate relativePath stays inside the
+// repo (resolveInsideDirectory). The ignore file itself is repository content,
+// so it is opened without following a symlink: a committed `.loreignore` link
+// would otherwise append to a file outside the repository, or create its
+// target when dangling.
 export const writeIgnorePattern = async (
   repositoryPath: string,
   relativePath: string,
   isDirectory: boolean
 ): Promise<string | null> => {
-  const readIfExists = async (name: string): Promise<string | null> => {
-    try {
-      return await readFile(join(repositoryPath, name), "utf-8");
-    } catch (error) {
-      // Only absence may read as "no file". Swallowing perms/lock/EISDIR would
-      // make the append run against null and truncate every existing rule.
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
-      throw error;
-    }
-  };
-
-  const loreignore = await readIfExists(".loreignore");
-  const urcignore = await readIfExists(".urcignore");
-  const targetName = resolveIgnoreFileName(
-    loreignore !== null,
-    urcignore !== null
-  );
-  const currentContent = targetName === ".loreignore" ? loreignore : urcignore;
-
   const pattern = buildIgnorePattern(relativePath, isDirectory);
-  const nextContent = appendIgnorePattern(currentContent, pattern);
-  if (nextContent === null) return null;
 
-  await writeFile(join(repositoryPath, targetName), nextContent);
-  return targetName;
+  // lstat, not stat: a symlink counts as present, so a linked .loreignore is
+  // refused below rather than skipped in favour of .urcignore.
+  const targetName = resolveIgnoreFileName(
+    await entryExists(join(repositoryPath, ".loreignore")),
+    await entryExists(join(repositoryPath, ".urcignore"))
+  );
+  const targetPath = join(repositoryPath, targetName);
+
+  let handle: FileHandle;
+  try {
+    handle = await openRegularFileNoFollow(targetPath, constants.O_RDWR);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    handle = await openRegularFileNoFollow(
+      targetPath,
+      constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL
+    );
+  }
+
+  try {
+    const { size } = await handle.stat();
+    const currentContent =
+      size > 0 ? await handle.readFile({ encoding: "utf-8" }) : null;
+    const nextContent = appendIgnorePattern(currentContent, pattern);
+    if (nextContent === null) return null;
+
+    // Write only the appended suffix at the end of the file: existing rules are
+    // never rewritten, so a failed write cannot truncate them.
+    const suffix = nextContent.slice(currentContent?.length ?? 0);
+    await handle.write(suffix, size, "utf-8");
+    return targetName;
+  } finally {
+    await handle.close();
+  }
 };

@@ -1,7 +1,15 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from "fs/promises";
 import { tmpdir } from "os";
 import { join } from "path";
 
@@ -177,6 +185,75 @@ describe("writeIgnorePattern (real fs)", () => {
     await expect(
       writeIgnorePattern(repoDir, "src/foo.ts", false)
     ).rejects.toThrow();
+  });
+
+  it("appends to an existing file that has no trailing newline", async () => {
+    await writeFile(join(repoDir, ".loreignore"), "node_modules");
+
+    await writeIgnorePattern(repoDir, "src/foo.ts", false);
+
+    expect(await read(".loreignore")).toBe("node_modules\n/src/foo.ts\n");
+  });
+
+  // Creating symlinks on Windows needs Developer Mode or elevation.
+  describe.skipIf(process.platform === "win32")("symlinked ignore file", () => {
+    let outsideDir: string;
+
+    beforeEach(async () => {
+      outsideDir = await mkdtemp(join(tmpdir(), "add-to-ignore-outside-"));
+    });
+
+    afterEach(async () => {
+      await rm(outsideDir, { recursive: true, force: true });
+    });
+
+    it("refuses a .loreignore symlink to a file outside the repo", async () => {
+      const outsideFile = join(outsideDir, ".bashrc");
+      await writeFile(outsideFile, "export PATH\n");
+      await symlink(outsideFile, join(repoDir, ".loreignore"));
+
+      await expect(
+        writeIgnorePattern(repoDir, "src/foo.ts", false)
+      ).rejects.toThrow(/symlink/);
+
+      expect(await readFile(outsideFile, "utf-8")).toBe("export PATH\n");
+    });
+
+    it("refuses a dangling .loreignore symlink without creating its target", async () => {
+      const outsideFile = join(outsideDir, "created-by-attacker");
+      await symlink(outsideFile, join(repoDir, ".loreignore"));
+
+      await expect(
+        writeIgnorePattern(repoDir, "src/foo.ts", false)
+      ).rejects.toThrow(/symlink/);
+
+      await expect(stat(outsideFile)).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+    });
+
+    it("refuses a linked .loreignore instead of falling back to .urcignore", async () => {
+      await writeFile(join(repoDir, ".urcignore"), "node_modules\n");
+      await symlink(join(outsideDir, "x"), join(repoDir, ".loreignore"));
+
+      await expect(
+        writeIgnorePattern(repoDir, "src/foo.ts", false)
+      ).rejects.toThrow(/symlink/);
+
+      expect(await read(".urcignore")).toBe("node_modules\n");
+    });
+
+    it("refuses a .urcignore symlink when it is the only ignore file", async () => {
+      const outsideFile = join(outsideDir, "target");
+      await writeFile(outsideFile, "");
+      await symlink(outsideFile, join(repoDir, ".urcignore"));
+
+      await expect(
+        writeIgnorePattern(repoDir, "src/foo.ts", false)
+      ).rejects.toThrow(/symlink/);
+
+      expect(await readFile(outsideFile, "utf-8")).toBe("");
+    });
   });
 
   it("is a no-op when the pattern is already present", async () => {
