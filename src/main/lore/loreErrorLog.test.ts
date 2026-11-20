@@ -99,6 +99,37 @@ describe("summarizeArgs", () => {
     expect(summarizeArgs(undefined)).toBe("{}");
   });
 
+  it("redacts the token passed to authLoginWithToken", () => {
+    const summary = summarizeArgs({
+      token: "lore_live_secret",
+      tokenType: "api-key",
+    });
+    expect(summary).toBe('{"token":"[redacted]","tokenType":"api-key"}');
+    expect(summary).not.toContain("lore_live_secret");
+  });
+
+  it("redacts credential keys in any casing or separator style, at any depth", () => {
+    const summary = summarizeArgs({
+      accessToken: "a",
+      identity_token: "b",
+      "api-key": "c",
+      apiKey: "d",
+      nested: { clientSecret: "e", password: "f", credentials: ["g"] },
+      list: [{ Authorization: "h" }],
+      branchId: "main",
+    });
+    for (const secret of ["a", "b", "c", "d", "e", "f", "g", "h"]) {
+      expect(summary).not.toContain(`"${secret}"`);
+    }
+    expect(summary).toContain('"branchId":"main"');
+  });
+
+  it("keeps non-credential keys that merely contain a credential word", () => {
+    expect(summarizeArgs({ tokenType: "eg1", passwordHint: "x" })).toBe(
+      '{"tokenType":"eg1","passwordHint":"x"}'
+    );
+  });
+
   it("truncates oversized args and marks the cut", () => {
     const big = { blob: "x".repeat(5000) };
     const summary = summarizeArgs(big);

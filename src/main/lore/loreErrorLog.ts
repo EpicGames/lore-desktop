@@ -31,15 +31,30 @@ export function isErrorEvent(event: LoreEvent): boolean {
   }
 }
 
+const REDACTED_ARG = "[redacted]";
+
+// Matched against the key lowercased with `_` and `-` removed, so `token`,
+// `accessToken`, `api_key` and `clientSecret` match but `tokenType` does not.
+const CREDENTIAL_KEY =
+  /(token|secret|password|passwd|apikey|credentials?|authorization|cookie|privatekey)$/;
+
+const isCredentialKey = (key: string): boolean =>
+  CREDENTIAL_KEY.test(key.toLowerCase().replace(/[-_]/g, ""));
+
 // Serialize loreLibArgs once per invocation (memoize at the call site) and cap
-// the length. Never throws — unserializable args fall back to a marker.
+// the length. Never throws — unserializable args fall back to a marker. The
+// summary lands in the on-disk app log that users attach to bug reports, so
+// credential values (authLoginWithToken's `token`) are redacted at any depth.
 export function summarizeArgs(
   loreLibArgs: unknown,
   maxLength = MAX_ARGS_SUMMARY_LENGTH
 ): string {
   let serialized: string;
   try {
-    serialized = JSON.stringify(loreLibArgs ?? {}) ?? "undefined";
+    serialized =
+      JSON.stringify(loreLibArgs ?? {}, (key, value) =>
+        key !== "" && isCredentialKey(key) ? REDACTED_ARG : value
+      ) ?? "undefined";
   } catch {
     serialized = "[unserializable]";
   }
