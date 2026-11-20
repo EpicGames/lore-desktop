@@ -90,6 +90,10 @@ import {
   admitCommandLineRepository,
   createRepositoryOpenHandlers,
 } from "./repositoryOpenOrigins";
+import {
+  IGNORED_TOKEN_ARGUMENT_WARNING,
+  takeTokenFromEnvironment,
+} from "./runtimeToken";
 import { setupShutDown } from "./shutdown";
 import { callAsync } from "./utils/callAsync";
 import { childProcessEnv } from "./utils/childProcessEnv";
@@ -160,6 +164,8 @@ try {
   const options: ParseArgsConfig = {
     args: app.isPackaged ? process.argv.slice(1) : process.argv.slice(2),
     options: {
+      // Still declared so its value is consumed rather than parsed as the
+      // repository path; never used (see runtimeToken.ts).
       token: {
         type: "string",
         short: "t",
@@ -178,22 +184,26 @@ try {
   parsedArgs = {
     positionals: (rawArgs.positionals ?? []) as [string],
     values: {
-      token:
-        typeof rawArgs.values.token === "string"
-          ? rawArgs.values.token
-          : undefined,
+      token: takeTokenFromEnvironment(),
       pluginDevPath: Array.isArray(rawArgs.values["plugin-dev-path"])
         ? (rawArgs.values["plugin-dev-path"] as string[])
         : undefined,
     },
   };
 
+  if (rawArgs.values.token !== undefined) {
+    log.warn(IGNORED_TOKEN_ARGUMENT_WARNING);
+  }
+
   repositoryPathFromArgs = parsedArgs.positionals[0]
     ? normalizeRepositoryPath(parsedArgs.positionals[0])
     : "";
 } catch (e) {
   log.error(e);
-  parsedArgs = { values: {} as RuntimeSettings, positionals: [""] };
+  parsedArgs = {
+    values: { token: takeTokenFromEnvironment() } as RuntimeSettings,
+    positionals: [""],
+  };
 }
 
 // --- Single instance lock ---

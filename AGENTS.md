@@ -205,6 +205,27 @@ Linked plugin folders (Plugins → Link a plugin folder) are served by the dev
 server only from these roots (`path.delimiter`-separated); packaged builds are
 unaffected.
 
+```bash
+LORE_DESKTOP_TOKEN=<api-key> pnpm dev -- /path/to/repository
+```
+
+Logs in with a Lore API key without the browser. `--token`/`-t` is ignored,
+because arguments are visible to other processes. Under `pnpm dev`, the key
+stays in the environment of:
+
+- `pnpm` and `scripts/dev.mjs`, which start with it. The launcher removes it
+  from its own `process.env`, so its plugin build (`build-plugins.mjs`) does not
+  get it. Neither process can clear the startup environment that the OS shows
+  to the same user (`ps eww`, `/proc/<pid>/environ`).
+- `electron-vite`, for the whole session, and the processes it spawns that
+  inherit its environment: Electron, and Vite's `esbuild` service. The
+  launcher passes the key only to `electron-vite`, because it starts Electron
+  again after every main rebuild and the environment is the only channel it
+  passes on.
+
+Electron main removes the key from its environment when it starts, so the
+lore workers and other processes main spawns do not get it.
+
 ## Common Patterns
 
 ### IPC Handler Pattern

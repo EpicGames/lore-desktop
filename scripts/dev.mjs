@@ -31,9 +31,15 @@ import { spawn } from "node:child_process";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { splitDevLauncherEnv } from "./lib/devLauncherEnv.mjs";
+
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 const repoRoot = resolve(__dirname, "..");
+
+// The plugin build runs third-party plugin code and must not see the Lore API
+// key; only electron-vite (and through it Electron main) receives it.
+const { pluginBuildEnv, electronViteEnv } = splitDevLauncherEnv(process.env);
 
 // Args after the script name go to electron-vite. pnpm's `--` already
 // stripped, so process.argv looks like:
@@ -128,6 +134,7 @@ function buildPluginsOnce() {
       ],
       {
         cwd: repoRoot,
+        env: pluginBuildEnv,
         stdio: ["ignore", "inherit", "inherit"],
       }
     );
@@ -160,11 +167,12 @@ function startElectronVite() {
     "bin",
     "electron-vite.js"
   );
-  startChild("electron-vite", process.execPath, [
-    electronViteEntry,
-    "dev",
-    ...forwardedArgs,
-  ]);
+  startChild(
+    "electron-vite",
+    process.execPath,
+    [electronViteEntry, "dev", ...forwardedArgs],
+    { env: electronViteEnv }
+  );
 }
 
 buildPluginsOnce()
