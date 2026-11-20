@@ -221,6 +221,13 @@ export function claimParentCapability(target: unknown): boolean {
   return true;
 }
 
+// Whether redeemDialogTicket would admit rawPath now, without spending it.
+export function hasDialogTicket(rawPath: unknown): boolean {
+  if (typeof rawPath !== "string" || !rawPath) return false;
+  const expiresAt = dialogTickets[normalizeRepositoryPath(rawPath)];
+  return expiresAt !== undefined && expiresAt > Date.now();
+}
+
 // Single use, and only for exactly the path the user picked.
 export function redeemDialogTicket(rawPath: unknown): void {
   if (typeof rawPath !== "string" || !rawPath) return;

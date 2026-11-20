@@ -362,6 +362,20 @@ const debouncedStoreSettings = debounce(
   }
 );
 
+async function askToAddRepository(shownPath: string): Promise<boolean> {
+  const { response } = await dialog.showMessageBox(mainWindow, {
+    type: "question",
+    buttons: ["Add Repository", "Cancel"],
+    defaultId: 0,
+    cancelId: 1,
+    title: "Add Repository",
+    message: `Add ${shownPath} to Lore Desktop's known repositories?`,
+    detail:
+      "Lore Desktop only opens or deletes folders it knows are repositories. Add this one only if you recognise it.",
+  });
+  return response === 0;
+}
+
 function setRepositoryPathAndInitFS(newPath: string) {
   const isValidRepositoryPath = newPath ? hasRepositoryMarker(newPath) : false;
   if (repositoryPath === newPath) {
@@ -546,14 +560,19 @@ app
     });
 
     ipcMain.handle(ipcEvent.LOAD_REPOSITORY, (_event, repoPath: unknown) =>
-      loadRepository(repoPath, repositoryPath, (candidate) => {
-        isValidRepositoryPath = setRepositoryPathAndInitFS(candidate);
-        if (isValidRepositoryPath) {
-          recordRecentProject(candidate);
-          registerOpenInstance(process.pid, candidate);
-        }
-        return isValidRepositoryPath;
-      })
+      loadRepository(
+        repoPath,
+        repositoryPath,
+        (candidate) => {
+          isValidRepositoryPath = setRepositoryPathAndInitFS(candidate);
+          if (isValidRepositoryPath) {
+            recordRecentProject(candidate);
+            registerOpenInstance(process.pid, candidate);
+          }
+          return isValidRepositoryPath;
+        },
+        askToAddRepository
+      )
     );
 
     // Build-time check, not is.dev: production builds then drop the installer
@@ -677,19 +696,7 @@ app
     ipcMain.handle(
       ipcEvent.CONFIRM_REPOSITORY_ADMISSION,
       (_event, key: unknown, rawPath: unknown) =>
-        confirmRepositoryAdmission(key, rawPath, async (shownPath) => {
-          const { response } = await dialog.showMessageBox(mainWindow, {
-            type: "question",
-            buttons: ["Add Repository", "Cancel"],
-            defaultId: 0,
-            cancelId: 1,
-            title: "Add Repository",
-            message: `Add ${shownPath} to Lore Desktop's known repositories?`,
-            detail:
-              "Lore Desktop only opens or deletes folders it knows are repositories. Add this one only if you recognise it.",
-          });
-          return response === 0;
-        })
+        confirmRepositoryAdmission(key, rawPath, askToAddRepository)
     );
 
     // Removes the leftovers of an interrupted clone, which the repository check

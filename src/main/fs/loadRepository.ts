@@ -7,10 +7,14 @@ import log from "electron-log";
 
 import {
   admitRepository,
+  checkAdmissible,
+  hasDialogTicket,
   isKnownRepositoryPath,
   redeemDialogTicket,
 } from "./repositoryRegistry";
+import { displayPath } from "../utils/displayPath";
 import { normalizeRepositoryPath } from "../utils/normalizeRepositoryPath";
+import { hasRepositoryMarker } from "../utils/repositoryMarker";
 import { resolveInsideDirectory } from "../utils/resolveInsideDirectory";
 import { isSafeRepositoryPathShape } from "../utils/untrustedRepositoryPath";
 
@@ -35,15 +39,55 @@ async function isNestedInKnownRepository(
   }
 }
 
-// LOAD_REPOSITORY. The renderer drives it, so on its own it never registers a
-// repository; it only redeems a dialog ticket or admits a nested repository.
+function isLoadedRoot(loadedRoot: string, candidate: unknown): boolean {
+  if (!loadedRoot || !isSafeRepositoryPathShape(candidate)) return false;
+  return (
+    candidate === loadedRoot ||
+    normalizeRepositoryPath(candidate) === normalizeRepositoryPath(loadedRoot)
+  );
+}
+
+// A repository main has no record of (listed before the registry existed, or
+// typed into a create form): the user is asked in main's own dialog, naming the
+// normalised path, before it becomes the root that file and Lore writes are
+// confined to.
+async function confirmUnknown(
+  rawPath: unknown,
+  askUser: (shownPath: string) => Promise<boolean>
+): Promise<boolean> {
+  const admissible = checkAdmissible(rawPath);
+  if (!admissible || !hasRepositoryMarker(admissible.path)) return false;
+  const approved = await askUser(displayPath(admissible.path)).catch(
+    (error: unknown) => {
+      log.error("Repository admission dialog failed:", error);
+      return false;
+    }
+  );
+  return approved && admitRepository(admissible.path, "confirmed") !== null;
+}
+
+// LOAD_REPOSITORY. The renderer drives it, so on its own it never authorises a
+// root: the path must already be registered, be a dialog pick main is holding a
+// ticket for, sit inside the registered root that is loaded, or be the root
+// already loaded. Anything else needs the user's yes in main's own dialog.
 export async function loadRepository(
   rawPath: unknown,
   loadedRoot: string,
-  activate: (repoPath: string) => boolean
+  activate: (repoPath: string) => boolean,
+  askUser: (shownPath: string) => Promise<boolean>
 ): Promise<boolean> {
   // Decided against the root loaded before this request switches it.
   const nested = await isNestedInKnownRepository(loadedRoot, rawPath);
+  const authorized =
+    nested ||
+    isLoadedRoot(loadedRoot, rawPath) ||
+    hasDialogTicket(rawPath) ||
+    (isSafeRepositoryPathShape(rawPath) && isKnownRepositoryPath(rawPath)) ||
+    (await confirmUnknown(rawPath, askUser));
+  if (!authorized) {
+    log.warn(`Refused to load repository: ${displayPath(rawPath)}`);
+    return false;
+  }
   try {
     if (!activate(rawPath as string)) return false;
   } catch (error) {
