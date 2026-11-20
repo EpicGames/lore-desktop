@@ -239,6 +239,41 @@ describe("initLoreIPC", () => {
     });
   });
 
+  it("blanks the identity token before an auth event leaves main", async () => {
+    const sender = makeSender();
+    const tokenEvent = {
+      tag: LoreEventTag.AUTH_USER_TOKEN,
+      data: { id: "user-1", token: "secret-jwt", expires: 1 },
+    };
+    vi.mocked(lore).authLocalUserInfo = vi.fn().mockReturnValue({
+      asyncIter: () =>
+        asyncIterFromEvents([
+          tokenEvent,
+          { tag: LoreEventTag.COMPLETE, data: { status: 0 } },
+        ]),
+    });
+
+    await handler(
+      makeIpcEvent(sender),
+      makeArgs({
+        loreLibCall: "authLocalUserInfo" as InvokeArguments["loreLibCall"],
+        repositoryPath: "",
+        loreLibArgs: { withIdentityToken: true },
+      })
+    );
+
+    const sent = JSON.stringify(sender.send.mock.calls);
+    expect(sent).not.toContain("secret-jwt");
+    expect(sender.send).toHaveBeenCalledWith(
+      ipcEvent.LORE_EVENT,
+      expect.objectContaining({
+        events: expect.arrayContaining([
+          { ...tokenEvent, data: { ...tokenEvent.data, token: "" } },
+        ]),
+      })
+    );
+  });
+
   it("does NOT broadcast LORE_EVENT to all views", async () => {
     const sender = makeSender();
     const event = makeIpcEvent(sender);

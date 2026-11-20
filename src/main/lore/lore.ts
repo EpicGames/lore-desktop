@@ -26,6 +26,7 @@ import {
   runInWorker,
   warmupLoreWorker,
 } from "./loreWorkerManager";
+import { redactLoreEvent } from "./redactLoreEvent";
 import { resolveRepositoryPathArgs } from "./repositoryPathArgs";
 import { cleanupViewFile, writeViewFile } from "./viewFile";
 import { beginCloneAttempt, endCloneAttempt } from "../fs/cloneTargets";
@@ -175,7 +176,7 @@ export function initLoreIPC(
         if (isErrorEvent(loreEvent)) {
           log.error(formatLoreError(errorContext(), loreEvent));
         }
-        batcher.push(loreEvent);
+        batcher.push(redactLoreEvent(loreEvent));
       };
 
       // Register before writing; registration authorizes cleanup.

@@ -162,7 +162,8 @@ function assertReadOnlyStatus(
 }
 
 // Credential-returning flags: authList.withToken and authLocalUserInfo.withAccessToken.
-// Not withIdentityToken: the load, clone, and create flows need the event it emits.
+// Not withIdentityToken: the load, clone, and create flows need the event it
+// emits; lore.ts blanks the token in it instead (redactLoreEvent.ts).
 function tokenReturningFlags(loreLibCall: string): readonly string[] {
   switch (loreLibCall) {
     case "authList":
