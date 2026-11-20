@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { mkdirSync } from "fs";
-import { copyFile, unlink, writeFile } from "fs/promises";
+import { copyFile, unlink } from "fs/promises";
 import path from "path";
 
 import { REPOSITORY_METADATA_FOLDER_NAMES } from "@shared/fs";
@@ -13,6 +13,7 @@ import { downloadAsset } from "./downloadAsset";
 import { createActiveViewRulesHandler } from "./readActiveViewRules";
 import { readDirTree } from "./readDirTree";
 import { readFileForRenderer } from "./readFileForRenderer";
+import { saveRepositoryFile } from "./saveRepositoryFile";
 import {
   createTmpFilesDir,
   getTmpFilesDir,
@@ -116,18 +117,10 @@ export function initFsIPC(
 
   ipcMain.handle(
     ipcEvent.SAVE_REPOSITORY_FILE,
-    async (_event, filePath: string, content: string) => {
-      // allowMissing: the file may not exist yet. The check covers the
-      // committed-symlink threat; it's check-then-write, so a concurrent
-      // ancestor swap could still escape (would need O_NOFOLLOW to close).
-      const fullPath = await resolveInsideDirectory(repositoryPath, filePath, {
-        allowMissing: true,
-      });
-
-      const buffer = Buffer.from(content, "utf-8");
-      await writeFile(fullPath, buffer);
-      return buffer.length;
-    }
+    async (_event, filePath: string, content: string) =>
+      // The leaf is opened no-follow; a concurrent swap of an ancestor directory
+      // could still escape, which O_NOFOLLOW on the leaf cannot close.
+      saveRepositoryFile(repositoryPath, filePath, content)
   );
 
   ipcMain.handle(

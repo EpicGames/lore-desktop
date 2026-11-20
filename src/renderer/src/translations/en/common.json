@@ -125,6 +125,7 @@
   "filesTree.files.conflictingTextFile.label": "Conflicting Text File",
   "filesTree.files.conflictingTextFile.toggleView": "Toggle View",
   "filesTree.files.conflictingTextFile.markAsResolved": "Mark as Resolved",
+  "filesTree.files.conflictingTextFile.saveFailed": "Couldn't save {{filePath}}. The file on disk doesn't contain your resolution.",
   "filesTree.folder.empty": "No Files",
   "filesTree.symlink.tooltip": "Symbolic Link",
   "filesTree.nestedRepository.badge": "Separate repository",

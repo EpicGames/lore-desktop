@@ -9,6 +9,7 @@ import {
   ConflictResolutionSide,
 } from "@shared/conflicts";
 
+import { conflictFileSaveFailedAlert } from "../conflictFileSaveFailedAlert";
 import { fileTreeSelectedPathSelector } from "../selectors/fileTreeSelectedPathSelector";
 import {
   MINE_SUFFIX,
@@ -67,7 +68,6 @@ export const conflictFileWriteMiddleware: Middleware = (
 
       const content = decodeWithBom(contentFile.file.content);
 
-      // Fire-and-forget — disk write failure is non-fatal.
       // On success, record the written byte size so the result file
       // size can be read from state without re-encoding.
       window.api
@@ -77,7 +77,9 @@ export const conflictFileWriteMiddleware: Middleware = (
             setConflictResultFileSize({ repositoryId, filePath, size })
           );
         })
-        .catch(() => {});
+        .catch(() => {
+          storeApi.dispatch(conflictFileSaveFailedAlert(filePath));
+        });
 
       // Update block-level state so the editor result panel reflects the change.
       // Prefer conflictOriginalContents (the content before any edits) for
@@ -148,7 +150,6 @@ export const conflictFileWriteMiddleware: Middleware = (
         );
       }
 
-      // Fire-and-forget — disk write failure is non-fatal.
       // On success, record the written byte size so the result file
       // size can be read from state without re-encoding.
       window.api
@@ -159,7 +160,9 @@ export const conflictFileWriteMiddleware: Middleware = (
             setConflictResultFileSize({ repositoryId, filePath, size })
           );
         })
-        .catch(() => {});
+        .catch(() => {
+          storeApi.dispatch(conflictFileSaveFailedAlert(filePath));
+        });
     }
   };
 };

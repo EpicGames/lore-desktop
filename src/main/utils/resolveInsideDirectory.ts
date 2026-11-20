@@ -79,6 +79,8 @@ export const isRealPathInside = (root: string, target: string): boolean => {
 //     syscall (and may name a path that doesn't exist yet).
 //   allowMissing — for write targets whose leaf may not exist: realpath the
 //     nearest existing ancestor instead (the missing tail can't hold symlinks).
+//     A dangling symlink leaf also passes, because Lore commands must be able
+//     to name one; a caller that writes must open with openRegularFileNoFollow.
 export const resolveInsideDirectory = async (
   directory: string,
   targetPath: string,

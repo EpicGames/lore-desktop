@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 import Editor, { type OnMount } from "@monaco-editor/react";
+import { conflictFileSaveFailedAlert } from "@renderer/state/conflictFileSaveFailedAlert";
+import { useAppDispatch } from "@renderer/state/hooks";
 import { setPendingSave } from "@renderer/state/pendingSaveRegistry";
 import { memo, useCallback, useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
@@ -74,6 +76,7 @@ export const ConflictResultMonacoEditor = memo(
     conflictContentRevision = 0,
   }: ConflictResultMonacoEditorProps) => {
     const { t } = useTranslation();
+    const dispatch = useAppDispatch();
 
     const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
     const monacoRef = useRef<typeof monaco | null>(null);
@@ -192,10 +195,13 @@ export const ConflictResultMonacoEditor = memo(
               size
             );
           })
-          .catch(console.error) as Promise<void>;
+          .catch((error: unknown) => {
+            console.error(error);
+            dispatch(conflictFileSaveFailedAlert(savePath));
+          }) as Promise<void>;
         setPendingSave(savePath, savePromise);
       },
-      [getContentForSave]
+      [dispatch, getContentForSave]
     );
 
     const saveToFile = useCallback(
