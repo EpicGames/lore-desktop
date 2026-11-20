@@ -98,7 +98,7 @@
     "electron-builder": "^26.18.0",
     "electron-devtools-installer": "^4.0.0",
     "electron-vite": "^3.1.0",
-    "esbuild": "^0.25.12",
+    "esbuild": "^0.28.1",
     "eslint": "^9.39.4",
     "eslint-plugin-import": "^2.32.0",
     "eslint-plugin-react": "^7.37.5",
@@ -139,6 +139,7 @@
     "overrides": {
       "@react-aria/overlays": "3.27.2",
       "dompurify": ">=3.4.17",
+      "esbuild@^0.25": "^0.28.1",
       "prismjs": ">=1.30.0"
     }
   }

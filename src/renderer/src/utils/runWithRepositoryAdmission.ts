@@ -9,12 +9,16 @@ import type {
   RepositoryActionResult,
 } from "@shared/fs";
 
-// "declined" has none: the user just cancelled main's dialog.
+// "declined" has none: the user just cancelled main's dialog. "busy" has none:
+// main's dialog for the same delete is already open.
 const REFUSAL_MESSAGE_KEYS = {
   "not-registered": "repositories.refusal.notRegistered",
   "not-a-repository": "repositories.refusal.notARepository",
   refused: "repositories.refusal.refused",
+  changed: "repositories.refusal.changed",
+  "trash-failed": "repositories.refusal.trashFailed",
   declined: null,
+  busy: null,
 } as const satisfies Record<RepositoryActionRefusal, string | null>;
 
 export const refusalMessageKey = (reason: RepositoryActionRefusal) =>

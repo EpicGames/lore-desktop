@@ -132,12 +132,18 @@ export type OpenDirectoryResult = {
 // Outcome of an action main resolves by repository key (Open folder, Delete)
 // or of asking it to register one. "not-registered": main holds no entry for
 // the key; "declined": the user cancelled main's confirmation; "refused": the
-// path failed main's admission checks.
+// path failed main's admission checks. Delete only: "busy": a delete of this
+// repository is already waiting on the user; "changed": the folder changed
+// while the user was asked; "trash-failed": the OS could not move it to the
+// Trash (nothing was deleted).
 export type RepositoryActionRefusal =
   | "not-registered"
   | "not-a-repository"
   | "declined"
-  | "refused";
+  | "refused"
+  | "busy"
+  | "changed"
+  | "trash-failed";
 
 export type RepositoryActionResult =
   | { ok: true }

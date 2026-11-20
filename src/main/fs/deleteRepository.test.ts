@@ -1,7 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from "fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+} from "fs";
 import { tmpdir } from "os";
 import path from "path";
 
@@ -19,6 +26,7 @@ import {
 import {
   deleteRepository,
   REPOSITORY_CHECK_TIMEOUT_MS,
+  type DeleteRepositoryDeps,
 } from "./deleteRepository";
 
 const { known, removeRecentProject, forgetKnownRepository, logError, logWarn } =
@@ -48,6 +56,19 @@ vi.mock("../database/database", () => ({ removeRecentProject }));
 const root = mkdtempSync(path.join(tmpdir(), "delete-repo-"));
 let repo: string;
 const isRepository = vi.fn(async (_p: string) => true);
+const countUncommittedChanges = vi.fn(
+  async (_p: string): Promise<number | null> => 0
+);
+const confirm = vi.fn(async (_c: unknown) => true);
+const moveToTrash = vi.fn(async (p: string) => {
+  rmSync(p, { recursive: true, force: true });
+});
+const deps: DeleteRepositoryDeps = {
+  isRepository,
+  countUncommittedChanges,
+  confirm,
+  moveToTrash,
+};
 
 afterAll(() => {
   rmSync(root, { recursive: true, force: true });
@@ -58,6 +79,11 @@ beforeEach(() => {
   for (const key of Object.keys(known)) delete known[key];
   isRepository.mockClear();
   isRepository.mockResolvedValue(true);
+  countUncommittedChanges.mockReset();
+  countUncommittedChanges.mockResolvedValue(0);
+  confirm.mockReset();
+  confirm.mockResolvedValue(true);
+  moveToTrash.mockClear();
   removeRecentProject.mockReset();
   forgetKnownRepository.mockClear();
   logError.mockClear();
@@ -67,15 +93,15 @@ afterEach(() => {
 });
 
 describe("deleteRepository", () => {
-  // Once rm has run the folder is gone; reporting failure would keep a dead
+  // Once the move has run the folder is gone; reporting failure would keep a dead
   // entry in the renderer's list.
-  it("still succeeds when dropping the registry row fails after rm", async () => {
+  it("still succeeds when dropping the registry row fails after the move", async () => {
     known["key-1"] = repo;
     forgetKnownRepository.mockImplementationOnce(() => {
       throw new Error("database is locked");
     });
 
-    expect(await deleteRepository("key-1", isRepository)).toEqual({
+    expect(await deleteRepository("key-1", deps)).toEqual({
       ok: true,
     });
     expect(existsSync(repo)).toBe(false);
@@ -86,7 +112,7 @@ describe("deleteRepository", () => {
   it("drops the canonical row too when deleting by a legacy key", async () => {
     known["legacy-key"] = repo;
 
-    expect(await deleteRepository("legacy-key", isRepository)).toEqual({
+    expect(await deleteRepository("legacy-key", deps)).toEqual({
       ok: true,
     });
     expect(forgetKnownRepository).toHaveBeenCalledWith("legacy-key");
@@ -95,13 +121,13 @@ describe("deleteRepository", () => {
     );
   });
 
-  it("still succeeds when dropping the recent entry fails after rm", async () => {
+  it("still succeeds when dropping the recent entry fails after the move", async () => {
     known["key-1"] = repo;
     removeRecentProject.mockImplementationOnce(() => {
       throw new Error("database is locked");
     });
 
-    expect(await deleteRepository("key-1", isRepository)).toEqual({
+    expect(await deleteRepository("key-1", deps)).toEqual({
       ok: true,
     });
     expect(existsSync(repo)).toBe(false);
@@ -112,7 +138,7 @@ describe("deleteRepository", () => {
   it("removes the registered path, its registry row and its recent entry", async () => {
     known["key-1"] = repo;
 
-    expect(await deleteRepository("key-1", isRepository)).toEqual({
+    expect(await deleteRepository("key-1", deps)).toEqual({
       ok: true,
     });
     expect(isRepository).toHaveBeenCalledWith(repo);
@@ -122,7 +148,7 @@ describe("deleteRepository", () => {
   });
 
   it("refuses an unregistered key without checking or deleting", async () => {
-    expect(await deleteRepository("unknown", isRepository)).toEqual({
+    expect(await deleteRepository("unknown", deps)).toEqual({
       ok: false,
       reason: "not-registered",
     });
@@ -132,7 +158,7 @@ describe("deleteRepository", () => {
 
   it("refuses a path sent in place of a key", async () => {
     known["key-1"] = repo;
-    expect(await deleteRepository(repo, isRepository)).toEqual({
+    expect(await deleteRepository(repo, deps)).toEqual({
       ok: false,
       reason: "not-registered",
     });
@@ -140,7 +166,7 @@ describe("deleteRepository", () => {
   });
 
   it.each([undefined, null, 42, {}, ""])("refuses %j", async (value) => {
-    expect(await deleteRepository(value, isRepository)).toEqual({
+    expect(await deleteRepository(value, deps)).toEqual({
       ok: false,
       reason: "not-registered",
     });
@@ -151,7 +177,7 @@ describe("deleteRepository", () => {
     known["key-1"] = repo;
     isRepository.mockResolvedValue(false);
 
-    expect(await deleteRepository("key-1", isRepository)).toEqual({
+    expect(await deleteRepository("key-1", deps)).toEqual({
       ok: false,
       reason: "not-a-repository",
     });
@@ -164,7 +190,7 @@ describe("deleteRepository", () => {
     known["key-1"] = repo;
     isRepository.mockRejectedValue(new Error("boom"));
 
-    expect(await deleteRepository("key-1", isRepository)).toEqual({
+    expect(await deleteRepository("key-1", deps)).toEqual({
       ok: false,
       reason: "not-a-repository",
     });
@@ -176,7 +202,8 @@ describe("deleteRepository", () => {
     known["key-1"] = repo;
     isRepository.mockReturnValueOnce(new Promise<boolean>(() => {}));
 
-    const result = deleteRepository("key-1", isRepository);
+    const result = deleteRepository("key-1", deps);
+    await vi.waitFor(() => expect(isRepository).toHaveBeenCalled());
     await vi.advanceTimersByTimeAsync(REPOSITORY_CHECK_TIMEOUT_MS);
 
     expect(await result).toEqual({ ok: false, reason: "not-a-repository" });
@@ -190,7 +217,8 @@ describe("deleteRepository", () => {
     isRepository.mockReturnValueOnce(new Promise<boolean>(() => {}));
     logWarn.mockClear();
 
-    const result = deleteRepository("key-1", isRepository);
+    const result = deleteRepository("key-1", deps);
+    await vi.waitFor(() => expect(isRepository).toHaveBeenCalled());
     await vi.advanceTimersByTimeAsync(REPOSITORY_CHECK_TIMEOUT_MS);
     await result;
 
@@ -201,5 +229,176 @@ describe("deleteRepository", () => {
       )
     );
     expect(messages.join("\n")).not.toMatch(/cancel/i);
+  });
+  it("moves the folder to the Trash rather than deleting it", async () => {
+    known["key-1"] = repo;
+
+    await deleteRepository("key-1", deps);
+
+    expect(moveToTrash).toHaveBeenCalledExactlyOnceWith(repo);
+  });
+
+  // The renderer's "type DELETE" dialog is not authority.
+  it("asks in main's own dialog, showing main's uncommitted count", async () => {
+    known["key-1"] = repo;
+    countUncommittedChanges.mockResolvedValue(3);
+
+    await deleteRepository("key-1", deps);
+
+    expect(countUncommittedChanges).toHaveBeenCalledWith(repo);
+    expect(confirm).toHaveBeenCalledExactlyOnceWith({
+      shownPath: repo,
+      uncommittedChanges: 3,
+    });
+  });
+
+  it.each([
+    ["could not be counted", null],
+    ["count failed", new Error("worker died")],
+  ])("still asks when the changes %s", async (_label, outcome) => {
+    known["key-1"] = repo;
+    if (outcome instanceof Error) {
+      countUncommittedChanges.mockRejectedValue(outcome);
+    } else {
+      countUncommittedChanges.mockResolvedValue(outcome);
+    }
+
+    await deleteRepository("key-1", deps);
+
+    expect(confirm).toHaveBeenCalledWith(
+      expect.objectContaining({ uncommittedChanges: null })
+    );
+  });
+
+  it.each([
+    ["declines", () => confirm.mockResolvedValue(false)],
+    ["dialog fails", () => confirm.mockRejectedValue(new Error("no window"))],
+  ])("keeps everything when the user %s", async (_label, arrange) => {
+    known["key-1"] = repo;
+    arrange();
+
+    expect(await deleteRepository("key-1", deps)).toEqual({
+      ok: false,
+      reason: "declined",
+    });
+    expect(moveToTrash).not.toHaveBeenCalled();
+    expect(existsSync(repo)).toBe(true);
+    expect(known["key-1"]).toBe(repo);
+  });
+
+  // What the user approved must be the folder that is moved.
+  it("refuses when the folder is swapped while the user is asked", async () => {
+    known["key-1"] = repo;
+    const original = `${repo}-original`;
+    confirm.mockImplementation(async () => {
+      renameSync(repo, original);
+      mkdirSync(repo);
+      return true;
+    });
+
+    expect(await deleteRepository("key-1", deps)).toEqual({
+      ok: false,
+      reason: "changed",
+    });
+    expect(moveToTrash).not.toHaveBeenCalled();
+    expect(existsSync(original)).toBe(true);
+  });
+
+  it("refuses when the folder is swapped during the repository check", async () => {
+    known["key-1"] = repo;
+    isRepository.mockImplementationOnce(async (p: string) => {
+      renameSync(p, `${p}-original`);
+      mkdirSync(p);
+      return true;
+    });
+
+    expect(await deleteRepository("key-1", deps)).toEqual({
+      ok: false,
+      reason: "not-a-repository",
+    });
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it("refuses when the folder stops being a repository while the user is asked", async () => {
+    known["key-1"] = repo;
+    confirm.mockImplementation(async () => {
+      isRepository.mockResolvedValue(false);
+      return true;
+    });
+
+    expect(await deleteRepository("key-1", deps)).toEqual({
+      ok: false,
+      reason: "changed",
+    });
+    expect(moveToTrash).not.toHaveBeenCalled();
+  });
+
+  it("refuses when the registry entry is dropped while the user is asked", async () => {
+    known["key-1"] = repo;
+    confirm.mockImplementation(async () => {
+      delete known["key-1"];
+      return true;
+    });
+
+    expect(await deleteRepository("key-1", deps)).toEqual({
+      ok: false,
+      reason: "changed",
+    });
+    expect(moveToTrash).not.toHaveBeenCalled();
+  });
+
+  it("refuses a registered path that is a symlink", async () => {
+    const outside = mkdtempSync(path.join(root, "outside-"));
+    const link = path.join(root, `link-${path.basename(repo)}`);
+    symlinkSync(outside, link);
+    known["key-1"] = link;
+
+    expect(await deleteRepository("key-1", deps)).toEqual({
+      ok: false,
+      reason: "not-a-repository",
+    });
+    expect(confirm).not.toHaveBeenCalled();
+    expect(existsSync(outside)).toBe(true);
+  });
+
+  it("refuses a second request while the first is waiting on the user", async () => {
+    known["key-1"] = repo;
+    let answer: (value: boolean) => void = () => {};
+    confirm.mockImplementationOnce(
+      () => new Promise<boolean>((resolve) => (answer = resolve))
+    );
+
+    const first = deleteRepository("key-1", deps);
+    await vi.waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+    expect(await deleteRepository("key-1", deps)).toEqual({
+      ok: false,
+      reason: "busy",
+    });
+    answer(false);
+    expect(await first).toEqual({ ok: false, reason: "declined" });
+    expect(confirm).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks again for each request: a confirmation is never reused", async () => {
+    known["key-1"] = repo;
+    confirm.mockResolvedValueOnce(false);
+    await deleteRepository("key-1", deps);
+
+    await deleteRepository("key-1", deps);
+
+    expect(confirm).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not fall back to a permanent delete when the Trash fails", async () => {
+    known["key-1"] = repo;
+    moveToTrash.mockRejectedValueOnce(new Error("no trash on this volume"));
+
+    expect(await deleteRepository("key-1", deps)).toEqual({
+      ok: false,
+      reason: "trash-failed",
+    });
+    expect(existsSync(repo)).toBe(true);
+    expect(known["key-1"]).toBe(repo);
+    expect(removeRecentProject).not.toHaveBeenCalled();
   });
 });

@@ -48,6 +48,8 @@ import {
 } from "./database/database";
 import { deletePartialCloneTarget } from "./fs/cloneTargets";
 import { confirmRepositoryAdmission } from "./fs/confirmRepositoryAdmission";
+import { confirmRepositoryDelete } from "./fs/confirmRepositoryDelete";
+import { countUncommittedChanges } from "./fs/countUncommittedChanges";
 import { initDefaultRepositoryLocationIPC } from "./fs/defaultRepositoryLocation";
 import { deleteRepository } from "./fs/deleteRepository";
 import { initFsIPC, shutdownFsIPC } from "./fs/fs";
@@ -661,7 +663,13 @@ app
     );
 
     ipcMain.handle(ipcEvent.DELETE_REPOSITORY, async (_event, key: unknown) => {
-      const result = await deleteRepository(key, isLoreRepository);
+      const result = await deleteRepository(key, {
+        isRepository: isLoreRepository,
+        countUncommittedChanges,
+        confirm: ({ shownPath, uncommittedChanges }) =>
+          confirmRepositoryDelete(mainWindow, shownPath, uncommittedChanges),
+        moveToTrash: (repoPath) => shell.trashItem(repoPath),
+      });
       if (result.ok) rebuildMenuWithRecentProjects();
       return result;
     });
