@@ -28,9 +28,6 @@ importers:
       better-sqlite3:
         specifier: ^13.0.3
         version: 13.0.3
-      dotenv:
-        specifier: ^16.6.1
-        version: 16.6.1
       electron-log:
         specifier: ^5.4.4
         version: 5.4.4

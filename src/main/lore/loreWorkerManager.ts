@@ -35,6 +35,7 @@ import {
 import { app, utilityProcess } from "electron";
 import log from "electron-log";
 
+import { childProcessEnv } from "../utils/childProcessEnv";
 import { treeKill } from "../utils/treeKill";
 
 import type { LoreEvent } from "@lore-vcs/sdk/types/events";
@@ -132,6 +133,7 @@ function workerPath(): string {
 function createWorker(dedicated: boolean): Electron.UtilityProcess {
   const child = utilityProcess.fork(workerPath(), [app.getPath("logs")], {
     serviceName: "lore-worker",
+    env: childProcessEnv(process.env),
   });
   if (dedicated) dedicatedWorkers.add(child);
 

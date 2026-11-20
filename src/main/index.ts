@@ -13,7 +13,6 @@ import path from "path";
 import { electronApp, is, optimizer } from "@electron-toolkit/utils";
 import config from "@shared/config";
 import { ipcEvent } from "@shared/ipcEvents";
-import dotenv from "dotenv";
 import {
   app,
   BrowserWindow,
@@ -93,6 +92,7 @@ import {
 } from "./repositoryOpenOrigins";
 import { setupShutDown } from "./shutdown";
 import { callAsync } from "./utils/callAsync";
+import { childProcessEnv } from "./utils/childProcessEnv";
 import {
   recordCommandEvents,
   trackCommandEnd,
@@ -142,7 +142,6 @@ function getBroadcastingViews(): WebContents[] {
   }
   return broadcastingViewsCache;
 }
-dotenv.config();
 log.initialize();
 configureMainLog(log);
 
@@ -422,7 +421,7 @@ function openProjectInNewInstance(repoPath: string) {
   const child = spawn(process.execPath, args, {
     detached: true,
     stdio: "ignore",
-    env: { ...process.env, LORE_SPAWNED: "1" },
+    env: childProcessEnv(process.env, { LORE_SPAWNED: "1" }),
   });
   child.unref();
 }
