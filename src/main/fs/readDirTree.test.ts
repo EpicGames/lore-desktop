@@ -34,6 +34,16 @@ beforeAll(() => {
   mkdirSync(join(dir, ".lore"));
   writeFileSync(join(dir, ".lore", "view"), "/Engine");
 
+  // Git metadata at the root and below an ordinary folder.
+  mkdirSync(join(dir, ".git"));
+  writeFileSync(join(dir, ".git", "HEAD"), "ref: refs/heads/main");
+  mkdirSync(join(dir, "with-git"));
+  mkdirSync(join(dir, "with-git", ".git"));
+  writeFileSync(join(dir, "with-git", "b.txt"), "b");
+
+  // A directory symlink into the repo's own metadata.
+  symlinkSync(join(dir, ".lore"), join(dir, "meta-link"), "dir");
+
   // A directory symlink into the nested repository: the boundary has to
   // hold on this path too, not just for a physical directory entry.
   symlinkSync(join(dir, "nested"), join(dir, "nested-link"), "dir");
@@ -104,10 +114,6 @@ describe("readDirTree", () => {
     expect(lastFolderIndex).toBeLessThan(fileIndex);
   });
 
-  // isRepositoryMetadataPath only matches a root-level .lore/.urc
-  // (fs.test.ts). No separate case here for a deeper one: any directory
-  // containing a .lore/.urc child already becomes a nested-repository
-  // boundary above, so its contents are never listed regardless.
   it("never lists the repo's own .lore metadata folder at the root", async () => {
     const nodes = await readDirTree(dir, 2, dir);
 
@@ -119,5 +125,30 @@ describe("readDirTree", () => {
     const names = nodes.flatMap((n) => [n.name, ...(n.children ?? [])]);
 
     expect(names).not.toContain(".lore");
+  });
+
+  it("never lists .git at the root or below an ordinary folder", async () => {
+    const nodes = await readDirTree(dir, 2, dir);
+    const withGit = nodes.find((n) => n.name === "with-git");
+
+    expect(nodes.find((n) => n.name === ".git")).toBeUndefined();
+    expect(withGit?.children?.map((c) => c.name)).toEqual(["b.txt"]);
+  });
+
+  it("never lists metadata when the listing starts below the root", async () => {
+    const nested = await readDirTree(join(dir, "nested"), 2, dir);
+    const withGit = await readDirTree(join(dir, "with-git"), 2, dir);
+
+    expect(nested.map((n) => n.name)).toEqual(["secret.txt"]);
+    expect(withGit.map((n) => n.name)).toEqual(["b.txt"]);
+  });
+
+  it("does not expose or recurse into a symlink to metadata", async () => {
+    const nodes = await readDirTree(dir, 2, dir);
+    const link = nodes.find((n) => n.name === "meta-link");
+
+    expect(link?.symlinkTargetType).toBe("other");
+    expect(link?.symlinkTarget).toBeUndefined();
+    expect(link?.children).toBeUndefined();
   });
 });

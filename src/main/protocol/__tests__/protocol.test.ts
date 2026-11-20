@@ -30,12 +30,13 @@ vi.mock("node:fs/promises", () => ({
   stat: vi.fn(),
 }));
 
+// The metadata check and the open re-check resolve real paths through this
+// module; identity realpaths keep them off the disk, where /repo does not exist.
 vi.mock("../../utils/resolveInsideDirectory", async (importOriginal) => ({
-  isPathInside: (await importOriginal<typeof ResolveInsideDirectoryModule>())
-    .isPathInside,
-  realpathNative: vi.fn(async (p: string) => p),
-  realpathRootCached: vi.fn(async (p: string) => p),
+  ...(await importOriginal<typeof ResolveInsideDirectoryModule>()),
   resolveInsideDirectory: vi.fn(),
+  realpathNative: vi.fn(async (target: string) => target),
+  realpathRootCached: vi.fn(async (root: string) => root),
 }));
 
 type FakeFile = {
@@ -150,7 +151,8 @@ describe("protocol", () => {
 
       expect(resolveInsideDirectory).toHaveBeenCalledWith(
         "/repo",
-        "images/logo.png"
+        "images/logo.png",
+        undefined
       );
       expect(open).toHaveBeenCalledWith(
         "/repo/images/logo.png",
@@ -183,7 +185,8 @@ describe("protocol", () => {
 
       expect(resolveInsideDirectory).toHaveBeenCalledWith(
         "/repo",
-        "file.png~mine"
+        "file.png~mine",
+        undefined
       );
       expect(response.status).toBe(200);
     });
@@ -205,9 +208,23 @@ describe("protocol", () => {
 
       expect(resolveInsideDirectory).toHaveBeenCalledWith(
         "/repo",
-        "file.png~base"
+        "file.png~base",
+        undefined
       );
       expect(response.status).toBe(200);
+    });
+
+    // ref 26435: lore-file must not serve repository metadata.
+    it("returns 404 for a path inside repository metadata", async () => {
+      vi.mocked(resolveInsideDirectory).mockResolvedValue("/repo/.lore/config");
+
+      initProtocolHandlers(vi.fn(() => "/repo"));
+
+      const handler = vi.mocked(protocol.handle).mock.calls[0][1];
+      const response = await handler(mockRequest(".lore/config"));
+
+      expect(response.status).toBe(404);
+      expect(open).not.toHaveBeenCalled();
     });
 
     it("returns 413 without reading a file over the byte limit", async () => {
@@ -313,7 +330,11 @@ describe("protocol", () => {
       const request = mockRequest("file.png", "invalid");
       const response = await handler(request);
 
-      expect(resolveInsideDirectory).toHaveBeenCalledWith("/repo", "file.png");
+      expect(resolveInsideDirectory).toHaveBeenCalledWith(
+        "/repo",
+        "file.png",
+        undefined
+      );
       expect(response.status).toBe(200);
     });
 

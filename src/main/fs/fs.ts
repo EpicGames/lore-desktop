@@ -29,6 +29,7 @@ import {
 import { shutdownUassetPreviewWorker } from "./uasset/uassetPreview";
 import { watchRepo, type WatchRepoHandle } from "./watchRepo";
 import { broadCastEventToViews } from "../utils/broadcastEventToViews";
+import { resolveRepositoryContentPath } from "../utils/repositoryMetadataPath";
 import {
   clearRealpathRootCache,
   resolveInsideDirectory,
@@ -108,7 +109,7 @@ export function initFsIPC(
       // the lexical path, so readDirTree's relativePath values stay consistent
       // with repositoryPath while the traversal can't be pointed outside it.
       const root = startPath
-        ? await resolveInsideDirectory(repositoryPath, startPath, {
+        ? await resolveRepositoryContentPath(repositoryPath, startPath, {
             allowMissing: true,
           })
         : repositoryPath;
@@ -124,7 +125,7 @@ export function initFsIPC(
       try {
         // Inside the try so an unreadable file (ELOOP/ENOTDIR/etc.) degrades to
         // empty content instead of rejecting the IPC promise.
-        const fullPath = await resolveInsideDirectory(
+        const fullPath = await resolveRepositoryContentPath(
           repositoryPath,
           filePath,
           {
@@ -150,7 +151,10 @@ export function initFsIPC(
   ipcMain.handle(
     ipcEvent.DOWNLOAD_REPOSITORY_ASSET,
     async (_event, filePath: string) => {
-      const fullPath = await resolveInsideDirectory(repositoryPath, filePath);
+      const fullPath = await resolveRepositoryContentPath(
+        repositoryPath,
+        filePath
+      );
       await downloadAsset(fullPath);
     }
   );
@@ -207,7 +211,10 @@ export function initFsIPC(
 
       // Source is read (symlink-followed) from the repo; dest is written into
       // the backup dir. Both get the symlink-escape check.
-      const sourcePath = await resolveInsideDirectory(repositoryPath, filePath);
+      const sourcePath = await resolveRepositoryContentPath(
+        repositoryPath,
+        filePath
+      );
       const destPath = await resolveInsideDirectory(
         conflictBackupDir,
         filePath,
@@ -268,7 +275,7 @@ export function initFsIPC(
     ipcEvent.ADD_REPOSITORY_TO_IGNORE,
     async (_event, relativePath: string, isDirectory: boolean) => {
       // Reject traversal before writing. allowMissing: the item need not exist.
-      await resolveInsideDirectory(repositoryPath, relativePath, {
+      await resolveRepositoryContentPath(repositoryPath, relativePath, {
         allowMissing: true,
       });
 

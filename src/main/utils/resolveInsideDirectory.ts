@@ -130,7 +130,9 @@ export const resolveInsideDirectory = async (
 
 // Realpath the nearest existing ancestor, then re-attach the missing tail —
 // whose segments don't exist, so none can be a symlink that escapes.
-const realpathOfNearestAncestor = async (target: string): Promise<string> => {
+export const realpathOfNearestAncestor = async (
+  target: string
+): Promise<string> => {
   // Start at the parent — the leaf is already known missing.
   let existing = path.dirname(target);
   while (true) {

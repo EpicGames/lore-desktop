@@ -6,12 +6,12 @@ import { lstat, readdir, stat } from "fs/promises";
 import path from "path";
 import { promisify } from "util";
 
-import {
-  isExpandableNode,
-  isRepositoryMetadataPath,
-  REPOSITORY_METADATA_FOLDER_NAMES,
-} from "@shared/fs";
+import { isExpandableNode, REPOSITORY_METADATA_FOLDER_NAMES } from "@shared/fs";
 
+import {
+  hasMetadataSegment,
+  isMetadataDirName,
+} from "../utils/repositoryMetadataPath";
 import {
   isPathInside,
   realpathRootCached,
@@ -81,10 +81,10 @@ export async function readDirTree(
     const full = path.join(root, entry);
     const relative = unifyPath(path.relative(repositoryPath, full));
 
-    // Skipped: the SDK rejects tracked-tree operations on the repo's own
-    // metadata folder, so listing it only dead-ends. relative-path based,
-    // so a same-named folder deeper in the tree is unaffected.
-    if (isRepositoryMetadataPath(relative)) continue;
+    // Metadata (.lore, .urc, .git) at any depth is refused by the file
+    // handlers, so it is never listed either. A nested repository is still
+    // detected by its marker, not by listing it.
+    if (isMetadataDirName(entry)) continue;
 
     let lst: Stats;
     try {
@@ -123,8 +123,12 @@ export async function readDirTree(
       try {
         // Fail closed: null root (unresolvable) counts as escaping.
         const realTarget = await realpathNative(full);
+        // A link into metadata is treated like an escape: no target, no
+        // listing of its contents.
         const escapesRepo =
-          realRoot === null || !isPathInside(realRoot, realTarget);
+          realRoot === null ||
+          !isPathInside(realRoot, realTarget) ||
+          hasMetadataSegment(realRoot, realTarget);
 
         // Omit symlinkTarget for escaping links so the renderer can't map the
         // host filesystem.

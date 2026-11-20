@@ -9,11 +9,11 @@ import { protocol } from "electron";
 import log from "electron-log";
 
 import { exceedsImageLimits } from "../utils/imageDimensions";
+import { resolveRepositoryContentPath } from "../utils/repositoryMetadataPath";
 import {
   isPathInside,
   realpathNative,
   realpathRootCached,
-  resolveInsideDirectory,
 } from "../utils/resolveInsideDirectory";
 
 import type { Stats } from "node:fs";
@@ -145,7 +145,7 @@ export function initProtocolHandlers(getRepositoryPath: () => string) {
 
       // CRITICAL: realpath check (default) so a committed in-repo symlink (e.g.
       // logo.png -> /etc/passwd) can't redirect the read below outside the repo.
-      const fullPath = await resolveInsideDirectory(
+      const fullPath = await resolveRepositoryContentPath(
         repositoryPath,
         targetRelativePath
       );
@@ -184,6 +184,7 @@ export function initProtocolHandlers(getRepositoryPath: () => string) {
       if (
         error instanceof Error &&
         (error.message.includes("Path escapes") ||
+          error.message.includes("repository metadata") ||
           error.message.includes("ENOENT"))
       ) {
         return notFound();

@@ -17,11 +17,13 @@ vi.mock("../selectors/lastLoadedRepositoryFileTreeSelector", () => ({
     treeSelectorMock(...args),
 }));
 
+const REPOSITORY_PATH = "/repos/lore-view-dialog-test";
+
 function makeFile(text: string) {
   return {
-    content: new TextEncoder().encode(text).buffer,
-    byteLength: text.length,
-    isBinary: false,
+    repositoryPath: REPOSITORY_PATH,
+    status: "read" as const,
+    rules: text.split("\n").filter((line) => line.length > 0),
   };
 }
 
@@ -33,16 +35,16 @@ const dir = (relativePath: string): FsNode => ({
 });
 
 describe("loreRecoverOutOfViewPathsFromViewFile", () => {
-  let loadRepositoryFileMock: ReturnType<typeof vi.fn>;
+  let getActiveViewRulesMock: ReturnType<typeof vi.fn>;
   let originalApi: typeof window.api;
   let dispatch: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
     treeSelectorMock.mockReset();
-    loadRepositoryFileMock = vi.fn();
+    getActiveViewRulesMock = vi.fn();
     originalApi = window.api;
     window.api = {
-      loadRepositoryFile: loadRepositoryFileMock,
+      getActiveViewRules: getActiveViewRulesMock,
     } as unknown as typeof window.api;
 
     dispatch = vi.fn((action: unknown) => action);
@@ -63,7 +65,7 @@ describe("loreRecoverOutOfViewPathsFromViewFile", () => {
     dispatch.mock.calls.some((call) => setOutOfViewPaths.match(call[0]));
 
   it("seeds outOfViewPaths from .lore/view when it excludes real tree nodes", async () => {
-    loadRepositoryFileMock.mockResolvedValue(
+    getActiveViewRulesMock.mockResolvedValue(
       makeFile("/Content\n/assets\n/docs")
     );
     treeSelectorMock.mockReturnValue([
@@ -75,7 +77,7 @@ describe("loreRecoverOutOfViewPathsFromViewFile", () => {
 
     await run();
 
-    expect(loadRepositoryFileMock).toHaveBeenCalledWith(".lore/view");
+    expect(getActiveViewRulesMock).toHaveBeenCalledTimes(1);
     expect(dispatch).toHaveBeenCalledWith(
       setOutOfViewPaths({
         repositoryPath: "/repos/lore-view-dialog-test",
@@ -84,11 +86,14 @@ describe("loreRecoverOutOfViewPathsFromViewFile", () => {
     );
   });
 
-  it("does nothing when the view file is empty (Everything, no view)", async () => {
-    loadRepositoryFileMock.mockResolvedValue({
-      content: new ArrayBuffer(0),
-      byteLength: 0,
-      isBinary: false,
+  it.each([
+    ["absent (Everything, no view)", { status: "absent" }],
+    ["unreadable", { status: "unreadable" }],
+    ["empty", { status: "read", rules: [] }],
+  ])("does nothing when the view file is %s", async (_label, view) => {
+    getActiveViewRulesMock.mockResolvedValue({
+      repositoryPath: REPOSITORY_PATH,
+      ...view,
     });
 
     await run();
@@ -97,8 +102,20 @@ describe("loreRecoverOutOfViewPathsFromViewFile", () => {
     expect(didSeed()).toBe(false);
   });
 
+  it("ignores rules main read for a different repository", async () => {
+    getActiveViewRulesMock.mockResolvedValue({
+      ...makeFile("/Content"),
+      repositoryPath: "/repos/other",
+    });
+    treeSelectorMock.mockReturnValue([dir("Content")]);
+
+    await run();
+
+    expect(didSeed()).toBe(false);
+  });
+
   it("does nothing when the tree hasn't loaded yet", async () => {
-    loadRepositoryFileMock.mockResolvedValue(makeFile("/Content"));
+    getActiveViewRulesMock.mockResolvedValue(makeFile("/Content"));
     treeSelectorMock.mockReturnValue([]);
 
     await run();
@@ -109,7 +126,7 @@ describe("loreRecoverOutOfViewPathsFromViewFile", () => {
   it("seeds a plain exclude even for a folder sparse checkout already deleted, so it's absent from the loaded tree entirely", async () => {
     // computeOutOfViewPaths covers this directly; this just confirms the
     // thunk doesn't itself require a tree-node match before dispatching.
-    loadRepositoryFileMock.mockResolvedValue(makeFile("/Content"));
+    getActiveViewRulesMock.mockResolvedValue(makeFile("/Content"));
     treeSelectorMock.mockReturnValue([dir("Engine")]);
 
     await run();
@@ -123,7 +140,7 @@ describe("loreRecoverOutOfViewPathsFromViewFile", () => {
   });
 
   it("does nothing when the view file is Everything (no exclude rules at all)", async () => {
-    loadRepositoryFileMock.mockResolvedValue(makeFile(""));
+    getActiveViewRulesMock.mockResolvedValue(makeFile(""));
     treeSelectorMock.mockReturnValue([dir("Content"), dir("Engine")]);
 
     await run();
@@ -134,7 +151,7 @@ describe("loreRecoverOutOfViewPathsFromViewFile", () => {
   // A CLI-written view with a reserved pattern character (e.g.
   // `/Engine/*`) must warn, not silently match the empty-view [].
   it("warns and does not seed outOfViewPaths when the view file has a reserved pattern character", async () => {
-    loadRepositoryFileMock.mockResolvedValue(makeFile("/Engine/*"));
+    getActiveViewRulesMock.mockResolvedValue(makeFile("/Engine/*"));
     treeSelectorMock.mockReturnValue([dir("Engine")]);
 
     await run();
@@ -153,7 +170,7 @@ describe("loreRecoverOutOfViewPathsFromViewFile", () => {
   });
 
   it("dispatches the same alert id across repeated calls, so repeats collapse instead of stacking", async () => {
-    loadRepositoryFileMock.mockResolvedValue(makeFile("/Engine/*"));
+    getActiveViewRulesMock.mockResolvedValue(makeFile("/Engine/*"));
     treeSelectorMock.mockReturnValue([dir("Engine")]);
 
     await run();

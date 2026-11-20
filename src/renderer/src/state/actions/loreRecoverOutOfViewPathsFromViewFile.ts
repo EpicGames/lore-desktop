@@ -15,7 +15,6 @@
 
 import { createAsyncThunk } from "@reduxjs/toolkit";
 import { computeOutOfViewPaths } from "@renderer/utils/computeOutOfViewPaths";
-import { decodeWithBom } from "@renderer/utils/decodeWithBom";
 import { hashRepositoryPath } from "@renderer/utils/hashRepositoryPath";
 import i18n from "@renderer/utils/i18n";
 import { findUnsafeViewFilterLine } from "@renderer/utils/viewFilterPathspec";
@@ -39,13 +38,16 @@ export const loreRecoverOutOfViewPathsFromViewFile = createAsyncThunk<
 >(
   "lore/recoverOutOfViewPathsFromViewFile",
   async ({ repositoryPath }, { dispatch, getState }) => {
-    // Repo-relative path, resolved by main against whichever repository its
-    // FS IPC is bound to — only safe after an activating load, never for an
-    // activate:false background/import load.
-    const file = await window.api.loadRepositoryFile(".lore/view");
-    if (file.byteLength === 0) return;
+    // Main reads the view file of whichever repository it has loaded (the
+    // generic file IPC refuses metadata paths), so only safe after an
+    // activating load, never for an activate:false background/import load.
+    const view = await window.api.getActiveViewRules();
+    if (view.repositoryPath !== repositoryPath || view.status !== "read") {
+      return;
+    }
+    if (view.rules.length === 0) return;
 
-    const viewFileContent = decodeWithBom(file.content);
+    const viewFileContent = view.rules.join("\n");
 
     // Run before computeOutOfViewPaths: that function treats this same case as empty.
     const lines = viewFileContent
