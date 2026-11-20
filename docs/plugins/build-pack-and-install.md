@@ -137,13 +137,13 @@ It does not include `src/`, `node_modules/`, or anything else. The manifest is v
 4. Select **Add plugin**, then click **browse**.
 5. Choose the plugin zip.
 
-You can also drag one or more zip files onto the **Add plugin** dialog. Files install one at a time, with progress shown for each file. A failed file stays listed with its error until you remove it.
+You can also drag one or more zip files onto the **Add plugin** dialog. Files install one at a time, with progress shown for each file. A failed file stays listed with its error until you remove it. Lore Desktop asks you to confirm each dragged file in a system dialog that names the plugin, its version and the zip.
 
 The plugin appears at the top of the list and is selected.
 
 The zip must contain `package.json` at its root. Archives with the manifest inside a folder, such as macOS **Compress** output, are rejected. The host also checks `engines.lore` against the app version.
 
-Reinstalling the same plugin id asks for confirmation and shows the installed and incoming versions.
+Reinstalling the same plugin id asks for confirmation in a system dialog that shows the installed and incoming versions. A dragged zip that replaces an installed plugin asks once.
 
 Only zip-installed plugins can be replaced this way. A zip whose id matches a linked development plugin is refused (see section 4b). A zip whose id matches a plugin bundled with the app is refused because bundled plugins cannot be replaced; give your plugin a different id.
 

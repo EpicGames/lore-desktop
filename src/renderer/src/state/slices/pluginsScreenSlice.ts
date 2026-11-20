@@ -24,13 +24,11 @@ import type { PluginRecord } from "@shared/plugins/pluginRecord";
 
 export type PluginsListStatus = "idle" | "loading" | "loaded" | "error";
 
-// "refused" is decided at staging time (not a .zip); "confirming" is the
-// replace-existing prompt being up for that file.
+// "refused" is decided at staging time (not a .zip).
 export type StagedInstallStatus =
   | "staged"
   | "refused"
   | "installing"
-  | "confirming"
   | "installed"
   | "failed"
   | "cancelled";
@@ -254,26 +252,10 @@ const pluginsScreenSlice = createSlice({
     },
     removeStagedInstall: (state, action: PayloadAction<string>) => {
       const item = findStagedInstall(state, action.payload);
-      if (
-        !item ||
-        item.status === "installing" ||
-        item.status === "confirming"
-      ) {
-        return;
-      }
+      if (!item || item.status === "installing") return;
       state.install.items = state.install.items.filter(
         (candidate) => candidate.installId !== action.payload
       );
-    },
-    setStagedInstallStatus: (
-      state,
-      action: PayloadAction<{
-        installId: string;
-        status: "installing" | "confirming";
-      }>
-    ) => {
-      const item = findStagedInstall(state, action.payload.installId);
-      if (item) item.status = action.payload.status;
     },
     setInstallRunning: (state, action: PayloadAction<boolean>) => {
       state.install.running = action.payload;
@@ -466,7 +448,6 @@ export const {
   setInstallError,
   stageInstallFiles,
   removeStagedInstall,
-  setStagedInstallStatus,
   setInstallRunning,
   installProgress,
 } = pluginsScreenSlice.actions;

@@ -94,6 +94,7 @@ let installError: Error | null;
 let installHook: ((dir: string) => void) | null;
 let retireHook: (() => void) | null;
 let picked: ReturnType<typeof createPickedPaths>;
+let confirmInstall: ReturnType<typeof vi.fn>;
 let leftoverTempDirs: string[];
 
 const runtime: InstallRuntime = {
@@ -121,6 +122,7 @@ beforeEach(() => {
   installHook = null;
   retireHook = null;
   picked = createPickedPaths();
+  confirmInstall = vi.fn(async () => true);
   (lstatSync as unknown as ReturnType<typeof vi.fn>).mockClear();
   (renameSyncMock as unknown as ReturnType<typeof vi.fn>).mockImplementation(
     actualFs.renameSync
@@ -148,6 +150,7 @@ function deps(overrides: Partial<InstallDeps> = {}): InstallDeps {
     getInstalled: () => null,
     pickedPaths: picked,
     forbiddenRoots: [],
+    confirmInstall: confirmInstall as InstallDeps["confirmInstall"],
     ...overrides,
   };
 }
@@ -279,11 +282,71 @@ describe("installPluginFromZip", () => {
     expect(calls).toEqual([{ kind: "install", arg: destDir() }]);
   });
 
-  it("asks for confirmation when the id is already installed", async () => {
+  it.each([
+    ["an older", "0.9.0"],
+    ["the same", "1.0.0"],
+  ])(
+    "asks main's dialog before replacing %s installed version",
+    async (_label, existingVersion) => {
+      const zip = await validPluginZip();
+      const existingDir = path.join(pluginsRoot, "@acme", "demo");
+      mkdirSync(existingDir, { recursive: true });
+      writeFileSync(path.join(existingDir, "old.txt"), "old");
+      confirmInstall.mockResolvedValue(false);
+
+      const result = await installPluginFromZip(
+        pickerArgs(zip),
+        deps({
+          getInstalled: () => ({
+            version: existingVersion,
+            path: existingDir,
+            source: "user",
+          }),
+        })
+      );
+
+      expect(confirmInstall).toHaveBeenCalledExactlyOnceWith({
+        pluginId: "@acme/demo",
+        version: "1.0.0",
+        zipName: "demo.zip",
+        existingVersion,
+      });
+      expect(result).toEqual({ status: "declined", pluginId: "@acme/demo" });
+      expect(readdirSync(existingDir)).toEqual(["old.txt"]);
+      expect(calls).toEqual([]);
+      expect(picked.has(zip)).toBe(false);
+    }
+  );
+
+  // A renderer flag is not an approval.
+  it("ignores a renderer-sent confirmReplace", async () => {
     const zip = await validPluginZip();
     const existingDir = path.join(pluginsRoot, "@acme", "demo");
     mkdirSync(existingDir, { recursive: true });
     writeFileSync(path.join(existingDir, "old.txt"), "old");
+    confirmInstall.mockResolvedValue(false);
+
+    const result = await installPluginFromZip(
+      { ...pickerArgs(zip), confirmReplace: true },
+      deps({
+        getInstalled: () => ({
+          version: "0.9.0",
+          path: existingDir,
+          source: "user",
+        }),
+      })
+    );
+
+    expect(result.status).toBe("declined");
+    expect(readdirSync(existingDir)).toEqual(["old.txt"]);
+  });
+
+  it("treats a failing confirmation dialog as declined", async () => {
+    const zip = await validPluginZip();
+    const existingDir = path.join(pluginsRoot, "@acme", "demo");
+    mkdirSync(existingDir, { recursive: true });
+    writeFileSync(path.join(existingDir, "old.txt"), "old");
+    confirmInstall.mockRejectedValue(new Error("window gone"));
 
     const result = await installPluginFromZip(
       pickerArgs(zip),
@@ -296,64 +359,16 @@ describe("installPluginFromZip", () => {
       })
     );
 
-    expect(result).toEqual({
-      status: "needs-confirm",
-      pluginId: "@acme/demo",
-      existingVersion: "0.9.0",
-      incomingVersion: "1.0.0",
-    });
+    expect(result.status).toBe("declined");
     expect(readdirSync(existingDir)).toEqual(["old.txt"]);
-    expect(calls).toEqual([]);
   });
 
-  it("asks for confirmation even when the incoming version matches the installed one", async () => {
+  it("does not ask for a new install from the picker", async () => {
     const zip = await validPluginZip();
-    const existingDir = path.join(pluginsRoot, "@acme", "demo");
-    mkdirSync(existingDir, { recursive: true });
-    writeFileSync(path.join(existingDir, "old.txt"), "old");
 
-    const result = await installPluginFromZip(
-      pickerArgs(zip),
-      deps({
-        getInstalled: () => ({
-          version: "1.0.0",
-          path: existingDir,
-          source: "user",
-        }),
-      })
-    );
+    await installPluginFromZip(pickerArgs(zip), deps());
 
-    expect(result).toEqual({
-      status: "needs-confirm",
-      pluginId: "@acme/demo",
-      existingVersion: "1.0.0",
-      incomingVersion: "1.0.0",
-    });
-    expect(readdirSync(existingDir)).toEqual(["old.txt"]);
-    expect(calls).toEqual([]);
-  });
-
-  it("treats an explicit confirmReplace: false like an absent one", async () => {
-    const zip = await validPluginZip();
-    const existingDir = path.join(pluginsRoot, "@acme", "demo");
-    mkdirSync(existingDir, { recursive: true });
-    writeFileSync(path.join(existingDir, "old.txt"), "old");
-
-    const result = await installPluginFromZip(
-      pickerArgs(zip, { confirmReplace: false }),
-      deps({
-        getInstalled: () => ({
-          version: "0.9.0",
-          path: existingDir,
-          source: "user",
-        }),
-      })
-    );
-
-    expect(result.status).toBe("needs-confirm");
-    expect(readdirSync(existingDir)).toEqual(["old.txt"]);
-    expect(calls).toEqual([]);
-    expect(picked.has(zip)).toBe(true);
+    expect(confirmInstall).not.toHaveBeenCalled();
   });
 
   it("retires then replaces the existing install once confirmed", async () => {
@@ -363,7 +378,7 @@ describe("installPluginFromZip", () => {
     writeFileSync(path.join(existingDir, "old.txt"), "old");
 
     const result = await installPluginFromZip(
-      pickerArgs(zip, { confirmReplace: true }),
+      pickerArgs(zip),
       deps({
         getInstalled: () => ({
           version: "0.9.0",
@@ -399,9 +414,9 @@ describe("installPluginFromZip", () => {
         "@acme/demo is bundled with the app and cannot be replaced by a zip; give the plugin a different id to install it",
     },
   ])("when the id is a $source plugin", ({ source, dir, message }) => {
-    it.each([undefined, false, true])(
-      "refuses without touching it (confirmReplace: %s)",
-      async (confirmReplace) => {
+    it.each(["picker", "drop"] as const)(
+      "refuses a %s install without asking or touching it",
+      async (origin) => {
         const zip = await validPluginZip();
         const existingDir = dir();
         mkdirSync(existingDir, { recursive: true });
@@ -411,10 +426,7 @@ describe("installPluginFromZip", () => {
 
         await expect(
           installPluginFromZip(
-            pickerArgs(
-              zip,
-              confirmReplace === undefined ? {} : { confirmReplace }
-            ),
+            { ...pickerArgs(zip), origin },
             deps({
               getInstalled: () => ({
                 version: "0.9.0",
@@ -426,6 +438,7 @@ describe("installPluginFromZip", () => {
         ).rejects.toThrow(message);
 
         expect(calls).toEqual([]);
+        expect(confirmInstall).not.toHaveBeenCalled();
         expect(readdirSync(existingDir)).toEqual(["old.txt"]);
         expect(existsSync(pluginsRoot)).toBe(false);
       }
@@ -448,7 +461,7 @@ describe("installPluginFromZip", () => {
 
       await expect(
         installPluginFromZip(
-          pickerArgs(zip, { confirmReplace: true }),
+          pickerArgs(zip),
           deps({
             getInstalled: () => ({
               version: "0.9.0",
@@ -481,7 +494,7 @@ describe("installPluginFromZip", () => {
 
       await expect(
         installPluginFromZip(
-          pickerArgs(zip, { confirmReplace: true }),
+          pickerArgs(zip),
           deps({
             getInstalled: () => ({
               version: "0.9.0",
@@ -518,7 +531,7 @@ describe("installPluginFromZip", () => {
 
       await expect(
         installPluginFromZip(
-          pickerArgs(zip, { confirmReplace: true }),
+          pickerArgs(zip),
           deps({
             getInstalled: () => ({
               version: "0.9.0",
@@ -561,7 +574,7 @@ describe("installPluginFromZip", () => {
 
       await expect(
         installPluginFromZip(
-          pickerArgs(zip, { confirmReplace: true }),
+          pickerArgs(zip),
           deps({
             getInstalled: () => ({
               version: "0.9.0",
@@ -581,7 +594,7 @@ describe("installPluginFromZip", () => {
       const existingDir = path.join(pluginsRoot, "@acme", "demo");
 
       const result = await installPluginFromZip(
-        pickerArgs(zip, { confirmReplace: true }),
+        pickerArgs(zip),
         deps({
           getInstalled: () => ({
             version: "0.9.0",
@@ -617,7 +630,7 @@ describe("installPluginFromZip", () => {
 
       await expect(
         installPluginFromZip(
-          pickerArgs(zip, { confirmReplace: true }),
+          pickerArgs(zip),
           deps({
             getInstalled: () => ({
               version: "0.9.0",
@@ -653,7 +666,7 @@ describe("installPluginFromZip", () => {
 
     await expect(
       installPluginFromZip(
-        pickerArgs(zip, { confirmReplace: true }),
+        pickerArgs(zip),
         deps({
           getInstalled: () => ({
             version: "0.9.0",
@@ -810,28 +823,24 @@ describe("installPluginFromZip", () => {
       expect(picked.has(zip)).toBe(false);
     });
 
-    it("keeps the path across the needs-confirm round trip", async () => {
+    it("consumes the path when the user declines the replace", async () => {
       const zip = await validPluginZip();
       const existingDir = path.join(pluginsRoot, "@acme", "demo");
       mkdirSync(existingDir, { recursive: true });
-      const existing = () => ({
-        version: "0.9.0",
-        path: existingDir,
-        source: "user",
-      });
+      confirmInstall.mockResolvedValue(false);
 
-      const first = await installPluginFromZip(
+      const result = await installPluginFromZip(
         pickerArgs(zip),
-        deps({ getInstalled: existing })
+        deps({
+          getInstalled: () => ({
+            version: "0.9.0",
+            path: existingDir,
+            source: "user",
+          }),
+        })
       );
-      expect(first.status).toBe("needs-confirm");
-      expect(picked.has(zip)).toBe(true);
 
-      const second = await installPluginFromZip(
-        pickerArgs(zip, { confirmReplace: true }),
-        deps({ getInstalled: existing })
-      );
-      expect(second).toEqual({ status: "installed", pluginId: "@acme/demo" });
+      expect(result.status).toBe("declined");
       expect(picked.has(zip)).toBe(false);
     });
 
@@ -853,7 +862,8 @@ describe("installPluginFromZip", () => {
   });
 
   // A dropped zip was never handed out by the picker, so it skips the
-  // allow-list and must survive every other check unchanged.
+  // allow-list; main's own confirmation is the approval, and every other check
+  // still applies.
   describe("drop origin", () => {
     // Copies a picker-recorded zip to a path the allow-list has never seen.
     async function unpickedZip(name = "dropped.zip"): Promise<string> {
@@ -864,16 +874,40 @@ describe("installPluginFromZip", () => {
       return target;
     }
 
-    it("installs a valid zip that the picker never returned", async () => {
+    it("installs a zip the picker never returned once main's dialog approves it", async () => {
       const zip = await unpickedZip();
 
       const result = await installPluginFromZip(dropArgs(zip), deps());
 
+      expect(confirmInstall).toHaveBeenCalledExactlyOnceWith({
+        pluginId: "@acme/demo",
+        version: "1.0.0",
+        zipName: "dropped.zip",
+      });
       expect(result).toEqual({ status: "installed", pluginId: "@acme/demo" });
       expect(readFileSync(path.join(destDir(), "index.js"), "utf8")).toBe(
         "module.exports = {};"
       );
       expect(calls).toEqual([{ kind: "install", arg: destDir() }]);
+    });
+
+    // Claiming "drop" must not skip consent.
+    it("installs nothing when the user declines", async () => {
+      const zip = await unpickedZip();
+      confirmInstall.mockResolvedValue(false);
+
+      const result = await installPluginFromZip(dropArgs(zip), deps());
+
+      expect(result).toEqual({ status: "declined", pluginId: "@acme/demo" });
+      expect(calls).toEqual([]);
+      expect(readdirSync(pluginsRoot)).toEqual([]);
+    });
+
+    it("asks only after validating, so a bad zip never reaches the dialog", async () => {
+      await expect(
+        installPluginFromZip(dropArgs("dropped.zip"), deps())
+      ).rejects.toThrow("Invalid plugin zip path");
+      expect(confirmInstall).not.toHaveBeenCalled();
     });
 
     it("neither adds the path to the allow-list nor consumes anything", async () => {
@@ -964,30 +998,27 @@ describe("installPluginFromZip", () => {
       expect(readdirSync(pluginsRoot)).toEqual([]);
     });
 
-    it("completes the needs-confirm round trip without touching the allow-list", async () => {
+    it("asks once, naming both versions, when the drop replaces an install", async () => {
       const zip = await unpickedZip();
       const existingDir = path.join(pluginsRoot, "@acme", "demo");
       mkdirSync(existingDir, { recursive: true });
       writeFileSync(path.join(existingDir, "old.txt"), "old");
-      const existing = () => ({
-        version: "0.9.0",
-        path: existingDir,
-        source: "user",
-      });
 
-      const first = await installPluginFromZip(
+      const result = await installPluginFromZip(
         dropArgs(zip),
-        deps({ getInstalled: existing })
+        deps({
+          getInstalled: () => ({
+            version: "0.9.0",
+            path: existingDir,
+            source: "user",
+          }),
+        })
       );
-      expect(first.status).toBe("needs-confirm");
-      expect(picked.has(zip)).toBe(false);
 
-      const second = await installPluginFromZip(
-        dropArgs(zip, { confirmReplace: true }),
-        deps({ getInstalled: existing })
+      expect(confirmInstall).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ existingVersion: "0.9.0" })
       );
-      expect(second).toEqual({ status: "installed", pluginId: "@acme/demo" });
-      expect(picked.has(zip)).toBe(false);
+      expect(result).toEqual({ status: "installed", pluginId: "@acme/demo" });
       expect(existsSync(path.join(destDir(), "old.txt"))).toBe(false);
       expect(existsSync(path.join(destDir(), "package.json"))).toBe(true);
     });
@@ -1131,10 +1162,11 @@ describe("installPluginFromZip", () => {
       expect(events).toEqual([]);
     });
 
-    it("stops at checking on needs-confirm, with no terminal event", async () => {
+    it("stops after checking when the user declines", async () => {
       const zip = await validPluginZip();
       const existingDir = path.join(pluginsRoot, "@acme", "demo");
       mkdirSync(existingDir, { recursive: true });
+      confirmInstall.mockResolvedValue(false);
 
       const result = await installPluginFromZip(
         pickerArgs(zip),
@@ -1148,8 +1180,13 @@ describe("installPluginFromZip", () => {
         })
       );
 
-      expect(result.status).toBe("needs-confirm");
-      expect(collapsed()).toEqual(["validating", "extracting", "checking"]);
+      expect(result.status).toBe("declined");
+      expect(collapsed()).toEqual([
+        "validating",
+        "extracting",
+        "checking",
+        "done",
+      ]);
     });
 
     it("walks every phase on a confirmed replace", async () => {
@@ -1158,7 +1195,7 @@ describe("installPluginFromZip", () => {
       mkdirSync(existingDir, { recursive: true });
 
       await installPluginFromZip(
-        pickerArgs(zip, { confirmReplace: true }),
+        pickerArgs(zip),
         deps({
           onProgress: sink,
           getInstalled: () => ({
@@ -1263,15 +1300,6 @@ describe("installPluginFromZip", () => {
       [
         "a non-string zipPath",
         { zipPath: 1, origin: "picker", installId: "x" },
-      ],
-      [
-        "a non-boolean confirmReplace",
-        {
-          zipPath: "/x.zip",
-          origin: "picker",
-          installId: "x",
-          confirmReplace: "yes",
-        },
       ],
     ])("rejects %s", async (_label, args) => {
       await expectRejectedBeforeFs(args);
@@ -1391,7 +1419,9 @@ describe("makeInstallDeps", () => {
       version: "0.9.0",
     } as ReturnType<typeof getById>);
 
-    expect(makeInstallDeps(runtime).getInstalled("@acme/demo")).toEqual({
+    expect(
+      makeInstallDeps(runtime, async () => false).getInstalled("@acme/demo")
+    ).toEqual({
       version: "0.9.0",
       path: "/somewhere/demo",
       source: "dev",

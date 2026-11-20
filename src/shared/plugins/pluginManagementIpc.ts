@@ -12,27 +12,21 @@ export type PluginMgmtChangedPayload = PluginRecord[];
 export type PluginMgmtInstallOrigin = "picker" | "drop";
 
 // How main treats `zipPath` depends on `origin`. The renderer realm is shared
-// with plugin bundles, so only the "picker" origin keeps the invariant that a
-// plugin cannot install a zip the user did not pick; "drop" trades that away
-// by decision (Decisions.md, goal 00010, 2026-10-11) until realm isolation
-// restores it.
-// Two-phase: a first call without `confirmReplace` returns "needs-confirm"
-// when the plugin id is already installed; the renderer calls again with
-// `confirmReplace: true` to proceed.
+// with plugin bundles, so the renderer's choice of origin grants nothing by
+// itself: main asks the user in its own native dialog before installing
+// anything the user did not pick in main's picker, and before replacing any
+// installed plugin. It asks after extracting and validating the zip, and
+// installs exactly what it showed.
 export interface PluginMgmtInstallArgs {
   zipPath: string;
   // "picker": zipPath must be a path main itself returned from dialog:openFile
   // this session (allow-list, checked before any filesystem access).
   // "drop": zipPath is renderer-supplied (webUtils.getPathForFile on a dropped
-  // File) and is accepted after full validation WITHOUT a native confirmation.
-  // Decision 2026-10-11 (Decisions.md, goal 00010): this widens the threat
-  // model — a plugin bundle in the shared renderer realm could install any zip
-  // already on disk; realm isolation is the follow-up that restores the invariant.
+  // File); main's native confirmation is the approval.
   origin: PluginMgmtInstallOrigin;
   // Client-minted token echoed on PLUGIN_MGMT_INSTALL_PROGRESS. Correlation only;
   // main never trusts it for anything else.
   installId: string;
-  confirmReplace?: boolean;
 }
 
 export type PluginMgmtInstallPhase =
@@ -58,15 +52,10 @@ export type PluginMgmtRevealResult = void;
 // `pluginId` is the validated manifest id (@scope/name). On "installed" it
 // lets the renderer select the plugin it just installed instead of diffing
 // the list before and after, which mis-attributes any plugin that lands in
-// between; on "needs-confirm" it names the plugin being replaced.
+// between. "declined": the user cancelled main's confirmation.
 export type PluginMgmtInstallResult =
   | { status: "installed"; pluginId: string }
-  | {
-      status: "needs-confirm";
-      pluginId: string;
-      existingVersion: string;
-      incomingVersion: string;
-    };
+  | { status: "declined"; pluginId: string };
 
 // Markdown of the plugin's README, or null when it ships none.
 export type PluginMgmtReadmeResult = string | null;

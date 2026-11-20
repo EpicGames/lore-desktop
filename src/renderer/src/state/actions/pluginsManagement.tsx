@@ -12,7 +12,6 @@ import {
 import {
   closeInstallModal,
   setInstallRunning,
-  setStagedInstallStatus,
 } from "../slices/pluginsScreenSlice";
 
 import type { IPluginListResult } from "../slices/pluginsScreenSlice";
@@ -141,66 +140,22 @@ export const installPlugin = createAsyncThunk<
   InstallPluginResult,
   PluginMgmtInstallArgs,
   ThunkConfig
->(
-  "pluginsScreen/install",
-  async (args, { dispatch, getState, rejectWithValue }) => {
-    const { installId } = args;
-    const generation = currentGeneration(getState);
-    try {
-      let result = await window.api.pluginMgmtInstall(args);
+>("pluginsScreen/install", async (args, { getState, rejectWithValue }) => {
+  const generation = currentGeneration(getState);
+  try {
+    // Main asks for any confirmation itself, in its own dialog.
+    const result = await window.api.pluginMgmtInstall(args);
+    if (result.status === "declined") return { status: "cancelled" };
 
-      if (result.status === "needs-confirm") {
-        dispatch(setStagedInstallStatus({ installId, status: "confirming" }));
-        const { response } = await dispatch(
-          confirmationDialog({
-            title: i18n.t("plugins.install.replace.title", {
-              name: result.pluginId,
-            }),
-            content: (
-              <Text variant="paragraphMD">
-                {i18n.t("plugins.install.replace.text", {
-                  name: result.pluginId,
-                  existingVersion: result.existingVersion,
-                  incomingVersion: result.incomingVersion,
-                })}
-              </Text>
-            ),
-            confirmButtonText: i18n.t("plugins.install.replace.confirm"),
-            confirmButtonVariant: "critical",
-          })
-        ).unwrap();
-
-        if (response !== ConfirmationDialogResponse.CONFIRM) {
-          return { status: "cancelled" };
-        }
-
-        dispatch(setStagedInstallStatus({ installId, status: "installing" }));
-        // Same installId: main echoes it on progress events, so the second
-        // attempt keeps driving the same row.
-        result = await window.api.pluginMgmtInstall({
-          ...args,
-          confirmReplace: true,
-        });
-
-        // Reject rather than re-prompt: a second needs-confirm means main ignored
-        // confirmReplace, and looping would trap the user in the dialog.
-        if (result.status === "needs-confirm") {
-          throw new Error(
-            "Install still needs confirmation after confirmReplace"
-          );
-        }
-      }
-
-      return {
-        status: "installed",
-        pluginId: result.pluginId,
-        ...(await fetchList(generation)),
-      };
-    } catch (error) {
-      return rejectWithValue(toBareErrorMessage(error));
-    }
+    return {
+      status: "installed",
+      pluginId: result.pluginId,
+      ...(await fetchList(generation)),
+    };
+  } catch (error) {
+    return rejectWithValue(toBareErrorMessage(error));
   }
-);
+});
 
 const nextStagedInstall = (getState: () => RootState) =>
   getState().pluginsScreen.install.items.find(

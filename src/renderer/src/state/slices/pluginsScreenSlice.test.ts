@@ -17,7 +17,6 @@ import pluginsScreenReducer, {
   setInstallRunning,
   setPluginRecords,
   setSelectedPlugin,
-  setStagedInstallStatus,
   stageInstallFiles,
   toggleHideDisabled,
   type IPluginsScreenInstallState,
@@ -661,28 +660,15 @@ describe("pluginsScreenSlice", () => {
         withInstall({ items: [makeStaged("i2")] })
       );
     }
-    for (const status of ["installing", "confirming"] as const) {
-      const state = withInstall({ items: [makeStaged("i1", { status })] });
-      tester(state, removeStagedInstall("i1"), state);
-    }
+    const running = withInstall({
+      items: [makeStaged("i1", { status: "installing" })],
+    });
+    tester(running, removeStagedInstall("i1"), running);
   });
 
   it("ignores removal of an unknown install id", () => {
     const state = withInstall({ items: [makeStaged("i1")] });
     tester(state, removeStagedInstall("nope"), state);
-  });
-
-  it("marks an item confirming and back to installing", () => {
-    tester(
-      withInstall({ items: [makeStaged("i1", { status: "installing" })] }),
-      setStagedInstallStatus({ installId: "i1", status: "confirming" }),
-      withInstall({ items: [makeStaged("i1", { status: "confirming" })] })
-    );
-    tester(
-      withInstall({ items: [makeStaged("i1", { status: "confirming" })] }),
-      setStagedInstallStatus({ installId: "i1", status: "installing" }),
-      withInstall({ items: [makeStaged("i1", { status: "installing" })] })
-    );
   });
 
   it("tracks running", () => {
@@ -840,9 +826,9 @@ describe("pluginsScreenSlice", () => {
     expect(next.install.items[0].status).toBe("installed");
   });
 
-  it("marks the item cancelled when the replace prompt was declined", () => {
+  it("marks the item cancelled when main's confirmation was declined", () => {
     tester(
-      withInstall({ items: [makeStaged("i1", { status: "confirming" })] }),
+      withInstall({ items: [makeStaged("i1", { status: "installing" })] }),
       fulfilledAction(
         installPlugin.fulfilled.type,
         { status: "cancelled" },

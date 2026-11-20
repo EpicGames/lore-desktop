@@ -68,7 +68,19 @@ export interface InstallDeps {
   pickedPaths: PickedPaths;
   forbiddenRoots?: string[];
   limits?: ExtractLimits;
+  // Main's own native dialog. Asked for every drop and every replacement,
+  // after the zip is extracted and validated, so the answer is about exactly
+  // the files that get installed.
+  confirmInstall: (request: InstallApprovalRequest) => Promise<boolean>;
   onProgress?: (payload: PluginMgmtInstallProgressPayload) => void;
+}
+
+export interface InstallApprovalRequest {
+  pluginId: string;
+  version: string;
+  zipName: string;
+  // Set when the install would replace an installed copy.
+  existingVersion?: string;
 }
 
 type ProgressEmitter = (
@@ -99,8 +111,12 @@ const INSTALL_ORIGINS: Record<string, true> = Object.assign(
   { picker: true, drop: true } satisfies Record<PluginMgmtInstallOrigin, true>
 );
 
-export function makeInstallDeps(runtime: InstallRuntime): InstallDeps {
+export function makeInstallDeps(
+  runtime: InstallRuntime,
+  confirmInstall: InstallDeps["confirmInstall"]
+): InstallDeps {
   return {
+    confirmInstall,
     runtime,
     pluginsRoot: userRoot(),
     hostVersion: getHostVersion(),
@@ -121,8 +137,8 @@ export function makeInstallDeps(runtime: InstallRuntime): InstallDeps {
 }
 
 // Extracts a user-supplied zip into {plugins root}/@scope/name and hands the
-// directory to the runtime. Returns "needs-confirm" rather than replacing an
-// installed id, so the confirmation stays in the renderer.
+// directory to the runtime. Returns "declined" when main's confirmation is
+// refused.
 export async function installPluginFromZip(
   args: unknown,
   deps: InstallDeps
@@ -140,11 +156,8 @@ export async function installPluginFromZip(
       limits
     );
 
-    // A picked path is good for one attempt that reaches the filesystem, so it
-    // is consumed on success or hard failure but kept across the needs-confirm
-    // round trip, where the renderer echoes the same path legitimately. A path
+    // A picked path is good for one attempt that reaches the filesystem. A path
     // that failed validation above is not consumed: nothing touched disk.
-    let keepPicked = false;
     try {
       const result = await installValidatedZip(
         realZip,
@@ -153,13 +166,10 @@ export async function installPluginFromZip(
         limits,
         emit
       );
-      keepPicked = result.status === "needs-confirm";
-      // needs-confirm is a pause, not an outcome: the renderer's second call
-      // carries the same installId and finishes the sequence.
-      if (!keepPicked) emit("done");
+      emit("done");
       return result;
     } finally {
-      if (!keepPicked && request.origin === "picker") {
+      if (request.origin === "picker") {
         deps.pickedPaths.consume(request.zipPath);
       }
     }
@@ -195,7 +205,7 @@ function makeProgressEmitter(
 // `installId` is bounded and echoed, never used to build a path or key.
 function parseInstallArgs(raw: unknown): PluginMgmtInstallArgs {
   if (!isPlainObject(raw)) throw new Error(INVALID_ZIP_PATH);
-  const { zipPath, origin, installId, confirmReplace } = raw;
+  const { zipPath, origin, installId } = raw;
   if (typeof zipPath !== "string") throw new Error(INVALID_ZIP_PATH);
   if (typeof origin !== "string" || !INSTALL_ORIGINS[origin]) {
     throw new Error(INVALID_ZIP_PATH);
@@ -208,14 +218,10 @@ function parseInstallArgs(raw: unknown): PluginMgmtInstallArgs {
   ) {
     throw new Error(INVALID_ZIP_PATH);
   }
-  if (confirmReplace !== undefined && typeof confirmReplace !== "boolean") {
-    throw new Error(INVALID_ZIP_PATH);
-  }
   return {
     zipPath,
     origin: origin as PluginMgmtInstallOrigin,
     installId,
-    ...(confirmReplace === undefined ? {} : { confirmReplace }),
   };
 }
 
@@ -279,13 +285,23 @@ async function installValidatedZip(
       throw new Error(INVALID_PLUGIN_ID);
     }
 
-    if (existing && !request.confirmReplace) {
-      return {
-        status: "needs-confirm",
-        pluginId: manifest.id,
-        existingVersion: existing.version,
-        incomingVersion: manifest.version,
-      };
+    // A drop path came from the renderer, not main's picker, and a replacement
+    // overwrites a plugin the user already trusts: both need main's own yes.
+    if (existing || request.origin === "drop") {
+      const approved = await deps
+        .confirmInstall({
+          pluginId: manifest.id,
+          version: manifest.version,
+          zipName: path.basename(realZip),
+          ...(existing ? { existingVersion: existing.version } : {}),
+        })
+        .catch((e: unknown) => {
+          log.error(
+            `[plugins] install confirmation failed: ${(e as Error).message}`
+          );
+          return false;
+        });
+      if (!approved) return { status: "declined", pluginId: manifest.id };
     }
 
     emit("installing");
@@ -448,10 +464,10 @@ function sideDir(rootReal: string, scopeDir: string, entry: string): string {
 }
 
 // For "picker" the allow-list is a provenance check: a path the picker never
-// returned is refused before anything touches the filesystem. It is not a
-// control against the shared renderer realm, which can claim "drop" and skip
-// it; realm isolation is the fix. Every origin rests on the checks below, and
-// the message stays vague so the renderer learns nothing about the filesystem.
+// returned is refused before anything touches the filesystem. A renderer that
+// claims "drop" to skip it meets main's confirmation instead. Every origin rests
+// on the checks below, and the message stays vague so the renderer learns
+// nothing about the filesystem.
 async function validateZipPath(
   zipPath: string,
   origin: PluginMgmtInstallOrigin,

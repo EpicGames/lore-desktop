@@ -5,6 +5,7 @@ import { ipcEvent } from "@shared/ipcEvents";
 import log from "electron-log";
 
 import { linkDevFolder } from "./dev/linkDevFolder";
+import { confirmPluginInstall } from "./install/confirmPluginInstall";
 import {
   installPluginFromZip,
   makeInstallDeps,
@@ -52,7 +53,10 @@ export interface PluginManagementRuntime {
 
 export interface PluginManagementIPCOptions {
   // Injectable so tests skip the real installer (electron + filesystem).
-  install?: (args: PluginMgmtInstallArgs) => Promise<PluginMgmtInstallResult>;
+  install?: (
+    args: PluginMgmtInstallArgs,
+    sender: Electron.WebContents | undefined
+  ) => Promise<PluginMgmtInstallResult>;
   // Injectable for the same reason: the real link flow opens a native dialog.
   linkDev?: (
     sender: Electron.WebContents | undefined
@@ -107,8 +111,13 @@ export function initPluginManagementIPC(
   // the app paths, which are only meaningful at install time.
   const install =
     options?.install ??
-    ((args: PluginMgmtInstallArgs) =>
-      installPluginFromZip(args, makeInstallDeps(runtime)));
+    ((args: PluginMgmtInstallArgs, sender: Electron.WebContents | undefined) =>
+      installPluginFromZip(
+        args,
+        makeInstallDeps(runtime, (request) =>
+          confirmPluginInstall(sender, request)
+        )
+      ));
 
   const linkDev =
     options?.linkDev ?? ((sender) => linkDevFolder(runtime, { sender }));
@@ -143,8 +152,8 @@ export function initPluginManagementIPC(
   );
 
   // Forwarded unchanged: the installer re-validates the args from scratch.
-  register(ipcMain, ipcEvent.PLUGIN_MGMT_INSTALL, (args) =>
-    enqueue(() => install(args as PluginMgmtInstallArgs))
+  register(ipcMain, ipcEvent.PLUGIN_MGMT_INSTALL, (args, event) =>
+    enqueue(() => install(args as PluginMgmtInstallArgs, event?.sender))
   );
 
   // No argument: main opens its own dialog, so a renderer path is ignored,

@@ -183,7 +183,6 @@ const StagedInstallRow = memo(function StagedInstallRow({
         </div>
       );
     case "installing":
-    case "confirming":
       // Only extraction reports a real percentage; every other phase is an
       // indeterminate bar so the user is never shown a frozen number.
       return (

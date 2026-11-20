@@ -345,23 +345,22 @@ describe("pluginManagementIPC install", () => {
       (_args: PluginMgmtInstallArgs): Promise<PluginMgmtInstallResult> =>
         Promise.resolve(installed)
     );
-    const args = installArgs({ confirmReplace: true });
+    const args = installArgs();
+    const sender = { id: 7 };
     init({ install });
 
     await expect(
-      handlerFor(ipcEvent.PLUGIN_MGMT_INSTALL)({}, args)
+      handlerFor(ipcEvent.PLUGIN_MGMT_INSTALL)({ sender }, args)
     ).resolves.toEqual(installed);
-    expect(install).toHaveBeenCalledWith(args);
+    expect(install).toHaveBeenCalledWith(args, sender);
     expect(installModule.installPluginFromZip).not.toHaveBeenCalled();
   });
 
   it("falls back to installPluginFromZip with deps built from the runtime", async () => {
     const deps = { marker: "deps" };
     const result: PluginMgmtInstallResult = {
-      status: "needs-confirm",
+      status: "declined",
       pluginId: "@scope/plugin",
-      existingVersion: "1.0.0",
-      incomingVersion: "2.0.0",
     };
     installModule.makeInstallDeps.mockReturnValue(deps);
     installModule.installPluginFromZip.mockResolvedValue(result);
@@ -371,7 +370,10 @@ describe("pluginManagementIPC install", () => {
     await expect(
       handlerFor(ipcEvent.PLUGIN_MGMT_INSTALL)({}, args)
     ).resolves.toEqual(result);
-    expect(installModule.makeInstallDeps).toHaveBeenCalledWith(runtime);
+    expect(installModule.makeInstallDeps).toHaveBeenCalledWith(
+      runtime,
+      expect.any(Function)
+    );
     expect(installModule.installPluginFromZip).toHaveBeenCalledWith(args, deps);
   });
 
@@ -393,14 +395,20 @@ describe("pluginManagementIPC install", () => {
       await flush();
 
       expect(install).toHaveBeenCalledTimes(1);
-      expect(install).toHaveBeenLastCalledWith(installArgs({ installId: "a" }));
+      expect(install).toHaveBeenLastCalledWith(
+        installArgs({ installId: "a" }),
+        undefined
+      );
 
       first.resolve(installed);
       await expect(firstResult).resolves.toEqual(installed);
       await flush();
 
       expect(install).toHaveBeenCalledTimes(2);
-      expect(install).toHaveBeenLastCalledWith(installArgs({ installId: "b" }));
+      expect(install).toHaveBeenLastCalledWith(
+        installArgs({ installId: "b" }),
+        undefined
+      );
 
       const other: PluginMgmtInstallResult = {
         status: "installed",
@@ -511,7 +519,8 @@ describe("pluginManagementIPC install", () => {
         await Promise.all(results);
         await expect(late).resolves.toEqual(installed);
         expect(install).toHaveBeenLastCalledWith(
-          installArgs({ installId: "late" })
+          installArgs({ installId: "late" }),
+          undefined
         );
       });
 

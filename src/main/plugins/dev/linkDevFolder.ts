@@ -184,7 +184,10 @@ export async function assertLinkableDir(
   // Linking inside the app bundle or its resources would let a dev link name
   // host files; inside the plugins root it would collide with install and
   // hand uninstall a folder that is not ours to delete.
-  const { forbiddenRoots, pluginsRoot } = makeInstallDeps(runtime);
+  const { forbiddenRoots, pluginsRoot } = makeInstallDeps(
+    runtime,
+    async () => false
+  );
   for (const root of [...(forbiddenRoots ?? []), pluginsRoot]) {
     if (isPathInside(await realpathOrResolve(root), dir)) {
       throw new Error(FORBIDDEN_ROOT);

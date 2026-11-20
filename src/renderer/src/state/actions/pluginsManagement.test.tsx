@@ -26,7 +26,6 @@ import pluginsScreenReducer, {
   closePluginsScreen,
   initialStateValue,
   setInstallRunning,
-  setStagedInstallStatus,
 } from "../slices/pluginsScreenSlice";
 
 import type * as ConfirmationDialogModule from "./confirmationDialog";
@@ -382,9 +381,6 @@ describe("installPlugin", () => {
     expect(api.pluginMgmtInstall).toHaveBeenCalledTimes(1);
     expect(api.pluginMgmtInstall).toHaveBeenCalledWith(INSTALL_ARG);
     expect(confirmationDialog).not.toHaveBeenCalled();
-    expect(dispatch).not.toHaveBeenCalledWith(
-      setStagedInstallStatus(expect.anything())
-    );
     if (!installPlugin.fulfilled.match(result)) {
       throw new Error("expected installPlugin to fulfil");
     }
@@ -396,45 +392,12 @@ describe("installPlugin", () => {
     });
   });
 
-  it("cancels on the replace prompt without a second install call", async () => {
+  // Main asks in its own dialog; a decline comes back as "declined".
+  it("reports cancelled when main's confirmation is declined", async () => {
     api.pluginMgmtInstall.mockResolvedValue({
-      status: "needs-confirm",
+      status: "declined",
       pluginId: "alpha",
-      existingVersion: "1.0.0",
-      incomingVersion: "2.0.0",
     });
-
-    const dispatch = makeDispatch(ConfirmationDialogResponse.CANCEL);
-    const result = await installPlugin(INSTALL_ARG)(
-      dispatch,
-      makeGetState([ALPHA]),
-      undefined
-    );
-
-    expect(api.pluginMgmtInstall).toHaveBeenCalledTimes(1);
-    expect(api.pluginMgmtList).not.toHaveBeenCalled();
-    expect(dispatch).toHaveBeenCalledWith(
-      setStagedInstallStatus({ installId: "i1", status: "confirming" })
-    );
-    expect(dispatch).not.toHaveBeenCalledWith(
-      setStagedInstallStatus({ installId: "i1", status: "installing" })
-    );
-    if (!installPlugin.fulfilled.match(result)) {
-      throw new Error("expected installPlugin to fulfil");
-    }
-    expect(result.payload).toEqual({ status: "cancelled" });
-  });
-
-  it("retries with confirmReplace once the replace is confirmed", async () => {
-    api.pluginMgmtInstall
-      .mockResolvedValueOnce({
-        status: "needs-confirm",
-        pluginId: "alpha",
-        existingVersion: "1.0.0",
-        incomingVersion: "2.0.0",
-      })
-      .mockResolvedValueOnce({ status: "installed", pluginId: "alpha" });
-    api.pluginMgmtList.mockResolvedValue([ALPHA]);
 
     const dispatch = makeDispatch(ConfirmationDialogResponse.CONFIRM);
     const result = await installPlugin(INSTALL_ARG)(
@@ -443,115 +406,13 @@ describe("installPlugin", () => {
       undefined
     );
 
-    expect(confirmationDialog).toHaveBeenCalledTimes(1);
-    expect(dispatch).toHaveBeenCalledWith(
-      setStagedInstallStatus({ installId: "i1", status: "confirming" })
-    );
-    expect(dispatch).toHaveBeenCalledWith(
-      setStagedInstallStatus({ installId: "i1", status: "installing" })
-    );
-    expect(vi.mocked(confirmationDialog).mock.calls[0][0]).toMatchObject({
-      title: "plugins.install.replace.title",
-      confirmButtonText: "plugins.install.replace.confirm",
-      confirmButtonVariant: "critical",
-    });
-    expect(vi.mocked(i18n.t)).toHaveBeenCalledWith(
-      "plugins.install.replace.title",
-      { name: "alpha" }
-    );
-    expect(vi.mocked(i18n.t)).toHaveBeenCalledWith(
-      "plugins.install.replace.text",
-      { name: "alpha", existingVersion: "1.0.0", incomingVersion: "2.0.0" }
-    );
-    expect(api.pluginMgmtInstall).toHaveBeenNthCalledWith(2, {
-      ...INSTALL_ARG,
-      confirmReplace: true,
-    });
+    expect(api.pluginMgmtInstall).toHaveBeenCalledTimes(1);
+    expect(api.pluginMgmtList).not.toHaveBeenCalled();
+    expect(confirmationDialog).not.toHaveBeenCalled();
     if (!installPlugin.fulfilled.match(result)) {
       throw new Error("expected installPlugin to fulfil");
     }
-    expect(result.payload).toEqual({
-      status: "installed",
-      records: [ALPHA],
-      pluginId: "alpha",
-      generation: GENERATION,
-    });
-  });
-
-  it("holds the item in confirming while the replace prompt is open", async () => {
-    api.pluginMgmtInstall
-      .mockResolvedValueOnce({
-        status: "needs-confirm",
-        pluginId: "alpha",
-        existingVersion: "1.0.0",
-        incomingVersion: "2.0.0",
-      })
-      .mockResolvedValueOnce({ status: "installed", pluginId: "alpha" });
-    let answer: (value: {
-      response: ConfirmationDialogResponse;
-    }) => void = () => {};
-    const dispatch = vi.fn((action: { __kind?: string }) => {
-      if (action?.__kind === "confirm") {
-        return {
-          unwrap: () =>
-            new Promise<{ response: ConfirmationDialogResponse }>((resolve) => {
-              answer = resolve;
-            }),
-        };
-      }
-      return action;
-    });
-
-    const pending = installPlugin(INSTALL_ARG)(
-      dispatch,
-      makeGetState([ALPHA]),
-      undefined
-    );
-    await vi.waitFor(() =>
-      expect(dispatch).toHaveBeenCalledWith(
-        setStagedInstallStatus({ installId: "i1", status: "confirming" })
-      )
-    );
-    expect(dispatch).not.toHaveBeenCalledWith(
-      setStagedInstallStatus({ installId: "i1", status: "installing" })
-    );
-    expect(api.pluginMgmtInstall).toHaveBeenCalledTimes(1);
-
-    answer({ response: ConfirmationDialogResponse.CONFIRM });
-    const result = await pending;
-
-    expect(dispatch).toHaveBeenCalledWith(
-      setStagedInstallStatus({ installId: "i1", status: "installing" })
-    );
-    expect(api.pluginMgmtInstall).toHaveBeenNthCalledWith(2, {
-      ...INSTALL_ARG,
-      confirmReplace: true,
-    });
-    expect(installPlugin.fulfilled.match(result)).toBe(true);
-  });
-
-  it("rejects rather than re-prompting when confirmReplace is ignored", async () => {
-    api.pluginMgmtInstall.mockResolvedValue({
-      status: "needs-confirm",
-      pluginId: "alpha",
-      existingVersion: "1.0.0",
-      incomingVersion: "2.0.0",
-    });
-
-    const result = await installPlugin(INSTALL_ARG)(
-      makeDispatch(ConfirmationDialogResponse.CONFIRM),
-      makeGetState([ALPHA]),
-      undefined
-    );
-
-    expect(api.pluginMgmtInstall).toHaveBeenCalledTimes(2);
-    expect(api.pluginMgmtList).not.toHaveBeenCalled();
-    if (!installPlugin.rejected.match(result)) {
-      throw new Error("expected installPlugin to reject");
-    }
-    expect(result.payload).toBe(
-      "Install still needs confirmation after confirmReplace"
-    );
+    expect(result.payload).toEqual({ status: "cancelled" });
   });
 
   it("rejects when the install IPC call fails", async () => {
@@ -756,12 +617,10 @@ describe("installStagedFiles", () => {
     ]);
   });
 
-  it("leaves the modal open when a replace prompt is declined", async () => {
+  it("leaves the modal open when main's confirmation is declined", async () => {
     api.pluginMgmtInstall.mockResolvedValueOnce({
-      status: "needs-confirm",
+      status: "declined",
       pluginId: "a",
-      existingVersion: "1",
-      incomingVersion: "2",
     });
     const queue = makeQueue([makeStaged("a")]);
 

@@ -587,9 +587,6 @@
   "plugins.install.phase.activating": "Activating…",
   "plugins.install.error": "Install failed: {{error}}",
   "plugins.install.filter": "Plugin packages",
-  "plugins.install.replace.title": "Replace {{name}}?",
-  "plugins.install.replace.text": "Version {{existingVersion}} of {{name}} is installed; the selected file contains version {{incomingVersion}}. Replace it?",
-  "plugins.install.replace.confirm": "Replace",
 
   "plugins.aria.screen": "Plugins",
   "plugins.aria.list": "Installed plugins",
