@@ -7,8 +7,15 @@ import path from "path";
 
 import { REPOSITORY_METADATA_FOLDER_NAMES } from "@shared/fs";
 import { ipcEvent } from "@shared/ipcEvents";
+import { app } from "electron";
+import log from "electron-log";
 
 import { writeIgnorePattern } from "./addToIgnore";
+import {
+  createConflictBackupDir,
+  forgetConflictBackupDir,
+  getConflictBackupDir,
+} from "./conflictBackupDir";
 import { downloadAsset } from "./downloadAsset";
 import { createActiveViewRulesHandler } from "./readActiveViewRules";
 import { readDirTree } from "./readDirTree";
@@ -40,6 +47,14 @@ function requireTmpFilesDir(): string {
   return tmpFilesDir;
 }
 
+function requireConflictBackupDir(): string {
+  const conflictBackupDir = getConflictBackupDir();
+  if (!conflictBackupDir) {
+    throw new Error("Conflict backup directory is not available");
+  }
+  return conflictBackupDir;
+}
+
 export const shutdownFsIPC = () => {
   watcherHandle?.close();
   watcherHandle = null;
@@ -55,6 +70,7 @@ export const shutdownFsIPC = () => {
     currentIpcMain.removeHandler(ipcEvent.DOWNLOAD_REPOSITORY_ASSET);
     currentIpcMain.removeHandler(ipcEvent.GET_TMP_FILES_PATH);
     currentIpcMain.removeHandler(ipcEvent.LOAD_TEMPORARY_FILE);
+    currentIpcMain.removeHandler(ipcEvent.LOAD_CONFLICT_BACKUP);
     currentIpcMain.removeHandler(ipcEvent.COPY_REPO_FILE_TO_TEMP);
     currentIpcMain.removeHandler(ipcEvent.REMOVE_TEMP_FILE);
     currentIpcMain.removeHandler(ipcEvent.SET_REPOSITORY_EXCLUDED_PATHS);
@@ -63,6 +79,7 @@ export const shutdownFsIPC = () => {
   }
 
   removeTmpFilesDir();
+  forgetConflictBackupDir();
 
   currentIpcMain = null;
 };
@@ -76,6 +93,13 @@ export function initFsIPC(
   currentIpcMain = ipcMain;
 
   createTmpFilesDir(repositoryPath);
+  // A refused backup folder must not block the load; only the conflict-backup
+  // handlers fail.
+  try {
+    createConflictBackupDir(app.getPath("userData"), repositoryPath);
+  } catch (e) {
+    log.error("[FS] Conflict backup directory unavailable:", e);
+  }
 
   ipcMain.handle(
     ipcEvent.GET_REPOSITORY_FS,
@@ -160,16 +184,37 @@ export function initFsIPC(
   );
 
   ipcMain.handle(
+    ipcEvent.LOAD_CONFLICT_BACKUP,
+    async (_event, filePath: string) => {
+      try {
+        const fullPath = await resolveInsideDirectory(
+          requireConflictBackupDir(),
+          filePath,
+          { allowMissing: true }
+        );
+        return await readFileForRenderer(fullPath);
+      } catch {
+        return { content: "", byteLength: 0, isBinary: false };
+      }
+    }
+  );
+
+  // Writes conflict backups, which outlive the temp root (conflictBackupDir.ts).
+  ipcMain.handle(
     ipcEvent.COPY_REPO_FILE_TO_TEMP,
     async (_event, filePath: string) => {
-      const tmpFilesDir = requireTmpFilesDir();
+      const conflictBackupDir = requireConflictBackupDir();
 
       // Source is read (symlink-followed) from the repo; dest is written into
-      // our temp dir. Both get the symlink-escape check.
+      // the backup dir. Both get the symlink-escape check.
       const sourcePath = await resolveInsideDirectory(repositoryPath, filePath);
-      const destPath = await resolveInsideDirectory(tmpFilesDir, filePath, {
-        allowMissing: true,
-      });
+      const destPath = await resolveInsideDirectory(
+        conflictBackupDir,
+        filePath,
+        {
+          allowMissing: true,
+        }
+      );
 
       mkdirSync(path.dirname(destPath), { recursive: true });
       await copyFile(sourcePath, destPath);
@@ -179,11 +224,15 @@ export function initFsIPC(
   ipcMain.handle(
     ipcEvent.REMOVE_TEMP_FILE,
     async (_event, filePath: string) => {
-      const tmpFilesDir = requireTmpFilesDir();
+      const conflictBackupDir = requireConflictBackupDir();
 
-      const fullPath = await resolveInsideDirectory(tmpFilesDir, filePath, {
-        allowMissing: true,
-      });
+      const fullPath = await resolveInsideDirectory(
+        conflictBackupDir,
+        filePath,
+        {
+          allowMissing: true,
+        }
+      );
       try {
         await unlink(fullPath);
       } catch {

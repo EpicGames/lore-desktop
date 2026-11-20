@@ -15,18 +15,18 @@ const FILE_PATH = "src/foo.txt";
 const encode = (text: string) => new TextEncoder().encode(text);
 
 const loadRepositoryFile = vi.fn();
-const loadTmpFile = vi.fn();
+const loadConflictBackup = vi.fn();
 const copyRepoFileToTemp = vi.fn();
 
 beforeEach(() => {
   loadRepositoryFile.mockReset();
-  loadTmpFile.mockReset();
+  loadConflictBackup.mockReset();
   copyRepoFileToTemp.mockReset();
 
   // jsdom provides `window`; stub only the api surface the thunk touches.
   (window as unknown as { api: unknown }).api = {
     loadRepositoryFile,
-    loadTmpFile,
+    loadConflictBackup,
     copyRepoFileToTemp,
   };
 });
@@ -52,7 +52,7 @@ const run = (getState = makeGetState()) => {
 describe("initConflictFile", () => {
   it("marks the file initialised when there are no markers and no temp backup (delete/modify conflict)", async () => {
     loadRepositoryFile.mockResolvedValue({ content: "", byteLength: 0 });
-    loadTmpFile.mockResolvedValue({ content: "", byteLength: 0 });
+    loadConflictBackup.mockResolvedValue({ content: "", byteLength: 0 });
 
     const dispatch = await run();
 
@@ -71,7 +71,7 @@ describe("initConflictFile", () => {
       content: encode(localContent),
       byteLength: encode(localContent).byteLength,
     });
-    loadTmpFile.mockResolvedValue({ content: "", byteLength: 0 });
+    loadConflictBackup.mockResolvedValue({ content: "", byteLength: 0 });
 
     const dispatch = await run();
 
@@ -104,13 +104,13 @@ describe("initConflictFile", () => {
         content: markered,
       })
     );
-    expect(loadTmpFile).not.toHaveBeenCalled();
+    expect(loadConflictBackup).not.toHaveBeenCalled();
   });
 
   it("falls back to the temp backup when the working copy has no markers", async () => {
     const backup = "a\n<<<<<<< ours\nx\n=======\ny\n>>>>>>> theirs\nb\n";
     loadRepositoryFile.mockResolvedValue({ content: "", byteLength: 0 });
-    loadTmpFile.mockResolvedValue({
+    loadConflictBackup.mockResolvedValue({
       content: encode(backup),
       byteLength: encode(backup).byteLength,
     });
@@ -141,7 +141,7 @@ describe("initConflictFile", () => {
   it("treats a cached empty string as uninitialised and re-evaluates", async () => {
     const getState = makeGetState({ [REPO_ID]: { [FILE_PATH]: "" } });
     loadRepositoryFile.mockResolvedValue({ content: "", byteLength: 0 });
-    loadTmpFile.mockResolvedValue({ content: "", byteLength: 0 });
+    loadConflictBackup.mockResolvedValue({ content: "", byteLength: 0 });
 
     const dispatch = await run(getState);
 

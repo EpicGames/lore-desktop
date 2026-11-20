@@ -25,7 +25,7 @@ export const initConflictFile = createAsyncThunk<
     // Empty string = uninitialized; a prior abort/race can leave a poisoning entry.
     if (existing) return;
 
-    // Working copy still has markers (fresh conflict, or a stale temp backup).
+    // Working copy still has markers (fresh conflict, or a stale backup).
     const repoFile = await window.api.loadRepositoryFile(filePath);
     const repoContent = repoFile.byteLength
       ? decodeWithBom(repoFile.content)
@@ -44,9 +44,11 @@ export const initConflictFile = createAsyncThunk<
       return;
     }
 
-    // Working copy was overwritten by merge middleware — use temp backup.
-    const tempFile = await window.api.loadTmpFile(filePath);
-    const content = tempFile.byteLength ? decodeWithBom(tempFile.content) : "";
+    // Working copy was overwritten by merge middleware — use the backup.
+    const backupFile = await window.api.loadConflictBackup(filePath);
+    const content = backupFile.byteLength
+      ? decodeWithBom(backupFile.content)
+      : "";
 
     if (content) {
       dispatch(setConflictOriginalContent({ repositoryId, filePath, content }));

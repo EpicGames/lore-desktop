@@ -10,6 +10,8 @@ export enum ipcEvent {
   SAVE_REPOSITORY_FILE = "repository:save-file",
   GET_TMP_FILES_PATH = "repository:tmp-files-path",
   LOAD_TEMPORARY_FILE = "repository:tmp-file",
+  // Conflict backups: a stable per-repository folder under userData, not the temp root.
+  LOAD_CONFLICT_BACKUP = "repository:load-conflict-backup",
   COPY_REPO_FILE_TO_TEMP = "repository:copy-to-temp",
   REMOVE_TEMP_FILE = "repository:remove-temp-file",
   DOWNLOAD_REPOSITORY_ASSET = "repository:download-asset",

@@ -76,6 +76,7 @@ export interface Api {
   unloadRepository(): Promise<void>;
   getTmpFilesPath(path?: string): Promise<string>;
   loadTmpFile(path: string): Promise<FsFile>;
+  loadConflictBackup(path: string): Promise<FsFile>;
   copyRepoFileToTemp(path: string): Promise<void>;
   removeTempFile(path: string): Promise<void>;
   onRepositoryFsChange(
@@ -269,6 +270,8 @@ const api: Api = {
   getTmpFilesPath: (path) =>
     ipcRenderer.invoke(ipcEvent.GET_TMP_FILES_PATH, path),
   loadTmpFile: (path) => ipcRenderer.invoke(ipcEvent.LOAD_TEMPORARY_FILE, path),
+  loadConflictBackup: (path) =>
+    ipcRenderer.invoke(ipcEvent.LOAD_CONFLICT_BACKUP, path),
   copyRepoFileToTemp: (path) =>
     ipcRenderer.invoke(ipcEvent.COPY_REPO_FILE_TO_TEMP, path),
   removeTempFile: (path) => ipcRenderer.invoke(ipcEvent.REMOVE_TEMP_FILE, path),
