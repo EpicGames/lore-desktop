@@ -7,6 +7,7 @@
 // ImageSize in FObjectThumbnail, which is enough to confirm a real match.
 
 import { toUassetBufferView } from "./uassetBufferView";
+import { exceedsImageLimits } from "../../utils/imageDimensions";
 
 import type { UassetThumbnail } from "@shared/fs";
 
@@ -20,6 +21,11 @@ const UASSET_MAGIC = 0x9e2a83c1;
 // UE5 family: -8 initial, -9..-12 are newer revisions (5.x / UEFN).
 const LEGACY_VERSION_UE5_MAX = -8;
 const LEGACY_VERSION_UE5_MIN = -12;
+
+// UE writes small thumbnails (256x256 by default). The image is copied out and
+// decoded by the renderer, so a crafted asset must not declare a huge one.
+export const MAX_THUMBNAIL_BYTES = 8 * 1024 * 1024;
+export const THUMBNAIL_IMAGE_LIMITS = { maxSide: 4096, maxPixels: 4096 * 4096 };
 
 const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47] as const;
 const JPEG_MAGIC = [0xff, 0xd8, 0xff] as const;
@@ -53,8 +59,16 @@ const findEmbeddedImage = (
     if (imageSize <= 0 || i + imageSize > bytes.length) {
       continue;
     }
-
-    return { mime, data: bytes.subarray(i, i + imageSize) };
+    // A real match that is too large to preview ends the search: there is
+    // one thumbnail per asset.
+    const data = bytes.subarray(i, i + imageSize);
+    if (
+      imageSize > MAX_THUMBNAIL_BYTES ||
+      exceedsImageLimits(data, THUMBNAIL_IMAGE_LIMITS)
+    ) {
+      return null;
+    }
+    return { mime, data };
   }
   return null;
 };

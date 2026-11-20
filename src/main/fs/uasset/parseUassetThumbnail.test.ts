@@ -3,7 +3,10 @@
 
 import { describe, expect, it } from "vitest";
 
-import { parseUassetThumbnail } from "./parseUassetThumbnail";
+import {
+  MAX_THUMBNAIL_BYTES,
+  parseUassetThumbnail,
+} from "./parseUassetThumbnail";
 import {
   JPEG_BYTES,
   PNG_BYTES,
@@ -11,6 +14,16 @@ import {
   uassetHeader,
   withEmbeddedImage,
 } from "./uassetFixtures";
+
+function pngHeaderBytes(width: number, height: number): Uint8Array {
+  const bytes = new Uint8Array(33);
+  bytes.set(PNG_BYTES.slice(0, 8), 0);
+  const view = new DataView(bytes.buffer);
+  bytes.set([0x49, 0x48, 0x44, 0x52], 12);
+  view.setUint32(16, width);
+  view.setUint32(20, height);
+  return bytes;
+}
 
 describe("parseUassetThumbnail", () => {
   it("extracts an embedded PNG thumbnail", () => {
@@ -98,5 +111,31 @@ describe("parseUassetThumbnail", () => {
     const result = parseUassetThumbnail(view);
     expect(result?.mime).toBe("image/png");
     expect(result && [...result.data]).toEqual(PNG_BYTES);
+  });
+
+  // A crafted asset must not hand the renderer a huge image.
+  it("refuses a thumbnail that declares more pixels than the limit", () => {
+    const bomb = [...pngHeaderBytes(65535, 65535)];
+
+    expect(
+      parseUassetThumbnail(withEmbeddedImage(uassetHeader(-9), bomb))
+    ).toBeNull();
+  });
+
+  it("keeps a thumbnail of ordinary size", () => {
+    const image = [...pngHeaderBytes(256, 256)];
+
+    expect(
+      parseUassetThumbnail(withEmbeddedImage(uassetHeader(-9), image))?.mime
+    ).toBe("image/png");
+  });
+
+  it("refuses a thumbnail larger than the byte limit", () => {
+    const image = new Array<number>(MAX_THUMBNAIL_BYTES + 1).fill(0);
+    image.splice(0, PNG_BYTES.length, ...PNG_BYTES);
+
+    expect(
+      parseUassetThumbnail(withEmbeddedImage(uassetHeader(-9), image))
+    ).toBeNull();
   });
 });

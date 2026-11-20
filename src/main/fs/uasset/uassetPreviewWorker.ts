@@ -4,10 +4,10 @@
 // worker_threads entry that reads and parses .uasset/.umap files off the main
 // process event loop, so a multi-hundred-MB asset never blocks IPC.
 
-import { readFile } from "fs/promises";
 import { parentPort } from "worker_threads";
 
 import { parseUassetPreview } from "./parseUassetPreview";
+import { readFileHead } from "./readFileHead";
 
 import type {
   UassetPreviewRequest,
@@ -15,13 +15,20 @@ import type {
 } from "./uassetPreview";
 import type { UassetPreview } from "@shared/fs";
 
+// The summary, name table and thumbnail all sit in the package header at the
+// start of the file, so the preview never needs the export data behind it.
+// Bounds the read, the scan and the worker's memory for any asset size.
+const MAX_PREVIEW_READ_BYTES = 64 * 1024 * 1024;
+
 const port = parentPort;
 if (!port) throw new Error("uassetPreviewWorker must run as a worker thread");
 
 const handle = async ({ id, fullPath }: UassetPreviewRequest) => {
   let preview: UassetPreview | null = null;
   try {
-    preview = parseUassetPreview(await readFile(fullPath));
+    preview = parseUassetPreview(
+      await readFileHead(fullPath, MAX_PREVIEW_READ_BYTES)
+    );
   } catch {
     // Unreadable file: the renderer falls back to the generic binary view.
   }
