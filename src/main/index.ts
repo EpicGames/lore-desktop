@@ -99,6 +99,7 @@ import {
 import { setupShutDown } from "./shutdown";
 import { callAsync } from "./utils/callAsync";
 import { childProcessEnv } from "./utils/childProcessEnv";
+import { displayPath } from "./utils/displayPath";
 import {
   recordCommandEvents,
   trackCommandEnd,
@@ -608,7 +609,20 @@ app
       () => repositoryPath,
       (args) => trackCommandStart(args),
       (commandId) => trackCommandEnd(commandId),
-      (commandId, events) => recordCommandEvents(commandId, events)
+      (commandId, events) => recordCommandEvents(commandId, events),
+      async (target) => {
+        const { response } = await dialog.showMessageBox(mainWindow, {
+          type: "question",
+          buttons: ["Continue", "Cancel"],
+          defaultId: 1,
+          cancelId: 1,
+          title: "Confirm Repository Location",
+          message: `Put the repository in ${displayPath(target)}?`,
+          detail:
+            "This location was not chosen with Browse. Continue only if you entered it yourself.",
+        });
+        return response === 0;
+      }
     );
 
     // Initialize custom protocol handler for serving images

@@ -345,6 +345,39 @@ describe("target-creating calls", () => {
     }
   );
 
+  // The leaf is a name the server chose; lorelib creates whatever it is given.
+  it.each([
+    ["a traversal segment", "../../.target"],
+    ["a trailing separator", "repo/"],
+    ["a trailing backslash", "repo\\"],
+    ["a backslash in the leaf", "..\\..\\outside"],
+    ["a dot leaf", "."],
+    ["a control character", "re\u0007po"],
+  ])("refuses a target with %s", (_label, leaf) => {
+    for (const call of ["repositoryClone", "repositoryCreate"]) {
+      expect(() =>
+        policed({
+          loreLibCall: call as InvokeArguments["loreLibCall"],
+          repositoryPath: `${work}/${leaf}`,
+        })
+      ).toThrow(`${call}: invalid target path`);
+    }
+  });
+
+  it.each([
+    ["a relative target", "brand-new"],
+    ["an empty target", ""],
+    ["a filesystem root", path.parse(process.cwd()).root],
+    ["a non-string", 42],
+  ])("refuses %s", (_label, target) => {
+    expect(() =>
+      policed({
+        loreLibCall: "repositoryClone" as InvokeArguments["loreLibCall"],
+        repositoryPath: target as string,
+      })
+    ).toThrow("repositoryClone: invalid target path");
+  });
+
   it("allows a clone with no repository loaded", () => {
     const target = path.join(work, "brand-new");
 

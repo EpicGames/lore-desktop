@@ -44,6 +44,7 @@ import {
   EMPTY_SELECTIONS,
   type ViewFilterSelections,
 } from "@renderer/utils/viewFilterSelection";
+import { localCloneFolderName } from "@shared/pathSegment";
 import { splitViewFileContent } from "@shared/viewFileRules";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Controller, useForm, useWatch } from "react-hook-form";
@@ -517,12 +518,18 @@ export function CloneRepositoryModalConnected({
       const remote = resolveRemote(values.serverName, values.repoName);
       if (!remote || cloningUrls[remote.repositoryUrl]) return;
 
-      // Local folder = the name's last segment only, so a slash-containing name
-      // (e.g. "org/repo") clones into a flat "repo" folder, not nested dirs; the
-      // full name still shows in the UI. On collision the pathExists check below
-      // asks the user to pick another location.
-      const localRepoName =
-        remote.repoUrlPath.split("/").at(-1) || remote.repoUrlPath;
+      // A slash-containing name ("org/repo") clones into a flat "repo" folder;
+      // the full name still shows in the UI. The name comes from the server, so
+      // one that would not land directly inside the picked folder is refused.
+      const localRepoName = localCloneFolderName(remote.repoUrlPath);
+      if (!localRepoName) {
+        setError("localPath", {
+          message: t("clone.modal.error.unsafeName", {
+            name: remote.repoUrlPath,
+          }),
+        });
+        return;
+      }
       const clonePath = buildLocalClonePath(values.localPath, localRepoName);
 
       // An in-flight clone may not have created its folder yet (it's still

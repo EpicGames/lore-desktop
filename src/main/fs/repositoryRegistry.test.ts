@@ -19,6 +19,7 @@ import {
 import {
   admitAfterLoreSuccess,
   admitRepository,
+  claimConfirmedTarget,
   claimParentCapability,
   findKnownRepository,
   forgetKnownRepository,
@@ -275,39 +276,59 @@ describe("clone and create targets", () => {
     expect(claimParentCapability(path.join(parent, "new"))).toBe(true);
   });
 
-  it("expires after ten minutes", () => {
-    vi.useFakeTimers();
+  // The forms prefill the last pick on later opens; without this a remembered
+  // folder would get the "not chosen with Browse" confirmation.
+  it("stays a parent for later targets, so the remembered folder needs no confirmation", () => {
     pickLocation(parent);
-    vi.advanceTimersByTime(10 * 60_000);
 
-    expect(claimParentCapability(path.join(parent, "new"))).toBe(false);
+    expect(claimParentCapability(path.join(parent, "first"))).toBe(true);
+    expect(claimParentCapability(path.join(parent, "second"))).toBe(true);
   });
 
-  it("is still good just before expiry", () => {
+  it("does not expire", () => {
     vi.useFakeTimers();
     pickLocation(parent);
-    vi.advanceTimersByTime(10 * 60_000 - 1);
+    vi.advanceTimersByTime(24 * 60 * 60_000);
 
     expect(claimParentCapability(path.join(parent, "new"))).toBe(true);
   });
 
-  it("is spent by the first target that claims it", () => {
+  it("is replaced by the next pick", () => {
+    const nextParent = mkdtempSync(path.join(root, "next-parent-"));
     pickLocation(parent);
+    pickLocation(nextParent);
 
-    expect(claimParentCapability(path.join(parent, "first"))).toBe(true);
-    expect(claimParentCapability(path.join(parent, "second"))).toBe(false);
+    expect(claimParentCapability(path.join(parent, "new"))).toBe(false);
+    expect(claimParentCapability(path.join(nextParent, "new"))).toBe(true);
   });
 
-  it("stays with its target across retries until the target is admitted", () => {
-    const target = path.join(parent, "retried");
+  it("is not replaced by a pick for another purpose", () => {
+    const repoPick = mkdtempSync(path.join(root, "existing-"));
     pickLocation(parent);
+    pickExisting(repoPick);
 
-    expect(claimParentCapability(target)).toBe(true);
-    expect(claimParentCapability(target)).toBe(true);
+    expect(claimParentCapability(path.join(parent, "new"))).toBe(true);
+  });
 
-    mkdirSync(target);
-    admitAfterLoreSuccess("repositoryClone", target, true);
-    expect(claimParentCapability(target)).toBe(false);
+  it("does not cover a subfolder of the picked folder", () => {
+    pickLocation(parent);
+    mkdirSync(path.join(parent, "team"));
+
+    expect(claimParentCapability(path.join(parent, "team", "game"))).toBe(
+      false
+    );
+  });
+
+  it("stays with the picked folder, not wherever it later resolves to", () => {
+    const pickedLink = path.join(root, `picked-link-${path.basename(parent)}`);
+    const elsewhere = mkdtempSync(path.join(root, "elsewhere-"));
+    symlinkSync(parent, pickedLink);
+    pickLocation(pickedLink);
+    rmSync(pickedLink);
+    symlinkSync(elsewhere, pickedLink);
+
+    expect(claimParentCapability(path.join(pickedLink, "new"))).toBe(false);
+    expect(claimParentCapability(path.join(parent, "new"))).toBe(true);
   });
 
   it("does not admit a target that did not hold the capability", () => {
@@ -450,6 +471,52 @@ describe("clone and create targets", () => {
 
       expect(rows[keyOf(target)]).toEqual({ path: target, source: "create" });
     });
+  });
+});
+
+describe("claimConfirmedTarget", () => {
+  let parent: string;
+  beforeEach(() => {
+    parent = mkdtempSync(path.join(root, "confirmed-"));
+  });
+
+  it("covers an approved typed target and its retries", () => {
+    const target = path.join(parent, "typed");
+
+    expect(claimConfirmedTarget(target)).toBe(true);
+    expect(claimParentCapability(target)).toBe(true);
+    expect(claimParentCapability(target)).toBe(true);
+  });
+
+  it("covers only the approved target, not its siblings", () => {
+    expect(claimConfirmedTarget(path.join(parent, "typed"))).toBe(true);
+    expect(claimParentCapability(path.join(parent, "sibling"))).toBe(false);
+  });
+
+  it("admits the approved target once the clone succeeds", () => {
+    const target = path.join(parent, "typed");
+    const held = claimConfirmedTarget(target);
+    mkdirSync(target);
+
+    admitAfterLoreSuccess("repositoryClone", target, held);
+
+    expect(rows[keyOf(target)]).toEqual({ path: target, source: "clone" });
+  });
+
+  it("refuses a target that is a symlink", () => {
+    const outside = mkdtempSync(path.join(root, "outside-"));
+    const target = path.join(parent, "escape");
+    symlinkSync(outside, target);
+
+    expect(claimConfirmedTarget(target)).toBe(false);
+  });
+
+  it.each([
+    ["a relative path", "typed"],
+    ["a traversal segment", "/a/../b"],
+    ["a non-string", 42],
+  ])("refuses %s", (_label, target) => {
+    expect(claimConfirmedTarget(target)).toBe(false);
   });
 });
 

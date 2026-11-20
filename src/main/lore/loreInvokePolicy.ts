@@ -14,13 +14,16 @@
 // Four root classes:
 //   - repository-pinned (default, every write): runs against loaded repository only
 //   - renderer-targeted: reads before load; root is checked for shape and marker
-//   - target-creating: clone/create; target is not a repository yet
+//   - target-creating: clone/create; target is not a repository yet, its leaf must be one safe segment
 //   - pinned-or-remote: storage/revision-tree handles; pinned or in-memory remote store
 //
 // The policy also strips untrusted global args, credential-returning flags,
 // trustRemote equivalents (skipVerify), and renderer-controlled `view`/`prefetch`.
 
+import path from "path";
+
 import { UNTRUSTED_GLOBAL_ARGS, type InvokeArguments } from "@shared/invoke";
+import { isSafePathSegment } from "@shared/pathSegment";
 import { isLoreTransportUrl } from "@shared/remoteServer";
 import log from "electron-log";
 
@@ -213,6 +216,20 @@ function withoutSkipVerify(loreLibCall: string, loreLibArgs: unknown): unknown {
   return stripped;
 }
 
+// The target's leaf is a name the renderer took from the server, and lorelib
+// creates whatever path it is handed, so a leaf like ".." or "a/../../x" would
+// write outside the folder the user chose. Whether the parent is one the user
+// chose is decided in lore.ts, against main's capabilities.
+function assertSafeCreationTarget(loreLibCall: string, raw: unknown): void {
+  if (
+    !isSafeRepositoryPathShape(raw) ||
+    /[\\/]$/.test(raw) ||
+    !isSafePathSegment(path.basename(raw))
+  ) {
+    throw new Error(`${loreLibCall}: invalid target path`);
+  }
+}
+
 function isEmptyRoot(raw: unknown): boolean {
   return raw === "" || raw === undefined || raw === null;
 }
@@ -306,6 +323,7 @@ export function enforceLoreInvokePolicy(
 
   switch (loreRootClass(loreLibCall)) {
     case "target-creating":
+      assertSafeCreationTarget(loreLibCall, args.repositoryPath);
       return { ...args, loreGlobalArgs, loreLibArgs };
     case "renderer-targeted": {
       const repositoryPath = callerRepositoryRoot(

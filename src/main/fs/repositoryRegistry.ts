@@ -104,17 +104,23 @@ export function forgetKnownRepository(key: string): void {
 // A pick from main's folder dialog grants what the dialog was opened for, and
 // main titled the dialog for that purpose (openDirectoryDialog.ts), so the
 // user saw what they were picking: an existing repository is admitted when it
-// is first read (a short ticket); a new-repository location becomes the parent
-// one clone or create may write into, for long enough to fill in the form.
-// Anything else grants nothing.
+// is first read (a short ticket); a new-repository location becomes a standing
+// parent (lastPickedParent). Anything else grants nothing.
 const DIALOG_TICKET_TTL_MS = 2 * 60_000;
-const PARENT_CAPABILITY_TTL_MS = 10 * 60_000;
+const CONFIRMED_TARGET_TTL_MS = 10 * 60_000;
 
 const dialogTickets: Record<string, number> = Object.create(null);
-const parentCapabilities: Record<string, number> = Object.create(null);
-// Target -> expiry, from the attempt that spent its parent's capability, so the
-// clone's retries and the create's post-login retry keep it.
+// Target -> expiry for a target the user approved in main's confirmation
+// dialog, so the clone's retries and the create's post-login retry keep it.
 const claimedTargets: Record<string, number> = Object.create(null);
+
+// The latest new-repository-location pick. Both forms prefill it as last-used
+// on later opens, so it stays a parent until the next pick replaces it rather
+// than being spent by one target. Normalised at pick time: the grant is for the
+// folder the user saw, not whatever the path resolves to later. Memory only:
+// the remembered last-used value is renderer-persisted state main cannot trust,
+// so after a restart that folder needs the confirmation once more.
+let lastPickedParent = "";
 
 function dropExpired(store: Record<string, number>, now: number): void {
   for (const entry of Object.keys(store)) {
@@ -125,11 +131,9 @@ function dropExpired(store: Record<string, number>, now: number): void {
 export function recordDialogPick(rawPath: string, purpose: unknown): void {
   const now = Date.now();
   dropExpired(dialogTickets, now);
-  dropExpired(parentCapabilities, now);
   if (!isSafeRepositoryPathShape(rawPath)) return;
   if (purpose === "new-repository-location") {
-    parentCapabilities[normalizeRepositoryPath(rawPath)] =
-      now + PARENT_CAPABILITY_TTL_MS;
+    lastPickedParent = normalizeRepositoryPath(rawPath);
   } else if (purpose === "existing-repository") {
     // Checked now: redemption sees only the normalised path, not the raw pick.
     const admissible = checkAdmissible(rawPath);
@@ -161,8 +165,9 @@ export function grantStandingParentCapability(folder: string): void {
 
 function isStandingParent(normalizedParent: string): boolean {
   return (
-    standingParent !== "" &&
-    normalizeRepositoryPath(standingParent) === normalizedParent
+    (standingParent !== "" &&
+      normalizeRepositoryPath(standingParent) === normalizedParent) ||
+    (lastPickedParent !== "" && lastPickedParent === normalizedParent)
   );
 }
 
@@ -196,8 +201,8 @@ function isAbsentOrPlainChild(key: string): boolean {
 }
 
 // Called when a clone or create starts, before it is dispatched. True if the
-// target's parent is main's default location, or the user picked it in main's
-// dialog for a new repository; a dialog pick then belongs to this target alone.
+// target's parent is main's default location or the user's latest pick in
+// main's dialog for a new repository, or the user approved this exact target.
 // Checked again at every start, retries included, since the leaf can change.
 export function claimParentCapability(target: unknown): boolean {
   if (!isSafeRepositoryPathShape(target)) return false;
@@ -212,12 +217,17 @@ export function claimParentCapability(target: unknown): boolean {
   }
   if ((claimedTargets[key] ?? 0) > now) return true;
 
-  const parent = path.dirname(key);
-  if (isStandingParent(parent)) return true;
-  const expiresAt = parentCapabilities[parent];
-  if (expiresAt === undefined || expiresAt <= now) return false;
-  delete parentCapabilities[parent];
-  claimedTargets[key] = expiresAt;
+  return isStandingParent(path.dirname(key));
+}
+
+// For a target no capability covers (a typed location): main asked the user in
+// its own dialog, showing this exact target, and they agreed. Kept for the
+// target's retries.
+export function claimConfirmedTarget(target: unknown): boolean {
+  if (!isSafeRepositoryPathShape(target)) return false;
+  const key = targetKey(target);
+  if (!isAbsentOrPlainChild(key)) return false;
+  claimedTargets[key] = Date.now() + CONFIRMED_TARGET_TTL_MS;
   return true;
 }
 
@@ -243,8 +253,6 @@ function admitCreatedTarget(
   heldParentCapability: boolean,
   source: "clone" | "create"
 ): void {
-  // A typed location never held one; such an entry is admitted later through
-  // main's confirmation instead.
   if (!heldParentCapability) return;
   const key = targetKey(target);
   delete claimedTargets[key];

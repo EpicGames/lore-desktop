@@ -32,8 +32,10 @@ import { cleanupViewFile, writeViewFile } from "./viewFile";
 import { beginCloneAttempt, endCloneAttempt } from "../fs/cloneTargets";
 import {
   admitAfterLoreSuccess,
+  claimConfirmedTarget,
   claimParentCapability,
 } from "../fs/repositoryRegistry";
+import { isScratchClonePath } from "../fs/scratchCloneDirectory";
 import { getTmpFilesDir } from "../fs/tmpFilesDir";
 import { describeLoreCall, isLoreCommandName } from "../lore-allowlist";
 import { broadCastEventToViews } from "../utils/broadcastEventToViews";
@@ -78,7 +80,10 @@ export function initLoreIPC(
   getLoadedRepositoryRoot: () => string,
   onCommandStart?: (args: InvokeArguments) => void,
   onCommandEnd?: (commandId: string) => void,
-  onCommandEvents?: (commandId: string, events: LoreEvent[]) => void
+  onCommandEvents?: (commandId: string, events: LoreEvent[]) => void,
+  // Asks the user, in main's own dialog, to approve a clone or create target
+  // that no main-issued capability covers. Omitted means such targets are refused.
+  confirmUnpickedTarget?: (target: string) => Promise<boolean>
 ) {
   lore.logConfigure({
     file: true,
@@ -179,18 +184,37 @@ export function initLoreIPC(
         batcher.push(redactLoreEvent(loreEvent));
       };
 
-      // Register before writing; registration authorizes cleanup.
       const isClone = args.loreLibCall === "repositoryClone";
       const cloneOwner = isClone ? cloneOwnerOf(args) : "";
-      const cloneRefusal = isClone
-        ? beginCloneAttempt(args.repositoryPath, cloneOwner)
-        : undefined;
-      // Decided at start: only a target in a folder the user picked in main's
-      // dialog is registered when the clone or create succeeds.
-      const heldParentCapability =
-        (isClone && !cloneRefusal) || args.loreLibCall === "repositoryCreate"
-          ? claimParentCapability(args.repositoryPath)
-          : false;
+      // Decided before dispatch: lorelib writes wherever it is pointed, so a
+      // target must sit in a folder main handed out or the user picked in its
+      // dialog, or the user must approve it in main's own dialog. Preview
+      // scratch clones are main's own paths.
+      let heldParentCapability = false;
+      let targetRefusal: string | undefined;
+      if (isClone || args.loreLibCall === "repositoryCreate") {
+        heldParentCapability = claimParentCapability(args.repositoryPath);
+        if (!heldParentCapability && !isScratchClonePath(args.repositoryPath)) {
+          heldParentCapability =
+            (await confirmUnpickedTarget?.(args.repositoryPath).catch(
+              (error: unknown) => {
+                log.error("Clone/create target confirmation failed:", error);
+                return false;
+              }
+            )) === true && claimConfirmedTarget(args.repositoryPath);
+          if (!heldParentCapability) {
+            targetRefusal = `Not cloned or created: ${args.repositoryPath} is not in a folder chosen for it`;
+          }
+        }
+      }
+      // Registration authorizes CLEANUP_PARTIAL_CLONE, so it comes only once the
+      // target is authorized, and still before anything writes.
+      const cloneRefusal =
+        isClone && !targetRefusal
+          ? beginCloneAttempt(args.repositoryPath, cloneOwner)
+          : undefined;
+      const registeredClone = isClone && !targetRefusal && !cloneRefusal;
+      const refusal = targetRefusal ?? cloneRefusal;
 
       // Track so finally cleans up exactly what was written.
       let viewFilePath: string | undefined;
@@ -209,8 +233,8 @@ export function initLoreIPC(
           }
         }
 
-        if (cloneRefusal) {
-          errorLogMessage = cloneRefusal;
+        if (refusal) {
+          errorLogMessage = refusal;
         } else if (isCancellable(args)) {
           // Run cancellable calls in a worker so they can be killed on quit.
           const result = await runInWorker(args, deliver);
@@ -253,7 +277,7 @@ export function initLoreIPC(
         await cleanupViewFile(viewFilePath);
       }
 
-      if (isClone && !cloneRefusal) {
+      if (registeredClone) {
         endCloneAttempt(
           args.repositoryPath,
           cloneOwner,

@@ -520,6 +520,7 @@
   "clone.modal.retry": "Retry",
   "clone.modal.error.generic": "An unexpected error occurred",
   "clone.modal.error.pathExists": "\"{{path}}\" already exists. Choose a different location.",
+  "clone.modal.error.unsafeName": "\"{{name}}\" can't be used as a folder name, so this repository can't be cloned.",
   "clone.modal.error.alreadyCloning": "{{repoName}} is already being cloned. Wait for it to finish.",
   "clone.modal.submit": "Clone",
   "clone.toast.cloning": "Cloning repository",

@@ -12,6 +12,7 @@ import { isCancellable } from "@shared/loreWorker";
 import log from "electron-log";
 
 import { initLoreIPC } from "./lore";
+import { createScratchCloneDirectory } from "../fs/scratchCloneDirectory";
 import { createTmpFilesDir, removeTmpFilesDir } from "../fs/tmpFilesDir";
 import { LORE_COMMAND_NAMES } from "../lore-allowlist";
 import { broadCastEventToViews } from "../utils/broadcastEventToViews";
@@ -22,6 +23,7 @@ import {
   trackCommandStart,
 } from "../utils/inProgressCommands";
 
+import type * as CloneTargets from "../fs/cloneTargets";
 import type { InvokeArguments, LoreInvokeResult } from "@shared/invoke";
 import type { IpcMainInvokeEvent } from "electron";
 
@@ -69,15 +71,19 @@ vi.mock("../fs/cloneTargets", () => ({
   endCloneAttempt: endCloneAttemptMock,
 }));
 
-const { admitAfterLoreSuccessMock, claimParentCapabilityMock } = vi.hoisted(
-  () => ({
-    admitAfterLoreSuccessMock: vi.fn(),
-    claimParentCapabilityMock: vi.fn(() => false),
-  })
-);
+const {
+  admitAfterLoreSuccessMock,
+  claimConfirmedTargetMock,
+  claimParentCapabilityMock,
+} = vi.hoisted(() => ({
+  admitAfterLoreSuccessMock: vi.fn(),
+  claimConfirmedTargetMock: vi.fn(() => true),
+  claimParentCapabilityMock: vi.fn(() => true),
+}));
 
 vi.mock("../fs/repositoryRegistry", () => ({
   admitAfterLoreSuccess: admitAfterLoreSuccessMock,
+  claimConfirmedTarget: claimConfirmedTargetMock,
   claimParentCapability: claimParentCapabilityMock,
 }));
 
@@ -1317,19 +1323,15 @@ describe("initLoreIPC — repository registry", () => {
     handler = ipcMain.handle.mock.calls[0][1];
   });
 
-  it.each([true, false])(
-    "reports a successful create with the parent capability it held (%s)",
-    async (held) => {
-      claimParentCapabilityMock.mockReturnValueOnce(held);
-      completeWith(0);
-      await handler(makeIpcEvent(), createArgs());
-      expect(admitAfterLoreSuccessMock).toHaveBeenCalledExactlyOnceWith(
-        "repositoryCreate",
-        "/repos/new",
-        held
-      );
-    }
-  );
+  it("reports a successful create with the parent capability it held", async () => {
+    completeWith(0);
+    await handler(makeIpcEvent(), createArgs());
+    expect(admitAfterLoreSuccessMock).toHaveBeenCalledExactlyOnceWith(
+      "repositoryCreate",
+      "/repos/new",
+      true
+    );
+  });
 
   // The handler swallows a throw from inside the command, so the order is
   // recorded and asserted afterwards.
@@ -1395,11 +1397,162 @@ describe("initLoreIPC — repository registry", () => {
     expect(admitAfterLoreSuccessMock).not.toHaveBeenCalled();
   });
 
-  it("neither claims nor reports a clone refused for a busy target", async () => {
+  describe("a target no capability covers", () => {
+    let confirm: ReturnType<typeof vi.fn>;
+
+    function mountWithConfirm(answer: boolean | Error) {
+      confirm = vi.fn(() =>
+        answer instanceof Error
+          ? Promise.reject(answer)
+          : Promise.resolve(answer)
+      );
+      const ipcMain = { handle: vi.fn(), on: vi.fn() };
+      initLoreIPC(
+        ipcMain as unknown as Electron.IpcMain,
+        () => [],
+        getLoadedRoot,
+        undefined,
+        undefined,
+        undefined,
+        confirm
+      );
+      return ipcMain.handle.mock.calls[0][1] as typeof handler;
+    }
+
+    beforeEach(() => {
+      claimParentCapabilityMock.mockReturnValueOnce(false);
+      runInWorkerMock.mockResolvedValue({ status: 0 });
+    });
+
+    it("is refused before dispatch when there is no way to confirm it", async () => {
+      const result = await handler(makeIpcEvent(), cloneArgs());
+
+      expect(runInWorkerMock).not.toHaveBeenCalled();
+      expect(result.status).toBe(1);
+      expect(result.errorMessage).toContain("not in a folder chosen for it");
+      expect(beginCloneAttemptMock).not.toHaveBeenCalled();
+      expect(endCloneAttemptMock).not.toHaveBeenCalled();
+      expect(admitAfterLoreSuccessMock).not.toHaveBeenCalled();
+    });
+
+    it("is refused before dispatch for a create too", async () => {
+      const sdkCall = vi.fn();
+      vi.mocked(lore).repositoryCreate = sdkCall;
+
+      const result = await handler(makeIpcEvent(), createArgs());
+
+      expect(sdkCall).not.toHaveBeenCalled();
+      expect(result.status).toBe(1);
+    });
+
+    it.each([
+      ["declines", false],
+      ["dialog fails", new Error("window gone")],
+    ])("is refused when the user %s", async (_label, answer) => {
+      const result = await mountWithConfirm(answer)(
+        makeIpcEvent(),
+        cloneArgs()
+      );
+
+      expect(confirm).toHaveBeenCalledExactlyOnceWith("/clones/repo");
+      expect(claimConfirmedTargetMock).not.toHaveBeenCalled();
+      expect(beginCloneAttemptMock).not.toHaveBeenCalled();
+      expect(runInWorkerMock).not.toHaveBeenCalled();
+      expect(result.status).toBe(1);
+    });
+
+    // Against the real registry: a renderer-chosen cloneOwner must not keep
+    // cleanup authority over a target the user declined.
+    describe("with the real clone-target registry", () => {
+      let actual: typeof CloneTargets;
+      const ownedCloneArgs = (): InvokeArguments => ({
+        ...cloneArgs(),
+        metadata: { cloneOwner: "owner-a" },
+      });
+
+      beforeEach(async () => {
+        actual = await vi.importActual("../fs/cloneTargets");
+        beginCloneAttemptMock.mockImplementation(actual.beginCloneAttempt);
+        endCloneAttemptMock.mockImplementation(actual.endCloneAttempt);
+      });
+      afterEach(() => {
+        beginCloneAttemptMock.mockReset();
+        endCloneAttemptMock.mockReset();
+      });
+
+      it("refuses cleanup of a target the user declined", async () => {
+        await mountWithConfirm(false)(makeIpcEvent(), ownedCloneArgs());
+
+        await expect(
+          actual.deletePartialCloneTarget("/clones/repo", "owner-a")
+        ).rejects.toThrow("no clone wrote to this path");
+      });
+
+      it("allows cleanup of an approved target whose clone failed", async () => {
+        runInWorkerMock.mockResolvedValue({ status: 1 });
+
+        await mountWithConfirm(true)(makeIpcEvent(), ownedCloneArgs());
+
+        await expect(
+          actual.deletePartialCloneTarget("/clones/repo", "owner-a")
+        ).resolves.toBeUndefined();
+      });
+    });
+
+    it("runs, and is registered, once the user approves it", async () => {
+      await mountWithConfirm(true)(makeIpcEvent(), cloneArgs());
+
+      expect(claimConfirmedTargetMock).toHaveBeenCalledWith("/clones/repo");
+      expect(runInWorkerMock).toHaveBeenCalled();
+      expect(admitAfterLoreSuccessMock).toHaveBeenCalledExactlyOnceWith(
+        "repositoryClone",
+        "/clones/repo",
+        true
+      );
+    });
+
+    it("is refused when the approved target is no longer a plain folder", async () => {
+      claimConfirmedTargetMock.mockReturnValueOnce(false);
+
+      await mountWithConfirm(true)(makeIpcEvent(), cloneArgs());
+
+      expect(runInWorkerMock).not.toHaveBeenCalled();
+    });
+
+    it("needs no approval for main's own preview scratch clone", async () => {
+      const scratch = await createScratchCloneDirectory();
+
+      await mountWithConfirm(false)(
+        makeIpcEvent(),
+        makeArgs({
+          loreLibCall: "repositoryClone" as InvokeArguments["loreLibCall"],
+          loreLibArgs: { repositoryUrl: "lores://host/org/repo" },
+          repositoryPath: scratch,
+        })
+      );
+
+      expect(confirm).not.toHaveBeenCalled();
+      expect(runInWorkerMock).toHaveBeenCalled();
+    });
+  });
+
+  it("neither runs nor reports a clone refused for a busy target", async () => {
     beginCloneAttemptMock.mockReturnValueOnce("Another clone is busy");
-    await handler(makeIpcEvent(), cloneArgs());
-    expect(claimParentCapabilityMock).not.toHaveBeenCalled();
+    const result = await handler(makeIpcEvent(), cloneArgs());
+    expect(result.errorMessage).toBe("Another clone is busy");
+    expect(runInWorkerMock).not.toHaveBeenCalled();
+    expect(endCloneAttemptMock).not.toHaveBeenCalled();
     expect(admitAfterLoreSuccessMock).not.toHaveBeenCalled();
+  });
+
+  it("registers the clone target only after its target is authorized", async () => {
+    let claimsWhenRegistered: unknown[][] = [];
+    beginCloneAttemptMock.mockImplementationOnce(() => {
+      claimsWhenRegistered = [...claimParentCapabilityMock.mock.calls];
+      return undefined;
+    });
+    await handler(makeIpcEvent(), cloneArgs());
+    expect(claimsWhenRegistered).toEqual([["/clones/repo"]]);
   });
 });
 
@@ -1846,8 +1999,8 @@ describe("initLoreIPC — command and repository gate", () => {
     });
   });
 
-  // deferred: clone and create still take the renderer's target — there is no
-  // repository there yet to check.
+  // There is no repository at the target yet to check; its shape and capability
+  // are covered in loreInvokePolicy.test.ts and the repository registry block.
   describe("target-creating commands", () => {
     it("leaves repositoryClone's target alone", async () => {
       await mount()(
