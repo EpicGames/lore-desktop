@@ -21,6 +21,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 
 import { MARKDOWN_ROOT_ATTR, MarkdownLink } from "../MarkdownLink";
+import { safeMarkdownComponents } from "../RevisionHistoryItem/safeMarkdownLink";
 
 import type { CssProps } from "@renderer/theme/styles";
 import type { Components, ExtraProps } from "react-markdown";
@@ -125,6 +126,10 @@ const makeHeading = (Tag: HeadingTag) => {
 const components: Components = {
   pre: PreBlock,
   a: MarkdownLink,
+  // Repository markdown is untrusted. The packaged app runs on a file: page,
+  // where an image like `//host/share/a.png` loads from a network share as soon
+  // as the file is previewed, which on Windows sends the user's NTLM hash.
+  img: safeMarkdownComponents.img,
   h1: makeHeading("h1"),
   h2: makeHeading("h2"),
   h3: makeHeading("h3"),
