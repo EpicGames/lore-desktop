@@ -25,6 +25,8 @@ vi.mock("../selectors/lastLoadedRepositorySelector", () => ({
   lastLoadedRepositoryRemoteBranchesSelector: vi.fn(),
   lastLoadedRepositoryBranchListLoadingGateSelector: vi.fn(),
   lastLoadedRepositoryUsersSelector: vi.fn(),
+  lastLoadedRepositoryDefaultBranchIdSelector: vi.fn(),
+  lastLoadedRepositoryDefaultBranchNameSelector: vi.fn(),
 }));
 
 vi.mock("../selectors/lastLoadedRepositoryRevisionsSelector", () => ({

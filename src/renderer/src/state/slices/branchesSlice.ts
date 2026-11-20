@@ -69,7 +69,6 @@ export interface IInitialStateType {
   // TODO: Remove if resolveOnComplete (loreBranchSwitch.ts) proves to close
   // the race on its own (ref 22009).
   pendingSwitch: { repositoryId: string; branchId: string } | null;
-  defaultBranchName: string;
   createBranchError: string | null;
   isSwitchingBranch: boolean;
   isMergingBranch: boolean;
@@ -104,8 +103,6 @@ export const initialState: IInitialStateType = {
   _previousSelectedBranchId: null,
   switchRequestId: null,
   pendingSwitch: null,
-  // TODO: Change this to the repo's default branch when available
-  defaultBranchName: "main",
   createBranchError: null,
   isSwitchingBranch: false,
   isMergingBranch: false,

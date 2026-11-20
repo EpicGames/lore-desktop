@@ -599,10 +599,26 @@ export const loreLoadRepository = createAsyncThunk<
     // The repo's own name, preferred over the folder basename so the Local list
     // matches the Remote list (a clone's folder drops the prefix).
     let repositoryFullName: string | undefined;
+    // Default branch: same "read once, carry forward" rule as serverUrl,
+    // except the read retries on every load until it succeeds once — a repo
+    // known before this field existed, or a failed first repositoryInfo call,
+    // must not stay on the "main" fallback forever.
+    let defaultBranch: string | undefined = existing?.defaultBranch;
+    let defaultBranchName: string | undefined = existing?.defaultBranchName;
 
-    // First load only; assigns serverUrl/creator/repositoryFullName above.
+    // First load only; assigns serverUrl/creator/repositoryFullName/
+    // defaultBranch/defaultBranchName above.
     const fetchRepositoryInfo = async (): Promise<void> => {
-      if (existing || isLocalOnly) {
+      // Local-only repos have no server to ask (repositoryInfo would dial the
+      // placeholder remote), but Lore's own offline create always names the
+      // first branch "main" (lore-revision/repository/create.rs, confirmed by
+      // QA) — not a guessed fallback. No id: there is no call that gives us
+      // one without a remote.
+      if (isLocalOnly) {
+        defaultBranchName ??= "main";
+        return;
+      }
+      if (existing && existing.defaultBranchName !== undefined) {
         return;
       }
       try {
@@ -628,6 +644,8 @@ export const loreLoadRepository = createAsyncThunk<
           creator = String(repoData.creator) || undefined;
           serverUrl = repoData.remoteUrl || null;
           repositoryFullName = String(repoData.name) || undefined;
+          defaultBranch = String(repoData.defaultBranch) || undefined;
+          defaultBranchName = String(repoData.defaultBranchName) || undefined;
         }
       } catch {
         // repositoryInfo failing is non-fatal — serverUrl/name stay unset
@@ -748,6 +766,8 @@ export const loreLoadRepository = createAsyncThunk<
       orgName,
       serverUrl,
       creator,
+      defaultBranch,
+      defaultBranchName,
       isAuthless,
       fileCount,
       isLocalOnly,

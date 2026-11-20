@@ -9,6 +9,8 @@ import {
   hasLastLoadedRepositorySelector,
   lastLoadedRepositoryBranchListLoadingGateSelector,
   lastLoadedRepositoryBranchListSelector,
+  lastLoadedRepositoryDefaultBranchIdSelector,
+  lastLoadedRepositoryDefaultBranchNameSelector,
   lastLoadedRepositoryLocalBranchesSelector,
   lastLoadedRepositoryRemoteBranchesSelector,
 } from "./lastLoadedRepositorySelector";
@@ -62,7 +64,8 @@ export const lastLoadedRepositoryBranchesSelector = createSelector(
     hasLastLoadedRepositorySelector,
     lastLoadedRepositoryLocalBranchesSelector,
     lastLoadedRepositoryRemoteBranchesSelector,
-    (state: RootState) => state.branches.defaultBranchName,
+    lastLoadedRepositoryDefaultBranchIdSelector,
+    lastLoadedRepositoryDefaultBranchNameSelector,
     lastLoadedRepositorySelectedBranchNameSelector,
     lastLoadedRepositoryBranchListLoadingGateSelector,
     (_state: RootState, _waitForAllEntries = false, shouldSort = false) =>
@@ -72,6 +75,7 @@ export const lastLoadedRepositoryBranchesSelector = createSelector(
     hasRepository,
     local,
     remote,
+    defaultBranchId,
     defaultBranchName,
     currentBranchName,
     isLoading,
@@ -97,11 +101,13 @@ export const lastLoadedRepositoryBranchesSelector = createSelector(
       ? {
           local: sortBranchList(
             localList,
+            defaultBranchId,
             defaultBranchName,
             currentBranchName
           ),
           remote: sortBranchList(
             remoteList,
+            defaultBranchId,
             defaultBranchName,
             currentBranchName
           ),

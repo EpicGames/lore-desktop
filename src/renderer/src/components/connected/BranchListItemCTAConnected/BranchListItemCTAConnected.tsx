@@ -30,12 +30,15 @@ import { useAppDispatch, useAppSelector } from "@renderer/state/hooks";
 import { lastLoadedRepositoryHasConflictsSelector } from "@renderer/state/selectors/lastLoadedRepositoryHasConflictsSelector";
 import { lastLoadedRepositorySelectedBranchSelector } from "@renderer/state/selectors/lastLoadedRepositorySelectedBranchSelector";
 import {
+  lastLoadedRepositoryDefaultBranchIdSelector,
+  lastLoadedRepositoryDefaultBranchNameSelector,
   lastLoadedRepositoryIdSelector,
   lastLoadedRepositoryRepositoryPathSelector,
 } from "@renderer/state/selectors/lastLoadedRepositorySelector";
 import { setMergingBranch } from "@renderer/state/slices/branchesSlice";
 import { selectRevisionsBranch } from "@renderer/state/slices/revisionsSlice";
 import { spacing } from "@renderer/theme/spacing";
+import { isDefaultBranch } from "@renderer/utils/sortBranchList";
 import {
   buildBranchCreateUrl,
   buildConflictsUrl,
@@ -90,8 +93,11 @@ export const BranchListItemCTAConnected = ({
   const repositoryPath = useAppSelector(
     lastLoadedRepositoryRepositoryPathSelector
   );
+  const defaultBranchId = useAppSelector(
+    lastLoadedRepositoryDefaultBranchIdSelector
+  );
   const defaultBranchName = useAppSelector(
-    (state) => state.branches.defaultBranchName
+    lastLoadedRepositoryDefaultBranchNameSelector
   );
 
   const currentBranch = useAppSelector(
@@ -131,7 +137,7 @@ export const BranchListItemCTAConnected = ({
   );
 
   const archiveButtonTooltipLabel = t(
-    branch.name === defaultBranchName
+    isDefaultBranch(branch, defaultBranchId, defaultBranchName)
       ? "branches.cta.tooltip.cannotArchiveProtected"
       : isCurrent
         ? "branches.cta.tooltip.cannotArchiveCurrent"
@@ -359,7 +365,10 @@ export const BranchListItemCTAConnected = ({
             icon={<TrashIcon />}
             onClick={handleArchive}
             round
-            disabled={branch.name === defaultBranchName || isCurrent}
+            disabled={
+              isDefaultBranch(branch, defaultBranchId, defaultBranchName) ||
+              isCurrent
+            }
             css={iconButtonStyle}
           />
         </Tooltip>

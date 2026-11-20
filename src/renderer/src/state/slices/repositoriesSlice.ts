@@ -37,6 +37,14 @@ export interface SliceRepository {
   // From REPOSITORY_DATA event (only present when the repo has a remote)
   orgName: string | null;
   serverUrl: string | null;
+  // The repository's real default branch, read once it resolves and carried
+  // forward after. "main" for a local-only repo — Lore's own offline create
+  // always names it that (see loreLoadRepository.ts). Undefined until it
+  // resolves: a repo known before this field existed, or one whose first
+  // repositoryInfo call failed, retries on its next load rather than staying
+  // undefined.
+  defaultBranch?: string;
+  defaultBranchName?: string;
   // Canonical "org/name" or "name" path to append to a server URL when
   // cloning. Set on entries synthesised from RemoteRepositoryEntry so the
   // clone modal doesn't have to reconstruct the path and drop "Epic/" for

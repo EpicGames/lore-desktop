@@ -27,11 +27,14 @@ import {
 import { lastLoadedRepositoryCurrentBranchHasStagedFilesSelector } from "@renderer/state/selectors/lastLoadedRepositoryCurrentBranchHasStagedFilesSelector";
 import { lastLoadedRepositorySelectedBranchSelector } from "@renderer/state/selectors/lastLoadedRepositorySelectedBranchSelector";
 import {
+  lastLoadedRepositoryDefaultBranchIdSelector,
+  lastLoadedRepositoryDefaultBranchNameSelector,
   lastLoadedRepositoryIdSelector,
   lastLoadedRepositoryRepositoryPathSelector,
 } from "@renderer/state/selectors/lastLoadedRepositorySelector";
 import { spacing } from "@renderer/theme/spacing";
 import { FIELD_LIMITS } from "@renderer/utils/fieldLimits";
+import { isDefaultBranch } from "@renderer/utils/sortBranchList";
 import { debounce } from "radash";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -127,8 +130,11 @@ export const BranchSwitcherConnected = () => {
   const [isPopoverOpen, setIsPopoverOpen] = useState(false);
   const [inputValue, setInputValue] = useState("");
   const [searchValue, setSearchValue] = useState("");
+  const defaultBranchId = useAppSelector(
+    lastLoadedRepositoryDefaultBranchIdSelector
+  );
   const defaultBranchName = useAppSelector(
-    (state) => state.branches.defaultBranchName
+    lastLoadedRepositoryDefaultBranchNameSelector
   );
   const currentBranch = useAppSelector(
     lastLoadedRepositorySelectedBranchSelector
@@ -287,7 +293,7 @@ export const BranchSwitcherConnected = () => {
         key={`${location}-${branch.id}`}
         branch={branch}
         isCurrent={branch.id === currentBranchId}
-        isDefault={branch.name === defaultBranchName}
+        isDefault={isDefaultBranch(branch, defaultBranchId, defaultBranchName)}
         onClick={onBranchClick}
       />
     );
@@ -308,6 +314,7 @@ export const BranchSwitcherConnected = () => {
   }, [
     branchesFiltered,
     currentBranchId,
+    defaultBranchId,
     defaultBranchName,
     isColdListing,
     onBranchClick,

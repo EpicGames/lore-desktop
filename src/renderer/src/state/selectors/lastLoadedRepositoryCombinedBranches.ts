@@ -17,10 +17,10 @@ import { lastLoadedRepositorySelectedBranchNameSelector } from "./lastLoadedRepo
 import {
   hasLastLoadedRepositorySelector,
   lastLoadedRepositoryBranchListLoadingGateSelector,
+  lastLoadedRepositoryDefaultBranchIdSelector,
+  lastLoadedRepositoryDefaultBranchNameSelector,
   lastLoadedRepositoryUsersSelector,
 } from "./lastLoadedRepositorySelector";
-
-import type { RootState } from "../store";
 
 // Authorless base: merge local+remote, filter personal, sort via sortBranchList.
 // Backs `repository.branches` in the plugin bridge and any consumer that doesn't
@@ -29,13 +29,15 @@ export const lastLoadedRepositoryBaseBranchesSelector = createSelector(
   [
     hasLastLoadedRepositorySelector,
     lastLoadedRepositoryBranchesSelector,
-    (state: RootState) => state.branches.defaultBranchName,
+    lastLoadedRepositoryDefaultBranchIdSelector,
+    lastLoadedRepositoryDefaultBranchNameSelector,
     lastLoadedRepositorySelectedBranchNameSelector,
     lastLoadedRepositoryBranchListLoadingGateSelector,
   ],
   (
     hasRepository,
     branches,
+    defaultBranchId,
     defaultBranchName,
     currentBranchName,
     isLoading
@@ -55,6 +57,7 @@ export const lastLoadedRepositoryBaseBranchesSelector = createSelector(
 
     return sortBranchList(
       visibleBranches,
+      defaultBranchId,
       defaultBranchName,
       currentBranchName
     );
@@ -79,7 +82,8 @@ export const lastLoadedRepositoryCombinedBranchesSelector = createSelector(
   [
     hasLastLoadedRepositorySelector,
     lastLoadedRepositoryBranchesSelector,
-    (state: RootState) => state.branches.defaultBranchName,
+    lastLoadedRepositoryDefaultBranchIdSelector,
+    lastLoadedRepositoryDefaultBranchNameSelector,
     lastLoadedRepositorySelectedBranchNameSelector,
     lastLoadedRepositoryUsersSelector,
     lastLoadedRepositoryBranchListLoadingGateSelector,
@@ -87,6 +91,7 @@ export const lastLoadedRepositoryCombinedBranchesSelector = createSelector(
   (
     hasRepository,
     branches,
+    defaultBranchId,
     defaultBranchName,
     currentBranchName,
     users,
@@ -113,6 +118,7 @@ export const lastLoadedRepositoryCombinedBranchesSelector = createSelector(
 
     return sortBranchList(
       visibleBranches,
+      defaultBranchId,
       defaultBranchName,
       currentBranchName
     );

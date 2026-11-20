@@ -6,6 +6,7 @@ import { createSelector } from "@reduxjs/toolkit";
 import {
   hasLastLoadedRepositorySelector,
   lastLoadedRepositoryBranchNameSelector,
+  lastLoadedRepositoryDefaultBranchNameSelector,
   lastLoadedRepositoryLocalBranchesSelector,
 } from "./lastLoadedRepositorySelector";
 
@@ -22,7 +23,7 @@ const statusBranchEntrySelector = createSelector(
   synthesizedBranch
 );
 const defaultBranchEntrySelector = createSelector(
-  [(state: RootState) => state.branches.defaultBranchName],
+  [lastLoadedRepositoryDefaultBranchNameSelector],
   synthesizedBranch
 );
 

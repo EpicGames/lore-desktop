@@ -11,7 +11,10 @@ import {
 } from "./confirmationDialog";
 import { loreBranchArchive } from "./loreBranchArchive";
 import en from "../../translations/en/common.json";
-import { lastLoadedRepositorySelector } from "../selectors/lastLoadedRepositorySelector";
+import {
+  lastLoadedRepositoryDefaultBranchNameSelector,
+  lastLoadedRepositorySelector,
+} from "../selectors/lastLoadedRepositorySelector";
 import { addAlertBanner } from "../slices/alertBannersSlice";
 
 import type * as ConfirmationDialogModule from "./confirmationDialog";
@@ -32,6 +35,7 @@ vi.mock("./loreBranchArchive", () => ({
 
 vi.mock("../selectors/lastLoadedRepositorySelector", () => ({
   lastLoadedRepositorySelector: vi.fn(),
+  lastLoadedRepositoryDefaultBranchNameSelector: vi.fn(),
 }));
 
 const REPO = { id: "repo-1", repositoryPath: "/repo" };
@@ -50,6 +54,11 @@ describe("confirmAndArchiveBranch", () => {
     vi.clearAllMocks();
     vi.mocked(lastLoadedRepositorySelector).mockReturnValue(
       REPO as unknown as ReturnType<typeof lastLoadedRepositorySelector>
+    );
+    // "main" matches the production fallback, so existing fixtures (branchName
+    // "main") keep testing the default-branch path without change.
+    vi.mocked(lastLoadedRepositoryDefaultBranchNameSelector).mockReturnValue(
+      "main"
     );
   });
 

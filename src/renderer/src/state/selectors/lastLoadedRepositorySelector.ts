@@ -64,6 +64,20 @@ export const lastLoadedRepositoryServerUrlSelector = createSelector(
   (repository) => repository?.serverUrl ?? null
 );
 
+// No fallback: an unknown id can't be guessed, so callers compare by name
+// instead (see isDefaultBranch).
+export const lastLoadedRepositoryDefaultBranchIdSelector = createSelector(
+  [lastLoadedRepositorySelector],
+  (repository) => repository?.defaultBranch
+);
+
+// "main" fallback for a repo whose real value isn't known yet (not yet
+// loaded, or a local-only repo — see SliceRepository).
+export const lastLoadedRepositoryDefaultBranchNameSelector = createSelector(
+  [lastLoadedRepositorySelector],
+  (repository) => repository?.defaultBranchName ?? "main"
+);
+
 export const lastLoadedRepositoryStatusRevisionSelector = createSelector(
   [lastLoadedRepositorySelector],
   (repository) => repository?.statusRevision

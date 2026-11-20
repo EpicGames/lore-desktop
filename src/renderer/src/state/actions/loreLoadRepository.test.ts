@@ -1394,3 +1394,141 @@ describe("active view rules", () => {
     expect(rulesOf(result)).toBeUndefined();
   });
 });
+
+// The hardcoded "main" default-branch assumption.
+describe("defaultBranch / defaultBranchName", () => {
+  const repositoryDataEvent = (
+    defaultBranch: string,
+    defaultBranchName: string
+  ) =>
+    ({
+      tag: LoreEventTag.REPOSITORY_DATA,
+      data: {
+        remoteUrl: "lore.example.com",
+        name: "repo",
+        creator: "alice",
+        defaultBranch,
+        defaultBranchName,
+      },
+    }) as unknown as LoreEvent;
+
+  const load = async ({
+    existing,
+    localOnly,
+  }: {
+    existing?: Record<string, unknown>;
+    localOnly?: boolean;
+  }) => {
+    const { loreLoadRepository } = await import("./loreLoadRepository");
+    const { hashRepositoryPath } =
+      await import("@renderer/utils/hashRepositoryPath");
+
+    (globalThis as { window?: unknown }).window ??= {};
+    (window as { api?: unknown }).api = {
+      normalizeRepositoryPath: (p: string) => Promise.resolve(p),
+      loadRepository: () => Promise.resolve(true),
+      getPathBasename: (p: string) => Promise.resolve(p.split("/").pop()!),
+      loreCancel: vi.fn(),
+    };
+
+    awaitLoreInvokeMock.mockImplementation(
+      (options: AwaitLoreInvokeOptions<unknown>) => {
+        switch (options.args.loreLibCall) {
+          case "repositoryInfo":
+            options.onEvent?.(repositoryDataEvent("branch-id-trunk", "trunk"));
+            break;
+          case "repositoryStatus":
+            options.onEvent?.({
+              tag: LoreEventTag.REPOSITORY_STATUS_REVISION,
+              data: { repository: "repo-id", revisionLocal: "r1" },
+            } as unknown as LoreEvent);
+            break;
+        }
+        return Promise.resolve({ status: 0 });
+      }
+    );
+
+    const list = existing ? { [hashRepositoryPath(REPO_PATH)]: existing } : {};
+    return loreLoadRepository({ path: REPO_PATH, localOnly })(
+      (() => undefined) as never,
+      () => ({ repositories: { list } }) as never,
+      undefined
+    );
+  };
+
+  it("reads the real default branch from REPOSITORY_DATA on first load", async () => {
+    const result = await load({});
+
+    expect(result.payload).toMatchObject({
+      defaultBranch: "branch-id-trunk",
+      defaultBranchName: "trunk",
+    });
+  });
+
+  it("carries the previous value forward for a repo already known, without re-fetching", async () => {
+    const result = await load({
+      existing: {
+        id: "repo-id",
+        repositoryPath: REPO_PATH,
+        defaultBranch: "branch-id-trunk",
+        defaultBranchName: "trunk",
+      },
+    });
+
+    expect(
+      awaitLoreInvokeMock.mock.calls.some(
+        ([options]: [AwaitLoreInvokeOptions<unknown>]) =>
+          options.args.loreLibCall === "repositoryInfo"
+      )
+    ).toBe(false);
+    expect(result.payload).toMatchObject({
+      defaultBranch: "branch-id-trunk",
+      defaultBranchName: "trunk",
+    });
+  });
+
+  it("retries a repo already known that never resolved a default branch (pre-fix entry or a failed first read)", async () => {
+    const result = await load({
+      existing: { id: "repo-id", repositoryPath: REPO_PATH },
+    });
+
+    expect(
+      awaitLoreInvokeMock.mock.calls.some(
+        ([options]: [AwaitLoreInvokeOptions<unknown>]) =>
+          options.args.loreLibCall === "repositoryInfo"
+      )
+    ).toBe(true);
+    expect(result.payload).toMatchObject({
+      defaultBranch: "branch-id-trunk",
+      defaultBranchName: "trunk",
+    });
+  });
+
+  it("falls back to main for a local-only repo, without calling repositoryInfo", async () => {
+    const result = await load({ localOnly: true });
+
+    expect(
+      awaitLoreInvokeMock.mock.calls.some(
+        ([options]: [AwaitLoreInvokeOptions<unknown>]) =>
+          options.args.loreLibCall === "repositoryInfo"
+      )
+    ).toBe(false);
+    expect(result.payload).toMatchObject({
+      defaultBranch: undefined,
+      defaultBranchName: "main",
+    });
+  });
+
+  it("keeps a local-only repo's previously known value instead of re-guessing main", async () => {
+    const result = await load({
+      localOnly: true,
+      existing: {
+        id: "repo-id",
+        repositoryPath: REPO_PATH,
+        defaultBranchName: "main",
+      },
+    });
+
+    expect(result.payload).toMatchObject({ defaultBranchName: "main" });
+  });
+});

@@ -11,12 +11,15 @@ import { lastLoadedRepositoryCombinedBranchesSelector } from "@renderer/state/se
 import { lastLoadedRepositoryCurrentBranchHasStagedFilesSelector } from "@renderer/state/selectors/lastLoadedRepositoryCurrentBranchHasStagedFilesSelector";
 import { lastLoadedRepositoryHasConflictsSelector } from "@renderer/state/selectors/lastLoadedRepositoryHasConflictsSelector";
 import {
+  lastLoadedRepositoryDefaultBranchIdSelector,
+  lastLoadedRepositoryDefaultBranchNameSelector,
   lastLoadedRepositoryIdSelector,
   lastLoadedRepositoryIsLocalOnlySelector,
   lastLoadedRepositoryLocalIdentitySelector,
   lastLoadedRepositoryRepositoryPathSelector,
 } from "@renderer/state/selectors/lastLoadedRepositorySelector";
 import { spacing } from "@renderer/theme/spacing";
+import { isDefaultBranch } from "@renderer/utils/sortBranchList";
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { Virtualizer } from "virtua";
@@ -101,8 +104,11 @@ export const BranchesListConnected = ({
         : allBranches,
     [allBranches, archiving]
   );
+  const defaultBranchId = useAppSelector(
+    lastLoadedRepositoryDefaultBranchIdSelector
+  );
   const defaultBranchName = useAppSelector(
-    (state) => state.branches.defaultBranchName
+    lastLoadedRepositoryDefaultBranchNameSelector
   );
 
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -184,7 +190,11 @@ export const BranchesListConnected = ({
               const isSelected = branch.id === currentBranch?.id;
               const hasStagedFiles =
                 isSelected && !!currentBranchHasStagedFiles;
-              const isDefault = branch.name === defaultBranchName;
+              const isDefault = isDefaultBranch(
+                branch,
+                defaultBranchId,
+                defaultBranchName
+              );
 
               return (
                 <BranchListItem

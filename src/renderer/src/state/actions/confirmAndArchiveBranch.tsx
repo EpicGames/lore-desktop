@@ -12,7 +12,10 @@ import {
   ConfirmationDialogResponse,
 } from "./confirmationDialog";
 import { loreBranchArchive } from "./loreBranchArchive";
-import { lastLoadedRepositorySelector } from "../selectors/lastLoadedRepositorySelector";
+import {
+  lastLoadedRepositoryDefaultBranchNameSelector,
+  lastLoadedRepositorySelector,
+} from "../selectors/lastLoadedRepositorySelector";
 import { addAlertBanner } from "../slices/alertBannersSlice";
 
 import type { RootState } from "../store";
@@ -40,7 +43,9 @@ export const confirmAndArchiveBranch = createAsyncThunk<
 
     // lore archives the default branch with a misleading "branch not found"
     // error; the viz lane menu can't disable the option. (ref 20928)
-    if (branchName === getState().branches?.defaultBranchName) {
+    const defaultBranchName =
+      lastLoadedRepositoryDefaultBranchNameSelector(getState());
+    if (branchName === defaultBranchName) {
       dispatch(
         addAlertBanner({
           id: ulid(),

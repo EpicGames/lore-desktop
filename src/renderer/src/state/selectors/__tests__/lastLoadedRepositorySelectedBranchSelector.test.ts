@@ -38,6 +38,7 @@ function makeState({
         [REPO_ID]: {
           id: REPO_ID,
           statusRevision: { branch: selectedBranchId, branchName },
+          defaultBranchName,
         },
       },
       lastLoadedRepositoryHash: REPO_ID,
@@ -45,7 +46,6 @@ function makeState({
     branches: {
       list: { [REPO_ID]: { local, remote: {} } },
       selectedBranchId,
-      defaultBranchName,
     },
   } as unknown as RootState;
 }

@@ -38,6 +38,8 @@ vi.mock("@renderer/state/selectors/lastLoadedRepositorySelector", () => {
     lastLoadedRepositorySelector: tag(""),
     lastLoadedRepositoryRevisionLocalSelector: tag(""),
     lastLoadedRepositoryStatusFilesSelector: tag(""),
+    lastLoadedRepositoryDefaultBranchIdSelector: tag(""),
+    lastLoadedRepositoryDefaultBranchNameSelector: tag("main"),
     hasLastLoadedRepositorySelector: () => false,
     lastLoadedRepositoryBranchNameSelector: () => undefined,
     lastLoadedRepositoryBranchListSelector: () => undefined,
