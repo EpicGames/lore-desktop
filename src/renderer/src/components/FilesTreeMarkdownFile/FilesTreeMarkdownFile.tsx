@@ -3,6 +3,7 @@
 
 import { spacing } from "@renderer/theme/spacing";
 import { markdownContentStyle } from "@renderer/theme/styles";
+import { MAX_HIGHLIGHT_CHARS } from "@renderer/utils/highlight/highlightToHastLines";
 import { isRegistered, lowlight } from "@renderer/utils/highlight/lowlight";
 import { darkerGreen, darkerRed } from "@renderer/utils/highlight/theme";
 import { toJsxRuntime } from "hast-util-to-jsx-runtime";
@@ -17,6 +18,7 @@ import {
   useMemo,
 } from "react";
 import { Fragment, jsx, jsxs } from "react/jsx-runtime";
+import { useTranslation } from "react-i18next";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 
@@ -47,7 +49,17 @@ const remarkPlugins: PluginList = [remarkGfm];
 // existing lowlight instance so markdown and the diff viewer share the
 // same language set (including the custom `verse` language) and emit the
 // same hljs-* class names that the global github-dark CSS styles.
-const PreBlock = ({ children, ...rest }: ComponentPropsWithoutRef<"pre">) => {
+// highlightAuto runs every grammar synchronously, so large unlabelled code
+// (generated output pasted into a README) freezes the window. The cap is on the
+// whole document, not per block, since many blocks under a per-block cap add
+// up; past it unlabelled blocks are shown plain. A labelled block runs one
+// grammar.
+export const MAX_AUTO_HIGHLIGHT_CHARS = 20_000;
+
+const renderPreBlock = (
+  { children, ...rest }: ComponentPropsWithoutRef<"pre">,
+  allowAutoDetect: boolean
+) => {
   const child = Children.toArray(children)[0];
 
   if (
@@ -66,9 +78,23 @@ const PreBlock = ({ children, ...rest }: ComponentPropsWithoutRef<"pre">) => {
   const requestedLang = langMatch?.[1];
 
   const code = String(codeChildren ?? "").replace(/\n$/, "");
-  const tree = isRegistered(requestedLang)
-    ? lowlight.highlight(requestedLang, code)
-    : lowlight.highlightAuto(code);
+  const tree =
+    code.length > MAX_HIGHLIGHT_CHARS
+      ? null
+      : isRegistered(requestedLang)
+        ? lowlight.highlight(requestedLang, code)
+        : allowAutoDetect
+          ? lowlight.highlightAuto(code)
+          : null;
+  if (!tree) {
+    return (
+      <pre {...rest}>
+        <code className={requestedLang ? `language-${requestedLang}` : ""}>
+          {code}
+        </code>
+      </pre>
+    );
+  }
   const detectedLang = tree.data?.language ?? requestedLang;
 
   return (
@@ -78,6 +104,15 @@ const PreBlock = ({ children, ...rest }: ComponentPropsWithoutRef<"pre">) => {
       </code>
     </pre>
   );
+};
+
+const makePreBlock = (allowAutoDetect: boolean) => {
+  const PreBlock = (props: ComponentPropsWithoutRef<"pre">) =>
+    renderPreBlock(props, allowAutoDetect);
+  PreBlock.displayName = allowAutoDetect
+    ? "Markdown_pre"
+    : "Markdown_pre_noAutoDetect";
+  return PreBlock;
 };
 
 // Plain text of a heading's (possibly nested) children, for slug generation.
@@ -124,7 +159,7 @@ const makeHeading = (Tag: HeadingTag) => {
 };
 
 const components: Components = {
-  pre: PreBlock,
+  pre: makePreBlock(true),
   a: MarkdownLink,
   // Repository markdown is untrusted. The packaged app runs on a file: page,
   // where an image like `//host/share/a.png` loads from a network share as soon
@@ -136,6 +171,11 @@ const components: Components = {
   h4: makeHeading("h4"),
   h5: makeHeading("h5"),
   h6: makeHeading("h6"),
+};
+
+const componentsWithoutAutoDetect: Components = {
+  ...components,
+  pre: makePreBlock(false),
 };
 
 const decoder = new TextDecoder();
@@ -151,14 +191,21 @@ export interface IFilesTreeMarkdownFileProps {
   highlight?: "added" | "deleted";
 }
 
+// Parsing and rendering run synchronously on the UI thread, and a repository's
+// README is opened automatically, so a huge one would freeze the app with no
+// user action. Same bound as the code view's highlighting.
+export const MAX_MARKDOWN_PREVIEW_CHARS = MAX_HIGHLIGHT_CHARS;
+
 export const FilesTreeMarkdownFile = memo(function FilesTreeMarkdownFile({
   content,
   highlight,
 }: IFilesTreeMarkdownFileProps) {
+  const { t } = useTranslation();
   const markdown = useMemo(
     () => (typeof content === "string" ? content : decoder.decode(content)),
     [content]
   );
+  const tooLarge = markdown.length > MAX_MARKDOWN_PREVIEW_CHARS;
 
   return (
     <div
@@ -169,9 +216,20 @@ export const FilesTreeMarkdownFile = memo(function FilesTreeMarkdownFile({
       {...{ [MARKDOWN_ROOT_ATTR]: "" }}
     >
       <div css={markdownContentStyle}>
-        <ReactMarkdown remarkPlugins={remarkPlugins} components={components}>
-          {markdown}
-        </ReactMarkdown>
+        {tooLarge ? (
+          <p role="status">{t("filesTree.files.markdownTooLarge")}</p>
+        ) : (
+          <ReactMarkdown
+            remarkPlugins={remarkPlugins}
+            components={
+              markdown.length > MAX_AUTO_HIGHLIGHT_CHARS
+                ? componentsWithoutAutoDetect
+                : components
+            }
+          >
+            {markdown}
+          </ReactMarkdown>
+        )}
       </div>
     </div>
   );

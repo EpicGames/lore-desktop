@@ -3,18 +3,20 @@
 
 import { LoreFileAction } from "@lore-vcs/sdk/types/enums";
 import { configureStore } from "@reduxjs/toolkit";
+import { MAX_MARKDOWN_PREVIEW_CHARS } from "@renderer/components/FilesTreeMarkdownFile";
 import { filesTreeLoadFile } from "@renderer/state/actions/filesTreeLoadFile";
 import { loreLoadRepository } from "@renderer/state/actions/loreLoadRepository";
 import branchesReducer from "@renderer/state/slices/branchesSlice";
 import filesTreeReducer from "@renderer/state/slices/filesTreeSlice";
 import repositoriesReducer from "@renderer/state/slices/repositoriesSlice";
 import submitFlowReducer from "@renderer/state/slices/submitFlowSlice";
+import { lowlight } from "@renderer/utils/highlight/lowlight";
 import i18n from "@renderer/utils/i18n";
 import { buildFileBrowserUrl } from "@renderer/utils/urlHelpers";
 import { render, screen } from "@testing-library/react";
 import { I18nextProvider } from "react-i18next";
 import { Provider } from "react-redux";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { FilesTreeFileConnected } from "../FilesTreeFileConnected";
 
@@ -26,35 +28,36 @@ const REPO_PATH = "/repos/preview";
 const REVISION = "rev-1";
 const FILE_PATH = "media/clip.mp4";
 
-const repository = {
-  id: REPO_ID,
-  repositoryPath: REPO_PATH,
-  repositoryName: "preview",
-  statusRevision: {
-    repository: REPO_ID,
-    branch: "b1",
-    branchName: "main",
-    revision: REVISION,
-    revisionNumber: 1,
-    revisionLocal: REVISION,
-    revisionLocalNumber: 1,
-  },
-  statusFiles: [
-    {
-      path: FILE_PATH,
-      size: 0,
-      action: LoreFileAction.DELETE,
-      type: 1,
-      flagStaged: 0,
-      flagConflict: 0,
-      flagDirty: 1,
-      fromPath: "",
+const makeRepository = (path: string, action: LoreFileAction) =>
+  ({
+    id: REPO_ID,
+    repositoryPath: REPO_PATH,
+    repositoryName: "preview",
+    statusRevision: {
+      repository: REPO_ID,
+      branch: "b1",
+      branchName: "main",
+      revision: REVISION,
+      revisionNumber: 1,
+      revisionLocal: REVISION,
+      revisionLocalNumber: 1,
     },
-  ],
-  ignoredPaths: [],
-  orgName: null,
-  serverUrl: null,
-} as unknown as SliceRepository;
+    statusFiles: [
+      {
+        path,
+        size: 0,
+        action,
+        type: 1,
+        flagStaged: 0,
+        flagConflict: 0,
+        flagDirty: 1,
+        fromPath: "",
+      },
+    ],
+    ignoredPaths: [],
+    orgName: null,
+    serverUrl: null,
+  }) as unknown as SliceRepository;
 
 // What LOAD_REPOSITORY_FILE returns for a file missing on disk (fs.ts catch).
 const missingOnDisk = {
@@ -63,11 +66,20 @@ const missingOnDisk = {
   isBinary: false,
 } as unknown as FsFile;
 
+// Long lines keep the line count, and so diff parsing and row building, small.
+const LONG_LINE = "x".repeat(999);
+const LINES_OVER_PREVIEW_LIMIT = MAX_MARKDOWN_PREVIEW_CHARS / 1000 + 1;
+
 const binaryPatch =
   "--- a/file\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-\0\0\0\u0018ftypmp42\n-\0\0\u0001moov\n";
 
-const renderDeletedBinary = () => {
-  const pathname = buildFileBrowserUrl(REPO_ID, "main", FILE_PATH);
+const renderFile = (
+  path: string,
+  action: LoreFileAction,
+  file: FsFile,
+  patch: string
+) => {
+  const pathname = buildFileBrowserUrl(REPO_ID, "main", path);
   const store = configureStore({
     reducer: {
       repositories: repositoriesReducer,
@@ -81,23 +93,21 @@ const renderDeletedBinary = () => {
   });
 
   store.dispatch(
-    loreLoadRepository.fulfilled(repository, "load", { path: REPO_PATH })
+    loreLoadRepository.fulfilled(makeRepository(path, action), "load", {
+      path: REPO_PATH,
+    })
   );
   const loadArgs = {
     hashId: REVISION,
-    path: `/${FILE_PATH}`,
+    path: `/${path}`,
     repositoryPath: REPO_PATH,
   };
   store.dispatch(filesTreeLoadFile.pending("file", loadArgs));
   store.dispatch(
     filesTreeLoadFile.fulfilled(
       {
-        file: missingOnDisk,
-        fileDiffData: {
-          path: FILE_PATH,
-          patch: binaryPatch,
-          action: LoreFileAction.DELETE,
-        },
+        file,
+        fileDiffData: { path, patch, action },
         metadata: null,
       },
       "file",
@@ -114,9 +124,29 @@ const renderDeletedBinary = () => {
   );
 };
 
+beforeAll(() => {
+  // jsdom lacks ResizeObserver, which the text view's virtualizer observes on mount.
+  if (typeof globalThis.ResizeObserver === "undefined") {
+    globalThis.ResizeObserver = class {
+      observe = vi.fn();
+      unobserve = vi.fn();
+      disconnect = vi.fn();
+    } as unknown as typeof ResizeObserver;
+  }
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
 describe("FilesTreeFileConnected", () => {
   it("shows the unsupported state for a deleted binary, not the text viewer", () => {
-    const { container } = renderDeletedBinary();
+    const { container } = renderFile(
+      FILE_PATH,
+      LoreFileAction.DELETE,
+      missingOnDisk,
+      binaryPatch
+    );
 
     expect(
       screen.getByText("Preview is not supported for this file type")
@@ -126,5 +156,60 @@ describe("FilesTreeFileConnected", () => {
       screen.queryByText(i18n.t("filesTree.files.no-selected"))
     ).toBeNull();
     expect(container.textContent).not.toContain("ftypmp42");
+  });
+
+  // DCO has no precise extension, so it is preview-only with the Code toggle
+  // disabled; the too-large notice would point at a view it cannot open.
+  it("shows a large preview-only file in the text view, not the Markdown notice", () => {
+    const text = `${LONG_LINE}\n`.repeat(LINES_OVER_PREVIEW_LIMIT);
+    const encoded = new TextEncoder().encode(text);
+    const file = {
+      content: encoded.buffer,
+      byteLength: encoded.byteLength,
+      isBinary: false,
+    } as unknown as FsFile;
+
+    const { container } = renderFile("DCO", LoreFileAction.ADD, file, "");
+
+    expect(container.querySelector("[data-markdown-root]")).toBeNull();
+    expect(
+      screen.queryByText(i18n.t("filesTree.files.markdownTooLarge"))
+    ).toBeNull();
+  });
+
+  it("shows a large deleted preview-only file in the text view, not the Markdown notice", () => {
+    // Deleted rows are highlighted line by line with no language, so each one
+    // runs highlightAuto; stubbed so the test measures view selection, not that.
+    vi.spyOn(lowlight, "highlightAuto").mockReturnValue({
+      type: "root",
+      children: [],
+    });
+    const patch = `--- a/DCO\n+++ /dev/null\n@@ -1,${LINES_OVER_PREVIEW_LIMIT} +0,0 @@\n${`-${LONG_LINE}\n`.repeat(LINES_OVER_PREVIEW_LIMIT)}`;
+
+    const { container } = renderFile(
+      "DCO",
+      LoreFileAction.DELETE,
+      missingOnDisk,
+      patch
+    );
+
+    expect(container.querySelector("[data-markdown-root]")).toBeNull();
+    expect(
+      screen.queryByText(i18n.t("filesTree.files.markdownTooLarge"))
+    ).toBeNull();
+  });
+
+  it("renders a small deleted preview-only file as Markdown", () => {
+    const patch = "--- a/DCO\n+++ /dev/null\n@@ -1,1 +0,0 @@\n-# Certificate\n";
+
+    const { container } = renderFile(
+      "DCO",
+      LoreFileAction.DELETE,
+      missingOnDisk,
+      patch
+    );
+
+    expect(container.querySelector("[data-markdown-root]")).not.toBeNull();
+    expect(screen.getByRole("heading", { name: "Certificate" })).toBeTruthy();
   });
 });

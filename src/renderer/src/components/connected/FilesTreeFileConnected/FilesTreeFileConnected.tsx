@@ -17,7 +17,10 @@ import { FilesTreeConflictingBinaryFile } from "@renderer/components/FilesTreeCo
 import { FilesTreeConflictingImageFile } from "@renderer/components/FilesTreeConflictingImageFile";
 import { FilesTreeConflictingTextFile } from "@renderer/components/FilesTreeConflictingTextFile/FilesTreeConflictingTextFile";
 import { FilesTreeImageFile } from "@renderer/components/FilesTreeImageFile";
-import { FilesTreeMarkdownFile } from "@renderer/components/FilesTreeMarkdownFile";
+import {
+  FilesTreeMarkdownFile,
+  MAX_MARKDOWN_PREVIEW_CHARS,
+} from "@renderer/components/FilesTreeMarkdownFile";
 import { FilesTreeTextFile } from "@renderer/components/FilesTreeTextFile";
 import { useAppDispatch, useAppSelector } from "@renderer/state/hooks";
 import { blockConflictResolutionSelector } from "@renderer/state/selectors/blockConflictResolutionSelector";
@@ -74,6 +77,14 @@ enum FileViewMode {
   CODE = "code",
   RENDERED = "rendered",
 }
+
+// Preview-only files have no Code toggle, so one too large to render as
+// Markdown falls back to the text view instead of a notice it cannot act on.
+// A buffer's byteLength is an upper bound on its decoded UTF-8 length, so the
+// check needs no decode.
+const exceedsMarkdownPreview = (content: ArrayBuffer | string): boolean =>
+  (typeof content === "string" ? content.length : content.byteLength) >
+  MAX_MARKDOWN_PREVIEW_CHARS;
 
 const containerStyle: CssProps = {
   height: "100%",
@@ -561,6 +572,18 @@ export const FilesTreeFileConnected = memo(
         content = <FilesTreeBinaryFile filePath={filePath} file={file} />;
       }
     } else {
+      const isDeleted = fileStatus?.action === LoreFileAction.DELETE;
+      // Deleted files have no on-disk content; use the deleted rows' text.
+      const previewOnlyContent =
+        noPreciseExtension && file
+          ? isDeleted
+            ? file.rows
+                .filter((r) => r.kind === "deleted")
+                .map((r) => r.content)
+                .join("\n")
+            : (file.content ?? "")
+          : null;
+
       if (hasConflict && fileTextConflict) {
         if (isResolved) {
           if (resolvedSide) {
@@ -624,15 +647,10 @@ export const FilesTreeFileConnected = memo(
             />
           );
         }
-      } else if (noPreciseExtension && file) {
-        // Deleted files have no on-disk content; use the deleted rows' text.
-        const isDeleted = fileStatus?.action === LoreFileAction.DELETE;
-        const previewContent = isDeleted
-          ? file.rows
-              .filter((r) => r.kind === "deleted")
-              .map((r) => r.content)
-              .join("\n")
-          : (file.content ?? "");
+      } else if (
+        previewOnlyContent !== null &&
+        !exceedsMarkdownPreview(previewOnlyContent)
+      ) {
         let highlight: "deleted" | "added" | undefined;
         if (isDeleted) {
           highlight = "deleted";
@@ -641,12 +659,13 @@ export const FilesTreeFileConnected = memo(
         }
         content = (
           <FilesTreeMarkdownFile
-            content={previewContent}
+            content={previewOnlyContent}
             highlight={highlight}
           />
         );
       } else if (
         isMarkdown &&
+        !noPreciseExtension &&
         viewMode === FileViewMode.RENDERED &&
         file?.content
       ) {

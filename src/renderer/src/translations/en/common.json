@@ -122,6 +122,7 @@
   "filesTree.files.viewMode.label": "View mode",
   "filesTree.files.viewMode.code": "Code",
   "filesTree.files.viewMode.rendered": "Rendered",
+  "filesTree.files.markdownTooLarge": "This file is too large to show as rendered Markdown. Switch to the Code view to read it.",
   "filesTree.files.conflictingTextFile.label": "Conflicting Text File",
   "filesTree.files.conflictingTextFile.toggleView": "Toggle View",
   "filesTree.files.conflictingTextFile.markAsResolved": "Mark as Resolved",
