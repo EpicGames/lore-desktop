@@ -29,6 +29,12 @@ interface CloneTarget {
 
 const cloneTargets: Record<string, CloneTarget> = Object.create(null);
 
+// cloneOwner is a renderer-chosen string; scoped by the sending view so one
+// view cannot name another's clone to clean up, take over or block it.
+export function scopedCloneOwner(senderId: number, owner: string): string {
+  return `${senderId}\u0000${owner}`;
+}
+
 // Canonicalise the parent only: the target is absent at register time and
 // present at cleanup time, and realpath'ing it would yield two keys for one
 // clone (macOS /var/… vs /private/var/…). Leaving the last segment unresolved

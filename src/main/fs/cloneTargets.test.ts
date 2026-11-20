@@ -12,6 +12,7 @@ import {
   beginCloneAttempt,
   deletePartialCloneTarget,
   endCloneAttempt,
+  scopedCloneOwner,
 } from "./cloneTargets";
 
 let root: string;
@@ -217,5 +218,21 @@ describe("clone target ownership", () => {
     await deletePartialCloneTarget(target, "owner-b");
 
     expect(existsSync(target)).toBe(false);
+  });
+
+  // One view must not name another view's clone.
+  it("keeps the same renderer owner from two views apart", async () => {
+    const target = join(root, "scoped");
+    const viewA = scopedCloneOwner(1, "owner");
+    const viewB = scopedCloneOwner(2, "owner");
+
+    expect(viewA).not.toBe(viewB);
+    expect(beginCloneAttempt(target, viewA)).toBeUndefined();
+    expect(beginCloneAttempt(target, viewB)).toMatch(/Another clone/);
+    endCloneAttempt(target, viewA, false);
+    await expect(deletePartialCloneTarget(target, viewB)).rejects.toThrow(
+      "another clone owns this path"
+    );
+    await deletePartialCloneTarget(target, viewA);
   });
 });

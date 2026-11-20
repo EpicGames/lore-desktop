@@ -61,14 +61,19 @@ vi.mock("./loreWorkerManager", () => ({
   warmupLoreWorker: vi.fn(),
 }));
 
-const { beginCloneAttemptMock, endCloneAttemptMock } = vi.hoisted(() => ({
-  beginCloneAttemptMock: vi.fn(),
-  endCloneAttemptMock: vi.fn(),
-}));
+const { beginCloneAttemptMock, endCloneAttemptMock, scopedCloneOwnerMock } =
+  vi.hoisted(() => ({
+    beginCloneAttemptMock: vi.fn(),
+    endCloneAttemptMock: vi.fn(),
+    // Identity, so the bookkeeping tests read the renderer's owner; the
+    // scoping itself is pinned below and in cloneTargets.test.ts.
+    scopedCloneOwnerMock: vi.fn((_senderId: number, owner: string) => owner),
+  }));
 
 vi.mock("../fs/cloneTargets", () => ({
   beginCloneAttempt: beginCloneAttemptMock,
   endCloneAttempt: endCloneAttemptMock,
+  scopedCloneOwner: scopedCloneOwnerMock,
 }));
 
 const {
@@ -1114,13 +1119,116 @@ describe("initLoreIPC — worker routing", () => {
     });
   });
 
-  it("wires LORE_INVOKE_CANCEL to the worker manager's cancel", () => {
-    const [channel, listener] = ipcMain.on.mock.calls[0];
-    expect(channel).toBe(ipcEvent.LORE_INVOKE_CANCEL);
+  // Only the view that started a command may cancel it.
+  describe("LORE_INVOKE_CANCEL", () => {
+    function startScan(sender: ReturnType<typeof makeSender>) {
+      let finish: (result: LoreInvokeResult) => void = () => {};
+      runInWorkerMock.mockReturnValueOnce(
+        new Promise<LoreInvokeResult>((resolve) => (finish = resolve))
+      );
+      const done = handler(
+        makeIpcEvent(sender),
+        scanArgs({ commandId: "cmd-42" })
+      );
+      return { done, finish };
+    }
 
-    listener(undefined, "cmd-42");
+    function cancelListener() {
+      const [channel, listener] = ipcMain.on.mock.calls[0];
+      expect(channel).toBe(ipcEvent.LORE_INVOKE_CANCEL);
+      return listener as (event: unknown, commandId: unknown) => void;
+    }
 
-    expect(cancelMock).toHaveBeenCalledWith("cmd-42");
+    it("cancels a command for the view that started it", async () => {
+      const sender = makeSender();
+      const { done, finish } = startScan(sender);
+      await vi.waitFor(() => expect(runInWorkerMock).toHaveBeenCalled());
+
+      cancelListener()({ sender }, "cmd-42");
+
+      expect(cancelMock).toHaveBeenCalledWith("cmd-42");
+      finish({ status: 0 });
+      await done;
+    });
+
+    it("refuses a cancel from another view", async () => {
+      const { done, finish } = startScan(makeSender());
+      await vi.waitFor(() => expect(runInWorkerMock).toHaveBeenCalled());
+
+      cancelListener()({ sender: makeSender() }, "cmd-42");
+
+      expect(cancelMock).not.toHaveBeenCalled();
+      finish({ status: 0 });
+      await done;
+    });
+
+    it.each([
+      ["an id that is not running", "cmd-unknown"],
+      ["a non-string id", 42],
+    ])("ignores %s", (_label, commandId) => {
+      cancelListener()({ sender: makeSender() }, commandId);
+
+      expect(cancelMock).not.toHaveBeenCalled();
+    });
+
+    it("refuses a cancel once the command has finished", async () => {
+      const sender = makeSender();
+      const { done, finish } = startScan(sender);
+      await vi.waitFor(() => expect(runInWorkerMock).toHaveBeenCalled());
+      finish({ status: 0 });
+      await done;
+
+      cancelListener()({ sender }, "cmd-42");
+
+      expect(cancelMock).not.toHaveBeenCalled();
+    });
+  });
+
+  // A reused id would take over the running command's stream.
+  it("refuses a second invoke under an id that is still running", async () => {
+    let finish: (result: LoreInvokeResult) => void = () => {};
+    runInWorkerMock.mockReturnValueOnce(
+      new Promise<LoreInvokeResult>((resolve) => (finish = resolve))
+    );
+    const first = handler(makeIpcEvent(), scanArgs({ commandId: "cmd-7" }));
+    await vi.waitFor(() => expect(runInWorkerMock).toHaveBeenCalledTimes(1));
+
+    await expect(
+      handler(makeIpcEvent(), scanArgs({ commandId: "cmd-7" }))
+    ).rejects.toThrow("Invalid lore command id");
+    expect(runInWorkerMock).toHaveBeenCalledTimes(1);
+
+    finish({ status: 0 });
+    await first;
+    runInWorkerMock.mockResolvedValueOnce({ status: 0 });
+    await expect(
+      handler(makeIpcEvent(), scanArgs({ commandId: "cmd-7" }))
+    ).resolves.toMatchObject({ status: 0 });
+  });
+
+  it.each([
+    ["an empty id", ""],
+    ["an over-long id", "x".repeat(257)],
+    ["a non-string id", 7],
+  ])("refuses %s", async (_label, commandId) => {
+    await expect(
+      handler(
+        makeIpcEvent(),
+        scanArgs({ commandId: commandId as unknown as string })
+      )
+    ).rejects.toThrow("Invalid lore command id");
+    expect(runInWorkerMock).not.toHaveBeenCalled();
+  });
+
+  it("frees the id when the policy refuses the call", async () => {
+    await expect(
+      handler(makeIpcEvent(), scanArgs({ repositoryPath: "relative/path" }))
+    ).rejects.toThrow();
+    runInWorkerMock.mockResolvedValueOnce({ status: 0 });
+
+    await expect(handler(makeIpcEvent(), scanArgs())).resolves.toMatchObject({
+      status: 0,
+    });
   });
 });
 
@@ -1214,6 +1322,15 @@ describe("initLoreIPC — clone target bookkeeping", () => {
       getLoadedRoot
     );
     handler = ipcMain.handle.mock.calls[0][1];
+  });
+
+  it("scopes the clone owner to the view that sent the clone", async () => {
+    runInWorkerMock.mockResolvedValue({ status: 0 });
+    const sender = makeSender();
+
+    await handler(makeIpcEvent(sender), cloneArgs());
+
+    expect(scopedCloneOwnerMock).toHaveBeenCalledWith(sender.id, "owner-a");
   });
 
   it("registers the target before the clone runs", async () => {

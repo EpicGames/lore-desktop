@@ -252,6 +252,14 @@ export function runInWorker(
   args: InvokeArguments,
   onEvent: (event: LoreEvent) => void
 ): Promise<LoreInvokeResult> {
+  // Main's own callers mint their ids too; a second command under a live id
+  // would take over the first one's pending result and stream.
+  if (args.commandId in pending) {
+    return Promise.resolve({
+      status: 1,
+      errorMessage: "A command with this id is already running",
+    });
+  }
   return new Promise((resolve) => {
     const child = usesDedicatedWorker(args)
       ? createWorker(true)

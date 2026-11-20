@@ -8,7 +8,7 @@ import { ipcEvent } from "@shared/ipcEvents";
 import { stripLocationSuffix, stripVariantSuffix } from "@shared/loreErrors";
 import { isCallerRelevantEvent } from "@shared/loreLogRelevance";
 import { isCancellable, mutatesCredentials } from "@shared/loreWorker";
-import { app, type WebContents } from "electron";
+import { app, type IpcMainInvokeEvent, type WebContents } from "electron";
 import log from "electron-log";
 
 import {
@@ -29,7 +29,11 @@ import {
 import { redactLoreEvent } from "./redactLoreEvent";
 import { resolveRepositoryPathArgs } from "./repositoryPathArgs";
 import { cleanupViewFile, writeViewFile } from "./viewFile";
-import { beginCloneAttempt, endCloneAttempt } from "../fs/cloneTargets";
+import {
+  beginCloneAttempt,
+  endCloneAttempt,
+  scopedCloneOwner,
+} from "../fs/cloneTargets";
 import {
   admitAfterLoreSuccess,
   claimConfirmedTarget,
@@ -37,7 +41,11 @@ import {
 } from "../fs/repositoryRegistry";
 import { isScratchClonePath } from "../fs/scratchCloneDirectory";
 import { getTmpFilesDir } from "../fs/tmpFilesDir";
-import { describeLoreCall, isLoreCommandName } from "../lore-allowlist";
+import {
+  describeLoreCall,
+  isLoreCommandName,
+  type LoreCommandName,
+} from "../lore-allowlist";
 import { broadCastEventToViews } from "../utils/broadcastEventToViews";
 
 import type { LoreEvent } from "@lore-vcs/sdk/types/events";
@@ -65,10 +73,29 @@ function safeSend(
 }
 
 // Retries share the same owner so cleanup authority is consistent.
-function cloneOwnerOf(args: InvokeArguments): string {
+function cloneOwnerOf(args: InvokeArguments, senderId: number): string {
   const owner = (args.metadata as { cloneOwner?: unknown } | undefined)
     ?.cloneOwner;
-  return typeof owner === "string" && owner ? owner : args.commandId;
+  return scopedCloneOwner(
+    senderId,
+    typeof owner === "string" && owner ? owner : args.commandId
+  );
+}
+
+// commandId is chosen by the renderer, and plugins share its window.api. It
+// keys worker routing, event delivery, the console buffer and cancellation, so
+// an id already in flight is refused (it would take over that command's
+// stream), and only the view that started a command may cancel it.
+const MAX_COMMAND_ID_LENGTH = 256;
+const commandCallers: Record<string, number> = Object.create(null);
+
+function isUsableCommandId(commandId: unknown): commandId is string {
+  return (
+    typeof commandId === "string" &&
+    commandId.length > 0 &&
+    commandId.length <= MAX_COMMAND_ID_LENGTH &&
+    !(commandId in commandCallers)
+  );
 }
 
 export function initLoreIPC(
@@ -109,197 +136,222 @@ export function initLoreIPC(
         throw new Error("Invalid lore method");
       }
       const loreLibCall = rawArgs.loreLibCall;
-
-      // Confine repository and paths to main's roots before dispatch.
-      let args: InvokeArguments;
-      try {
-        const loadedRoot = getLoadedRepositoryRoot();
-        const policed = enforceLoreInvokePolicy(rawArgs, loadedRoot);
-        args = await resolveRepositoryPathArgs(policed, {
-          repositoryRoot: loadedRoot,
-          tempRoot: getTmpFilesDir(),
-        });
-      } catch (refusal) {
-        const reason =
-          refusal instanceof Error ? refusal.message : String(refusal);
-        log.warn(`Refused lore invoke: ${JSON.stringify(reason)}`);
-        throw refusal;
+      if (!isUsableCommandId(rawArgs.commandId)) {
+        log.warn(
+          `Refused lore invoke: ${loreLibCall} reused or malformed its commandId`
+        );
+        throw new Error("Invalid lore command id");
       }
-
-      broadcast<InvokeArguments>(ipcEvent.LORE_INVOKE, args);
-      onCommandStart?.(args);
-
-      log.info(`Invoke into Lore (${args.loreLibCall})`);
-
-      // Serialize args only once, on first error.
-      let cachedArgsSummary: string | undefined;
-      const errorContext = (): LoreErrorContext => {
-        cachedArgsSummary ??= summarizeArgs(args.loreLibArgs);
-        return {
-          commandId: args.commandId,
-          loreLibCall: args.loreLibCall,
-          argsSummary: cachedArgsSummary,
-        };
-      };
-
-      // Synthesize from terminal events; no buffering.
-      let status = 1;
-      let errorInnerMessage: string | undefined;
-      let errorLogMessage: string | undefined;
-      let cancelled = false;
-
-      // Cache senderId before async operations.
-      const senderId = event.sender.id;
-
-      // Caller gets filtered events; console gets unfiltered batch.
-      const batcher = createLoreEventBatcher((events) => {
-        // Record for console replay when expanded.
-        onCommandEvents?.(args.commandId, events);
-
-        const callerEvents = events.filter(isCallerRelevantEvent);
-        if (callerEvents.length > 0) {
-          safeSend(event.sender, ipcEvent.LORE_EVENT, {
-            commandId: args.commandId,
-            events: callerEvents,
-            ...(args.metadata ? { metadata: args.metadata } : {}),
-          });
-        }
-        for (const view of getBroadcastingViews()) {
-          if (view.id !== senderId) {
-            safeSend(view, ipcEvent.LORE_EVENT, {
-              commandId: args.commandId,
-              events,
-              ...(args.metadata ? { metadata: args.metadata } : {}),
-            });
-          }
-        }
-      });
-
-      // Single funnel for both in-process and worker paths.
-      const deliver = (loreEvent: LoreEvent) => {
-        // Cheap per-event gate; only error-type events do any logging work.
-        if (isErrorEvent(loreEvent)) {
-          log.error(formatLoreError(errorContext(), loreEvent));
-        }
-        batcher.push(redactLoreEvent(loreEvent));
-      };
-
-      const isClone = args.loreLibCall === "repositoryClone";
-      const cloneOwner = isClone ? cloneOwnerOf(args) : "";
-      // Decided before dispatch: lorelib writes wherever it is pointed, so a
-      // target must sit in a folder main handed out or the user picked in its
-      // dialog, or the user must approve it in main's own dialog. Preview
-      // scratch clones are main's own paths.
-      let heldParentCapability = false;
-      let targetRefusal: string | undefined;
-      if (isClone || args.loreLibCall === "repositoryCreate") {
-        heldParentCapability = claimParentCapability(args.repositoryPath);
-        if (!heldParentCapability && !isScratchClonePath(args.repositoryPath)) {
-          heldParentCapability =
-            (await confirmUnpickedTarget?.(args.repositoryPath).catch(
-              (error: unknown) => {
-                log.error("Clone/create target confirmation failed:", error);
-                return false;
-              }
-            )) === true && claimConfirmedTarget(args.repositoryPath);
-          if (!heldParentCapability) {
-            targetRefusal = `Not cloned or created: ${args.repositoryPath} is not in a folder chosen for it`;
-          }
-        }
-      }
-      // Registration authorizes CLEANUP_PARTIAL_CLONE, so it comes only once the
-      // target is authorized, and still before anything writes.
-      const cloneRefusal =
-        isClone && !targetRefusal
-          ? beginCloneAttempt(args.repositoryPath, cloneOwner)
-          : undefined;
-      const registeredClone = isClone && !targetRefusal && !cloneRefusal;
-      const refusal = targetRefusal ?? cloneRefusal;
-
-      // Track so finally cleans up exactly what was written.
-      let viewFilePath: string | undefined;
-
+      // Claimed before the first await, so a concurrent duplicate is refused;
+      // released however the command ends, a throw included.
+      commandCallers[rawArgs.commandId] = event.sender.id;
       try {
-        // Strip renderer-controlled globals before dispatch.
-        if (args.loreLibArgs && typeof args.loreLibArgs === "object") {
-          const loreLibArgs = args.loreLibArgs as Record<string, unknown>;
-          delete loreLibArgs.view;
-          delete loreLibArgs.prefetch;
-          delete loreLibArgs.sharedStorePath;
-          // Omitted means "leave alone"; empty array means "write empty file".
-          if (args.viewRules !== undefined) {
-            viewFilePath = await writeViewFile(args.viewRules);
-            loreLibArgs.view = viewFilePath;
-          }
-        }
-
-        if (refusal) {
-          errorLogMessage = refusal;
-        } else if (isCancellable(args)) {
-          // Run cancellable calls in a worker so they can be killed on quit.
-          const result = await runInWorker(args, deliver);
-          status = result.status;
-          errorLogMessage = result.errorMessage;
-          cancelled = Boolean(result.cancelled);
-        } else {
-          const iterable = lore[loreLibCall](buildLoreGlobalArgs(args), {
-            // @ts-expect-error TS interpolation loreLib methods that not always have args
-            ...args.loreLibArgs,
-          }).asyncIter();
-
-          for await (const loreEvent of iterable) {
-            deliver(loreEvent);
-            // Capture terminal status & error from the relevant events.
-            if (loreEvent.tag === LoreEventTag.COMPLETE) {
-              status = loreEvent.data.status;
-            } else if (loreEvent.tag === LoreEventTag.ERROR) {
-              errorInnerMessage = loreEvent.data.errorInner;
-            } else if (
-              loreEvent.tag === LoreEventTag.LOG &&
-              loreEvent.data.level === LoreLogLevel.ERROR
-            ) {
-              errorLogMessage = stripLocationSuffix(
-                stripVariantSuffix(loreEvent.data.message)
-              );
-            }
-          }
-        }
-      } catch (error) {
-        // Stream ended abnormally; log for diagnosis.
-        log.error(formatLoreThrow(errorContext(), error));
+        return await invokeClaimed(event, rawArgs, loreLibCall);
       } finally {
-        // Recycle on credential changes even if command failed.
-        if (mutatesCredentials(args)) recycleWorkers();
-        // Flush before LORE_INVOKE_END so renderer can drop per-command buffers.
-        batcher.flush();
-        broadcast<InvokeArguments>(ipcEvent.LORE_INVOKE_END, args);
-        onCommandEnd?.(args.commandId);
-        await cleanupViewFile(viewFilePath);
+        delete commandCallers[rawArgs.commandId];
       }
-
-      if (registeredClone) {
-        endCloneAttempt(
-          args.repositoryPath,
-          cloneOwner,
-          status === 0 && !cancelled
-        );
-      }
-      if (status === 0 && !cancelled) {
-        admitAfterLoreSuccess(
-          args.loreLibCall,
-          args.repositoryPath,
-          heldParentCapability
-        );
-      }
-
-      // Prefer ERROR LOG over ERROR.errorInner.
-      const errorMessage = errorLogMessage ?? errorInnerMessage;
-      return { status, errorMessage, ...(cancelled ? { cancelled } : {}) };
     }
   );
 
+  const invokeClaimed = async (
+    event: IpcMainInvokeEvent,
+    rawArgs: InvokeArguments,
+    loreLibCall: LoreCommandName
+  ): Promise<LoreInvokeResult> => {
+    // Confine repository and paths to main's roots before dispatch.
+    let args: InvokeArguments;
+    try {
+      const loadedRoot = getLoadedRepositoryRoot();
+      const policed = enforceLoreInvokePolicy(rawArgs, loadedRoot);
+      args = await resolveRepositoryPathArgs(policed, {
+        repositoryRoot: loadedRoot,
+        tempRoot: getTmpFilesDir(),
+      });
+    } catch (refusal) {
+      const reason =
+        refusal instanceof Error ? refusal.message : String(refusal);
+      log.warn(`Refused lore invoke: ${JSON.stringify(reason)}`);
+      throw refusal;
+    }
+
+    broadcast<InvokeArguments>(ipcEvent.LORE_INVOKE, args);
+    onCommandStart?.(args);
+
+    log.info(`Invoke into Lore (${args.loreLibCall})`);
+
+    // Serialize args only once, on first error.
+    let cachedArgsSummary: string | undefined;
+    const errorContext = (): LoreErrorContext => {
+      cachedArgsSummary ??= summarizeArgs(args.loreLibArgs);
+      return {
+        commandId: args.commandId,
+        loreLibCall: args.loreLibCall,
+        argsSummary: cachedArgsSummary,
+      };
+    };
+
+    // Synthesize from terminal events; no buffering.
+    let status = 1;
+    let errorInnerMessage: string | undefined;
+    let errorLogMessage: string | undefined;
+    let cancelled = false;
+
+    // Cache senderId before async operations.
+    const senderId = event.sender.id;
+
+    // Caller gets filtered events; console gets unfiltered batch.
+    const batcher = createLoreEventBatcher((events) => {
+      // Record for console replay when expanded.
+      onCommandEvents?.(args.commandId, events);
+
+      const callerEvents = events.filter(isCallerRelevantEvent);
+      if (callerEvents.length > 0) {
+        safeSend(event.sender, ipcEvent.LORE_EVENT, {
+          commandId: args.commandId,
+          events: callerEvents,
+          ...(args.metadata ? { metadata: args.metadata } : {}),
+        });
+      }
+      for (const view of getBroadcastingViews()) {
+        if (view.id !== senderId) {
+          safeSend(view, ipcEvent.LORE_EVENT, {
+            commandId: args.commandId,
+            events,
+            ...(args.metadata ? { metadata: args.metadata } : {}),
+          });
+        }
+      }
+    });
+
+    // Single funnel for both in-process and worker paths.
+    const deliver = (loreEvent: LoreEvent) => {
+      // Cheap per-event gate; only error-type events do any logging work.
+      if (isErrorEvent(loreEvent)) {
+        log.error(formatLoreError(errorContext(), loreEvent));
+      }
+      batcher.push(redactLoreEvent(loreEvent));
+    };
+
+    const isClone = args.loreLibCall === "repositoryClone";
+    const cloneOwner = isClone ? cloneOwnerOf(args, senderId) : "";
+    // Decided before dispatch: lorelib writes wherever it is pointed, so a
+    // target must sit in a folder main handed out or the user picked in its
+    // dialog, or the user must approve it in main's own dialog. Preview
+    // scratch clones are main's own paths.
+    let heldParentCapability = false;
+    let targetRefusal: string | undefined;
+    if (isClone || args.loreLibCall === "repositoryCreate") {
+      heldParentCapability = claimParentCapability(args.repositoryPath);
+      if (!heldParentCapability && !isScratchClonePath(args.repositoryPath)) {
+        heldParentCapability =
+          (await confirmUnpickedTarget?.(args.repositoryPath).catch(
+            (error: unknown) => {
+              log.error("Clone/create target confirmation failed:", error);
+              return false;
+            }
+          )) === true && claimConfirmedTarget(args.repositoryPath);
+        if (!heldParentCapability) {
+          targetRefusal = `Not cloned or created: ${args.repositoryPath} is not in a folder chosen for it`;
+        }
+      }
+    }
+    // Registration authorizes CLEANUP_PARTIAL_CLONE, so it comes only once the
+    // target is authorized, and still before anything writes.
+    const cloneRefusal =
+      isClone && !targetRefusal
+        ? beginCloneAttempt(args.repositoryPath, cloneOwner)
+        : undefined;
+    const registeredClone = isClone && !targetRefusal && !cloneRefusal;
+    const refusal = targetRefusal ?? cloneRefusal;
+
+    // Track so finally cleans up exactly what was written.
+    let viewFilePath: string | undefined;
+
+    try {
+      // Strip renderer-controlled globals before dispatch.
+      if (args.loreLibArgs && typeof args.loreLibArgs === "object") {
+        const loreLibArgs = args.loreLibArgs as Record<string, unknown>;
+        delete loreLibArgs.view;
+        delete loreLibArgs.prefetch;
+        delete loreLibArgs.sharedStorePath;
+        // Omitted means "leave alone"; empty array means "write empty file".
+        if (args.viewRules !== undefined) {
+          viewFilePath = await writeViewFile(args.viewRules);
+          loreLibArgs.view = viewFilePath;
+        }
+      }
+
+      if (refusal) {
+        errorLogMessage = refusal;
+      } else if (isCancellable(args)) {
+        // Run cancellable calls in a worker so they can be killed on quit.
+        const result = await runInWorker(args, deliver);
+        status = result.status;
+        errorLogMessage = result.errorMessage;
+        cancelled = Boolean(result.cancelled);
+      } else {
+        const iterable = lore[loreLibCall](buildLoreGlobalArgs(args), {
+          // @ts-expect-error TS interpolation loreLib methods that not always have args
+          ...args.loreLibArgs,
+        }).asyncIter();
+
+        for await (const loreEvent of iterable) {
+          deliver(loreEvent);
+          // Capture terminal status & error from the relevant events.
+          if (loreEvent.tag === LoreEventTag.COMPLETE) {
+            status = loreEvent.data.status;
+          } else if (loreEvent.tag === LoreEventTag.ERROR) {
+            errorInnerMessage = loreEvent.data.errorInner;
+          } else if (
+            loreEvent.tag === LoreEventTag.LOG &&
+            loreEvent.data.level === LoreLogLevel.ERROR
+          ) {
+            errorLogMessage = stripLocationSuffix(
+              stripVariantSuffix(loreEvent.data.message)
+            );
+          }
+        }
+      }
+    } catch (error) {
+      // Stream ended abnormally; log for diagnosis.
+      log.error(formatLoreThrow(errorContext(), error));
+    } finally {
+      // Recycle on credential changes even if command failed.
+      if (mutatesCredentials(args)) recycleWorkers();
+      // Flush before LORE_INVOKE_END so renderer can drop per-command buffers.
+      batcher.flush();
+      broadcast<InvokeArguments>(ipcEvent.LORE_INVOKE_END, args);
+      onCommandEnd?.(args.commandId);
+      await cleanupViewFile(viewFilePath);
+    }
+
+    if (registeredClone) {
+      endCloneAttempt(
+        args.repositoryPath,
+        cloneOwner,
+        status === 0 && !cancelled
+      );
+    }
+    if (status === 0 && !cancelled) {
+      admitAfterLoreSuccess(
+        args.loreLibCall,
+        args.repositoryPath,
+        heldParentCapability
+      );
+    }
+
+    // Prefer ERROR LOG over ERROR.errorInner.
+    const errorMessage = errorLogMessage ?? errorInnerMessage;
+    return { status, errorMessage, ...(cancelled ? { cancelled } : {}) };
+  };
+
   // Only worker commands are cancellable; writes never run in a worker.
-  ipcMain.on(ipcEvent.LORE_INVOKE_CANCEL, (_event, commandId: string) => {
+  ipcMain.on(ipcEvent.LORE_INVOKE_CANCEL, (event, commandId: unknown) => {
+    if (typeof commandId !== "string") return;
+    if (commandCallers[commandId] !== event.sender.id) {
+      log.warn("Refused lore cancel: not the caller of that command");
+      return;
+    }
     cancel(commandId);
   });
 

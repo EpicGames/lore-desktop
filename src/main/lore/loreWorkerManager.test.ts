@@ -121,6 +121,27 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+// A second command under a live id would take over the first's
+// pending result and its event stream.
+describe("runInWorker with an id already running", () => {
+  it("refuses the second command and leaves the first one's result intact", async () => {
+    const onFirst = vi.fn();
+    const first = runInWorker(listArgs({ commandId: "dup" }), onFirst);
+    const child = getChildren()[0];
+    child.postMessage.mockClear();
+
+    const second = await runInWorker(listArgs({ commandId: "dup" }), vi.fn());
+
+    expect(second).toEqual({
+      status: 1,
+      errorMessage: "A command with this id is already running",
+    });
+    expect(child.postMessage).not.toHaveBeenCalled();
+    child.emit("message", { type: "result", commandId: "dup", status: 0 });
+    expect(await first).toEqual({ status: 0, errorMessage: undefined });
+  });
+});
+
 describe("recycleWorkers", () => {
   it("kills an idle shared worker so the next call forks a fresh one", () => {
     runInWorker(listArgs({ commandId: "a" }), vi.fn());

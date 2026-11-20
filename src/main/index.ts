@@ -46,7 +46,7 @@ import {
   shutdownDbIPC,
   unregisterOpenInstance,
 } from "./database/database";
-import { deletePartialCloneTarget } from "./fs/cloneTargets";
+import { deletePartialCloneTarget, scopedCloneOwner } from "./fs/cloneTargets";
 import { confirmRepositoryAdmission } from "./fs/confirmRepositoryAdmission";
 import { confirmRepositoryDelete } from "./fs/confirmRepositoryDelete";
 import { countUncommittedChanges } from "./fs/countUncommittedChanges";
@@ -718,8 +718,11 @@ app
     // registry rather than the renderer's word — see fs/cloneTargets.ts.
     ipcMain.handle(
       ipcEvent.CLEANUP_PARTIAL_CLONE,
-      async (_event, repoPath: string, cloneOwner: string) => {
-        await deletePartialCloneTarget(repoPath, cloneOwner);
+      async (event, repoPath: string, cloneOwner: string) => {
+        await deletePartialCloneTarget(
+          repoPath,
+          scopedCloneOwner(event.sender.id, String(cloneOwner))
+        );
       }
     );
 
