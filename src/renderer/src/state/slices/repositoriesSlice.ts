@@ -53,6 +53,9 @@ export interface SliceRepository {
   // Synthesised rows only, never stored: a clone still in flight. Renders the
   // row greyed out with its actions disabled so it can't be cloned twice.
   isCloning?: boolean;
+  // Folder gone from disk (deleted or renamed — indistinguishable). Entry is
+  // kept and tagged "Missing"; cleared when the path reappears or loads again.
+  isMissing?: boolean;
   isFavorite?: boolean;
   // True when the repo's server has no auth endpoint (or it is purely local).
   // Determined by an initial authLocalUserInfo call that returns
@@ -363,9 +366,19 @@ const repositoriesSlice = createSlice({
       }
       repo.creatorUsername = action.payload.creatorUsername;
     },
-    removeStaleRepositories: (state, action: PayloadAction<string[]>) => {
-      for (const path of action.payload) {
-        delete state.list[path];
+    // Reconciles missing flags with a disk check: foundKeys lets a renamed-back
+    // folder shed its tag without waiting for a full load.
+    setRepositoriesMissing: (
+      state,
+      action: PayloadAction<{ missingKeys: string[]; foundKeys: string[] }>
+    ) => {
+      for (const key of action.payload.missingKeys) {
+        const repo = state.list[key];
+        if (repo) repo.isMissing = true;
+      }
+      for (const key of action.payload.foundKeys) {
+        const repo = state.list[key];
+        if (repo) delete repo.isMissing;
       }
     },
     removeRepository: (state, action: PayloadAction<string>) => {
@@ -799,7 +812,7 @@ const repositoriesSlice = createSlice({
 
 export const {
   setRepositoryCreatorInfo,
-  removeStaleRepositories,
+  setRepositoriesMissing,
   removeRepository,
   updateRevisionLocal,
   toggleLocalFavorite,

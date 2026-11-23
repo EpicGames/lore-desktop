@@ -48,6 +48,10 @@ function repositoryById(
   state: RootState,
   repositoryId: string
 ): SliceRepository | null {
+  // A stale Missing clone shares its id with a live re-clone; prefer the
+  // loaded entry since main refuses a branch list for any other path.
+  const loaded = lastLoadedRepositorySelector(state);
+  if (loaded && loaded.id === repositoryId) return loaded;
   for (const repo of Object.values(state.repositories.list)) {
     if (repo && repo.id === repositoryId) return repo;
   }

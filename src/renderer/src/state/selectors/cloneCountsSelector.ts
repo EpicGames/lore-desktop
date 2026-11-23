@@ -13,7 +13,8 @@ export const selectLocalCloneCountsByRepoId = createSelector(
   (list) => {
     const counts: Record<string, number> = {};
     for (const repo of Object.values(list)) {
-      if (!repo) continue;
+      // Missing clones don't count: the counter reflects what exists on disk.
+      if (!repo || repo.isMissing) continue;
       counts[repo.id] = (counts[repo.id] ?? 0) + 1;
     }
     return counts;

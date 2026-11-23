@@ -25,13 +25,22 @@ import {
   searchInputStyle,
   tableContainerStyle,
 } from "@renderer/pages/repositoriesShared";
+import {
+  confirmationDialog,
+  ConfirmationDialogResponse,
+} from "@renderer/state/actions/confirmationDialog";
 import { loreLoadRepository } from "@renderer/state/actions/loreLoadRepository";
 import { loreRefreshLocalRepositories } from "@renderer/state/actions/loreRefreshLocalRepositories";
-import { useAppDispatch } from "@renderer/state/hooks";
+import {
+  useAppDispatch,
+  useAppSelector,
+  useAppStore,
+} from "@renderer/state/hooks";
 import { addAlertBanner } from "@renderer/state/slices/alertBannersSlice";
 import {
   getRepositoryEntryKey,
-  removeStaleRepositories,
+  removeRepository,
+  setRepositoriesMissing,
   type SliceRepository,
 } from "@renderer/state/slices/repositoriesSlice";
 import { spacing } from "@renderer/theme/spacing";
@@ -41,6 +50,7 @@ import {
   type CssProps,
 } from "@renderer/theme/styles";
 import { isCancellation } from "@renderer/utils/awaitLoreInvoke";
+import { hashRepositoryPath } from "@renderer/utils/hashRepositoryPath";
 import { runtimeSettings } from "@renderer/utils/runtimeSettings";
 import {
   refusalMessageKey,
@@ -48,12 +58,15 @@ import {
 } from "@renderer/utils/runWithRepositoryAdmission";
 import config from "@shared/config";
 import { getErrorMessage, isUefnUnsupportedError } from "@shared/loreErrors";
-import { use, useCallback, useEffect, useState } from "react";
+import { use, useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { generatePath } from "react-router-dom";
 import { push } from "redux-first-history";
 
 import { NewRepositoryDropdownConnected } from "./NewRepositoryDropdownConnected";
+
+// Success banners auto-dismiss (same cadence as merge/import); warnings stay.
+const RELINKED_DISMISS_MS = 5000;
 
 const loadingBarStyle: CssProps = {
   padding: spacing(0, 4, 0, 2),
@@ -89,7 +102,11 @@ export function RepositoriesLocalActionsConnected({
 }: Props) {
   const { t } = useTranslation();
   const dispatch = useAppDispatch();
+  const store = useAppStore();
   const { token } = use(runtimeSettings);
+  const lastUsedLocation = useAppSelector(
+    (state) => state.global.lastUsedRepositoryLocation
+  );
 
   const [isCloneOpen, setIsCloneOpen] = useState(false);
   const [isCreateOpen, setIsCreateOpen] = useState(false);
@@ -97,6 +114,15 @@ export function RepositoriesLocalActionsConnected({
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<SliceRepository | null>(
     null
+  );
+  const [recloneTarget, setRecloneTarget] = useState<SliceRepository | null>(
+    null
+  );
+  // Missing clones stay listed but don't count: the badge reflects what
+  // actually exists on disk, matching the clone counters.
+  const availableCount = useMemo(
+    () => filteredRepos.filter((repo) => !repo.isMissing).length,
+    [filteredRepos]
   );
 
   const handleRefresh = useCallback(async () => {
@@ -108,9 +134,8 @@ export function RepositoriesLocalActionsConnected({
     }
   }, [dispatch]);
 
-  // Auto-prune stale entries (folders deleted off-disk) on mount and on
-  // window focus — the user typically deletes folders via Finder/Explorer,
-  // so the focus event catches it when they switch back to the app.
+  // Reconcile missing flags on mount and on window focus — folders are touched
+  // in Finder/Explorer, so focus catches it when the user switches back.
   useEffect(() => {
     const refresh = () => dispatch(loreRefreshLocalRepositories());
     refresh();
@@ -119,7 +144,10 @@ export function RepositoriesLocalActionsConnected({
   }, [dispatch]);
 
   const handleClone = useCallback(() => setIsCloneOpen(true), []);
-  const handleCloseClone = useCallback(() => setIsCloneOpen(false), []);
+  const handleCloseClone = useCallback(() => {
+    setIsCloneOpen(false);
+    setRecloneTarget(null);
+  }, []);
   const handleCreateNew = useCallback(() => setIsCreateOpen(true), []);
   const handleCreateClose = useCallback(() => setIsCreateOpen(false), []);
   const handleDelete = useCallback(
@@ -157,14 +185,18 @@ export function RepositoriesLocalActionsConnected({
   const handleOpenRepo = useCallback(
     async (repo: SliceRepository) => {
       setIsOpeningRepo(true);
-      // Guard against entries whose local folder was deleted while the app
-      // was closed — surface a clear message and drop them from the list
-      // instead of silently failing inside the SDK.
+      // A folder deleted/renamed while the app was closed: mark the entry
+      // missing and explain, instead of silently failing inside the SDK.
       const exists = await window.api.checkRepositoryExists(
         repo.repositoryPath
       );
       if (!exists) {
-        dispatch(removeStaleRepositories([getRepositoryEntryKey(repo)]));
+        dispatch(
+          setRepositoriesMissing({
+            missingKeys: [getRepositoryEntryKey(repo)],
+            foundKeys: [],
+          })
+        );
         dispatch(
           addAlertBanner({
             id: `local-copy-missing-${repo.repositoryPath}`,
@@ -220,6 +252,118 @@ export function RepositoriesLocalActionsConnected({
     [dispatch, t, token]
   );
 
+  // Relinks a missing clone: a non-activating load validates the picked folder
+  // (and admits it in main), then the stale entry is dropped on an id match.
+  const handleLocate = useCallback(
+    async (repo: SliceRepository) => {
+      const defaultPath =
+        lastUsedLocation || (await window.api.getDefaultRepositoryLocation());
+      const result = await window.api.openDirectory(
+        "existing-repository",
+        defaultPath
+      );
+      if (result.canceled || !result.path) return;
+      const staleKey = getRepositoryEntryKey(repo);
+      if (hashRepositoryPath(result.path) === staleKey) {
+        // Original path picked — if the folder is back, the refresh unflags it.
+        dispatch(loreRefreshLocalRepositories());
+        return;
+      }
+      // Pre-load snapshot: tells whether the picked entry existed before, so a
+      // mismatch only evicts an entry the load itself added.
+      const preLoadList = store.getState().repositories.list;
+      try {
+        const loaded = await dispatch(
+          loreLoadRepository({
+            path: result.path,
+            authToken: token,
+            forceCheckAuth: true,
+            showProgress: true,
+            activate: false,
+          })
+        ).unwrap();
+        // The load canonicalizes the dialog path (symlinks, casing) before
+        // storing, so the raw path's hash can name a key that was never used.
+        const loadedKey = hashRepositoryPath(loaded.repositoryPath);
+        if (loaded.id !== repo.id) {
+          if (!preLoadList[loadedKey]) {
+            dispatch(removeRepository(loadedKey));
+          }
+          dispatch(
+            addAlertBanner({
+              id: `locate-mismatch-${repo.repositoryPath}`,
+              status: "warning",
+              message: t("repositories.missing.locateMismatch", {
+                name: repo.repositoryName,
+              }),
+            })
+          );
+          return;
+        }
+        // Same key = the pick canonicalized to the stale entry's own path; the
+        // load relinked it in place and removing it would delete that entry.
+        if (loadedKey !== staleKey) {
+          dispatch(removeRepository(staleKey));
+        }
+        dispatch(
+          addAlertBanner({
+            id: `locate-relinked-${repo.repositoryPath}`,
+            status: "success",
+            message: t("repositories.missing.relinked", {
+              name: repo.repositoryName,
+              path: loaded.repositoryPath,
+            }),
+            autoDismissMs: RELINKED_DISMISS_MS,
+          })
+        );
+      } catch (error) {
+        if (isCancellation(error)) return;
+        const message = getErrorMessage(error);
+        dispatch(
+          addAlertBanner({
+            id: `locate-failed-${repo.repositoryPath}`,
+            status: "warning",
+            message: t("repositories.missing.locateFailed", {
+              name: repo.repositoryName,
+              error: message || String(error),
+            }),
+          })
+        );
+      }
+    },
+    [dispatch, store, t, token, lastUsedLocation]
+  );
+
+  const handleReclone = useCallback(
+    (repo: SliceRepository) => setRecloneTarget(repo),
+    []
+  );
+  // Removes a missing clone's list entry; no folder is left to delete, so
+  // the confirmation only exists to catch misclicks.
+  const handleRemove = useCallback(
+    async (repo: SliceRepository) => {
+      const { response } = await dispatch(
+        confirmationDialog({
+          title: t("repositories.remove.title", {
+            repoName: repo.repositoryName,
+          }),
+          content: (
+            <Text variant="paragraphSM">
+              {t("repositories.remove.message", {
+                repoName: repo.repositoryName,
+              })}
+            </Text>
+          ),
+          confirmButtonText: t("repositories.remove.submit"),
+          confirmButtonVariant: "critical",
+        })
+      ).unwrap();
+      if (response !== ConfirmationDialogResponse.CONFIRM) return;
+      dispatch(removeRepository(getRepositoryEntryKey(repo)));
+    },
+    [dispatch, t]
+  );
+
   if (isOpeningRepo) {
     return (
       <div css={mainStyle}>
@@ -237,9 +381,7 @@ export function RepositoriesLocalActionsConnected({
           <Text variant="headingMD" css={pageTitleStyle}>
             {pageTitle}
           </Text>
-          {!!filteredRepos.length && (
-            <Tag label={String(filteredRepos.length)} />
-          )}
+          {availableCount > 0 && <Tag label={String(availableCount)} />}
           <Tooltip label={t("repositories.reloadButtonTooltip")}>
             <Button
               aria-label={t("repositories.reloadButtonTooltip")}
@@ -285,6 +427,9 @@ export function RepositoriesLocalActionsConnected({
           onOpen={handleOpenRepo}
           onDelete={handleDelete}
           onOpenFolder={handleOpenFolder}
+          onLocate={handleLocate}
+          onReclone={handleReclone}
+          onRemove={handleRemove}
           favoriteScope="local"
           emptyTitle={emptyTitle}
         />
@@ -296,8 +441,9 @@ export function RepositoriesLocalActionsConnected({
         />
       )}
       <CloneRepositoryModalConnected
-        isOpen={isCloneOpen}
+        isOpen={isCloneOpen || recloneTarget !== null}
         onClose={handleCloseClone}
+        repo={recloneTarget}
       />
       {isCreateOpen ? (
         <CreateRepositoryFormConnected onClose={handleCreateClose} />

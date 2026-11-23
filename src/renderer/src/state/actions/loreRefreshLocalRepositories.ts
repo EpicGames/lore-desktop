@@ -4,25 +4,32 @@
 import { createAsyncThunk } from "@reduxjs/toolkit";
 import { hashRepositoryPath } from "@renderer/utils/hashRepositoryPath";
 
-import { removeStaleRepositories } from "../slices/repositoriesSlice";
+import { setRepositoriesMissing } from "../slices/repositoriesSlice";
 
 import type { RootState } from "../store";
 
+// Flags clones whose folder is gone (a rename looks identical to a delete, so
+// dropping the entry would silently lose it) and unflags ones that reappeared.
 export const loreRefreshLocalRepositories = createAsyncThunk<
   void,
   void,
   { state: RootState }
 >("lore/refreshLocalRepositories", async (_, thunkAPI) => {
   const repos = Object.values(thunkAPI.getState().repositories.list).filter(
-    (r): r is NonNullable<typeof r> => r !== undefined
+    (r): r is NonNullable<typeof r> => r !== undefined && !!r.repositoryPath
   );
   const results = await Promise.all(
     repos.map((r) => window.api.checkRepositoryExists(r.repositoryPath))
   );
-  const staleHashes = repos
-    .filter((_, i) => !results[i])
+  // Only entries whose flag actually flips, so routine mount/focus refreshes
+  // don't dispatch (and re-persist) when nothing changed.
+  const missingKeys = repos
+    .filter((r, i) => !results[i] && !r.isMissing)
     .map((r) => hashRepositoryPath(r.repositoryPath));
-  if (staleHashes.length > 0) {
-    thunkAPI.dispatch(removeStaleRepositories(staleHashes));
+  const foundKeys = repos
+    .filter((r, i) => results[i] && r.isMissing)
+    .map((r) => hashRepositoryPath(r.repositoryPath));
+  if (missingKeys.length > 0 || foundKeys.length > 0) {
+    thunkAPI.dispatch(setRepositoriesMissing({ missingKeys, foundKeys }));
   }
 });

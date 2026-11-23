@@ -5,6 +5,7 @@ import {
   CloudArrowDownIcon,
   EDSProvider,
   FolderClosedIcon,
+  FolderMagnifierIcon,
   highDensityThemeClass,
   IconButton,
   Link,
@@ -160,6 +161,10 @@ interface IRepositoryRowContentProps {
   onClone?: (repo: SliceRepository) => void;
   onDelete?: (repo: SliceRepository) => void;
   onOpenFolder?: (repo: SliceRepository) => void;
+  // Missing-row actions (replace the hover actions when repo.isMissing).
+  onLocate?: (repo: SliceRepository) => void;
+  onReclone?: (repo: SliceRepository) => void;
+  onRemove?: (repo: SliceRepository) => void;
   showServerColumn?: boolean;
 }
 
@@ -174,6 +179,9 @@ export const RepositoryRowContent = memo(function RepositoryRowContent({
   onClone,
   onDelete,
   onOpenFolder,
+  onLocate,
+  onReclone,
+  onRemove,
   showServerColumn = true,
 }: IRepositoryRowContentProps) {
   const { t } = useTranslation();
@@ -204,10 +212,30 @@ export const RepositoryRowContent = memo(function RepositoryRowContent({
     onOpenFolder?.(repo);
   }, [onOpenFolder, repo]);
 
-  const hasHoverActions = !!(onToggleFavorite || onDelete || onOpenFolder);
+  const handleLocate = useCallback(() => {
+    onLocate?.(repo);
+  }, [onLocate, repo]);
+
+  const handleReclone = useCallback(() => {
+    onReclone?.(repo);
+  }, [onReclone, repo]);
+
+  const handleRemove = useCallback(() => {
+    onRemove?.(repo);
+  }, [onRemove, repo]);
+
+  const isMissing = !!repo.isMissing;
+  const hasHoverActions = !!(
+    onToggleFavorite ||
+    onDelete ||
+    onOpenFolder ||
+    onLocate ||
+    onReclone ||
+    onRemove
+  );
   // The cell still renders to hold its grid column. Deleting or opening a
   // half-written clone would race the worker writing it.
-  const showHoverButtons = !repo.isCloning;
+  const showHoverButtons = !repo.isCloning && !isMissing;
 
   return (
     <>
@@ -219,7 +247,8 @@ export const RepositoryRowContent = memo(function RepositoryRowContent({
             disabled={!repo.repositoryPath}
             side="bottom"
           >
-            {repo.statusRevision?.branchName ? (
+            {/* A missing clone can't be opened, so its name doesn't link. */}
+            {repo.statusRevision?.branchName && !isMissing ? (
               <Link
                 as={RouterLink}
                 to={generatePath(config.paths.frontend.repositoryFilesBrowser, {
@@ -242,6 +271,9 @@ export const RepositoryRowContent = memo(function RepositoryRowContent({
           </Tooltip>
           {repo.orgName && <Tag label={repo.orgName} css={orgTagStyle} />}
           {repo.isCloning && <Tag label={t("clone.row.cloning")} />}
+          {isMissing && (
+            <Tag label={t("repositories.missing.tag")} color="amber" />
+          )}
         </div>
       </div>
       {showServerColumn && (
@@ -286,7 +318,12 @@ export const RepositoryRowContent = memo(function RepositoryRowContent({
         </div>
       )}
       <div css={lastUpdatedCellStyle}>
-        {lastUpdated === undefined && repo.repositoryPath && !repo.isCloning ? (
+        {/* No skeleton for missing rows: the timestamp lookup needs the folder,
+            so an unresolved one would load forever. */}
+        {lastUpdated === undefined &&
+        repo.repositoryPath &&
+        !repo.isCloning &&
+        !isMissing ? (
           <Skeleton size={14} css={lastUpdatedSkeletonStyle} />
         ) : (
           <Text variant="paragraphMD" css={timestampStyle}>
@@ -297,6 +334,43 @@ export const RepositoryRowContent = memo(function RepositoryRowContent({
       {hasHoverActions && (
         <EDSProvider themeClass={highDensityThemeClass}>
           <div css={hoverActionsCellStyle}>
+            {isMissing && onLocate && (
+              <Tooltip label={t("repositories.missing.locateTooltip")}>
+                <IconButton
+                  aria-label={t("repositories.missing.locateTooltip")}
+                  variant="ghost"
+                  icon={<FolderMagnifierIcon />}
+                  onClick={handleLocate}
+                  round
+                  css={iconButtonStyle}
+                />
+              </Tooltip>
+            )}
+            {/* Re-clone needs a remote; local-only clones have nothing to pull. */}
+            {isMissing && onReclone && repo.serverUrl && !repo.isLocalOnly && (
+              <Tooltip label={t("repositories.missing.recloneTooltip")}>
+                <IconButton
+                  aria-label={t("repositories.missing.recloneTooltip")}
+                  variant="ghost"
+                  icon={<CloudArrowDownIcon />}
+                  onClick={handleReclone}
+                  round
+                  css={iconButtonStyle}
+                />
+              </Tooltip>
+            )}
+            {isMissing && onRemove && (
+              <Tooltip label={t("repositories.missing.removeTooltip")}>
+                <IconButton
+                  aria-label={t("repositories.missing.removeTooltip")}
+                  variant="ghost"
+                  icon={<TrashIcon />}
+                  onClick={handleRemove}
+                  round
+                  css={iconButtonStyle}
+                />
+              </Tooltip>
+            )}
             {showHoverButtons && onDelete && (
               <Tooltip label={t("repositories.delete.tooltip")}>
                 <IconButton

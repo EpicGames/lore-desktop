@@ -9,6 +9,7 @@ import reducer, {
   initialState,
   setOutOfViewPaths,
   setRepoLastUpdated,
+  setRepositoriesMissing,
   setRepositoryFileCount,
   setRepositoryScanState,
   updateRevisionLocal,
@@ -159,6 +160,101 @@ describe("repositoriesSlice", () => {
         "docs",
       ]);
     });
+  });
+
+  describe("setRepositoriesMissing", () => {
+    const repoAt = (path: string, extra: Partial<SliceRepository> = {}) =>
+      ({
+        id: "repo-1",
+        repositoryPath: path,
+        statusRevision: { branch: "main" },
+        statusFiles: [],
+        ignoredPaths: [],
+        outOfViewPaths: [],
+        ...extra,
+      }) as SliceRepository;
+
+    it("flags missing entries and unflags found ones by list key", () => {
+      const otherPath = "/path/to/repo-2";
+      const otherKey = hashRepositoryPath(otherPath);
+      const stateWithRepos = {
+        ...initialState,
+        list: {
+          [REPO_KEY]: repoAt(REPO_PATH),
+          [otherKey]: repoAt(otherPath, { isMissing: true }),
+        },
+      };
+
+      const next = reducer(
+        stateWithRepos,
+        setRepositoriesMissing({
+          missingKeys: [REPO_KEY],
+          foundKeys: [otherKey],
+        })
+      );
+
+      expect(next.list[REPO_KEY]?.isMissing).toBe(true);
+      expect(next.list[otherKey]?.isMissing).toBeUndefined();
+      // Found entries drop the key entirely, matching a fresh load's shape.
+      expect(Object.keys(next.list[otherKey] ?? {}).includes("isMissing")).toBe(
+        false
+      );
+    });
+
+    it("keeps the entry in the list when flagged missing", () => {
+      const stateWithRepo = {
+        ...initialState,
+        list: { [REPO_KEY]: repoAt(REPO_PATH) },
+      };
+
+      const next = reducer(
+        stateWithRepo,
+        setRepositoriesMissing({ missingKeys: [REPO_KEY], foundKeys: [] })
+      );
+
+      expect(next.list[REPO_KEY]).toBeDefined();
+      expect(next.list[REPO_KEY]?.repositoryPath).toBe(REPO_PATH);
+    });
+
+    it("is a no-op for keys without an entry", () => {
+      test(
+        initialState,
+        setRepositoriesMissing({ missingKeys: ["ghost"], foundKeys: ["gone"] }),
+        initialState
+      );
+    });
+  });
+
+  it("clears the missing flag when a load of the same path succeeds", () => {
+    const missingRepo = {
+      id: "repo-1",
+      repositoryPath: REPO_PATH,
+      statusRevision: { branch: "main" },
+      statusFiles: [],
+      ignoredPaths: [],
+      outOfViewPaths: [],
+      isMissing: true,
+    } as SliceRepository;
+    const stateWithRepo = {
+      ...initialState,
+      list: { [REPO_KEY]: missingRepo },
+    };
+
+    const payload = {
+      id: "repo-1",
+      repositoryPath: REPO_PATH,
+      statusRevision: { branch: "main" },
+      statusFiles: [],
+      ignoredPaths: [],
+      outOfViewPaths: [],
+    } as SliceRepository;
+
+    const next = reducer(
+      stateWithRepo,
+      loreLoadRepository.fulfilled(payload, "req-1", { path: REPO_PATH })
+    );
+
+    expect(next.list[REPO_KEY]?.isMissing).toBeUndefined();
   });
 
   it("preserves a persisted fileCount across loreLoadRepository.fulfilled when the payload omits it", () => {

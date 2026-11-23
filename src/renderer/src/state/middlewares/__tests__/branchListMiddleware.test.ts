@@ -359,6 +359,36 @@ describe("branchListMiddleware", () => {
     });
   });
 
+  // Scan order would hit the stale Missing entry listed first; main refuses
+  // its path and the branch list would stay stale after the commit.
+  it("refreshes the loaded re-clone, not a stale Missing entry with the same id", () => {
+    const staleMissing = {
+      id: "repo-1",
+      repositoryPath: "/repo-gone",
+      isMissing: true,
+    } as unknown as SliceRepository;
+    const { storeApi } = makeStoreApi([staleMissing, repoOne]);
+    const next = vi.fn();
+    vi.mocked(lastLoadedRepositorySelector).mockReturnValue(
+      repoOne as unknown as ReturnType<typeof lastLoadedRepositorySelector>
+    );
+
+    branchListMiddleware(storeApi)(next)(
+      loreRevisionCommit.fulfilled(undefined, "req-commit-reclone", {
+        repositoryId: "repo-1",
+        repositoryPath: "/repo",
+        message: "first revision",
+      })
+    );
+
+    expect(loreBranchList).toHaveBeenCalledWith({
+      repositoryId: "repo-1",
+      path: "/repo",
+      force: true,
+      background: true,
+    });
+  });
+
   it("does not refresh after a failed commit", () => {
     const { storeApi } = makeStoreApi([repoOne]);
     const next = vi.fn();

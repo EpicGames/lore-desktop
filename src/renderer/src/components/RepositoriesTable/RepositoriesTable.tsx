@@ -111,6 +111,9 @@ interface IRepositoriesTableProps {
   onClone?: (repo: SliceRepository) => void;
   onDelete?: (repo: SliceRepository) => void;
   onOpenFolder?: (repo: SliceRepository) => void;
+  onLocate?: (repo: SliceRepository) => void;
+  onReclone?: (repo: SliceRepository) => void;
+  onRemove?: (repo: SliceRepository) => void;
   reposLoading?: boolean;
   skeletonRowCount?: number;
   emptyTitle?: string;
@@ -125,6 +128,9 @@ export const RepositoriesTable = memo(function RepositoriesTable({
   onClone,
   onDelete,
   onOpenFolder,
+  onLocate,
+  onReclone,
+  onRemove,
   reposLoading = false,
   skeletonRowCount = 5,
   emptyTitle,
@@ -159,7 +165,8 @@ export const RepositoriesTable = memo(function RepositoriesTable({
   const containerRef = useRef<HTMLDivElement>(null);
   const [sortId, setSortId] = useState<SortId>("lastUpdated");
   const [sortOrder, setSortOrder] = useState<SortOrder>("descending");
-  const hasHoverActions = !!favoriteScope || !!onDelete || !!onOpenFolder;
+  const hasHoverActions =
+    !!favoriteScope || !!onDelete || !!onOpenFolder || !!onLocate;
 
   const gridColumnsStyle = useMemo(() => {
     const w = repositoriesTableColumnWidths;
@@ -347,6 +354,9 @@ export const RepositoriesTable = memo(function RepositoriesTable({
                         onClone={onClone}
                         onDelete={onDelete}
                         onOpenFolder={onOpenFolder}
+                        onLocate={onLocate}
+                        onReclone={onReclone}
+                        onRemove={onRemove}
                         showServerColumn={showServerColumn}
                       />
                     </div>
