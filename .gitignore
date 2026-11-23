@@ -22,6 +22,7 @@ packages/plugins/**/*.zip
 .claude
 AGENTS.internal.md
 packages/branch-visualizer/AGENTS.md
+packages/branch-visualizer/CHANGELOG.internal.md
 packages/branch-visualizer/docs/
 docs/decisions/
 docs/proposals/*
