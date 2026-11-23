@@ -66,10 +66,10 @@ export default defineConfig({
     },
   },
   preload: {
-    plugins: [
-      externalizeDepsPlugin(),
-      bundledPackagesPlugin("preload", resolve(__dirname)),
-    ],
+    // No externalizeDepsPlugin: the windows run sandboxed, and a sandboxed
+    // preload can only require electron itself, so every package
+    // must be bundled in. scripts/verifyPreloadSandbox.cjs checks the output.
+    plugins: [bundledPackagesPlugin("preload", resolve(__dirname))],
     build: {
       target: NODE_TARGET,
     },

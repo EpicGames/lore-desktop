@@ -88,6 +88,7 @@ import {
   initProtocolHandlers,
   registerLoreFileScheme,
 } from "./protocol/protocol";
+import { rendererWebPreferences } from "./rendererWebPreferences";
 import {
   admitCommandLineRepository,
   createRepositoryOpenHandlers,
@@ -244,11 +245,7 @@ function createWindow(settings: AppSettings = {}): BrowserWindow {
     show: false,
     autoHideMenuBar: true,
     ...(process.platform === "linux" ? { icon } : {}),
-    webPreferences: {
-      preload: path.join(__dirname, "../preload/index.js"),
-      sandbox: false,
-      devTools: !app.isPackaged,
-    },
+    webPreferences: rendererWebPreferences(__dirname, app.isPackaged),
   });
 
   mainWindow.on("ready-to-show", () => {
@@ -288,11 +285,7 @@ function createConsoleView(mainWindow: BrowserWindow): WebContentsView {
   // Recreating the console view invalidates the cached webContents reference.
   broadcastingViewsCacheExpanded = null;
   consoleView = new WebContentsView({
-    webPreferences: {
-      preload: path.join(__dirname, "../preload/index.js"),
-      sandbox: false,
-      devTools: !app.isPackaged,
-    },
+    webPreferences: rendererWebPreferences(__dirname, app.isPackaged),
   });
 
   if (is.dev && process.env["ELECTRON_RENDERER_URL"]) {
