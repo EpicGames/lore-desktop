@@ -4,6 +4,8 @@ Your renderer is an ESM module that the host dynamically imports into its render
 
 The renderer lifecycle mirrors the backend: `register()`, then `activate()`, then `deactivate()`, with the same semantics. See [Backend](./backend.md) for the details. This page covers what the renderer adds: contributions and the data plane.
 
+Your UI runs under the host page's Content Security Policy. Scripts load only from the app and from your plugin's own files. Inline scripts, inline event handler attributes (`onclick="..."`) and `javascript:` URLs are blocked, and frames are blocked.
+
 ## `definePluginRenderer`
 
 ```ts

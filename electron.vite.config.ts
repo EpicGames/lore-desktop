@@ -12,6 +12,7 @@ import {
   bundledWorkerPackagesPlugin,
 } from "./scripts/bundledPackages.mjs";
 import { pluginDevServing } from "./scripts/pluginDevRoots";
+import { devInlineScriptCsp } from "./scripts/vitePluginCsp";
 import { pluginImportMap } from "./scripts/vitePluginImportMap";
 import {
   resolveAppDataDir,
@@ -203,6 +204,9 @@ export default defineConfig({
       // in dev — the dev /@fs/ + Vite-transform path continues to handle bare
       // imports under `pnpm dev`. See scripts/vitePluginImportMap.ts.
       pluginImportMap(),
+      // Dev-only: allows Vite's own inline scripts (the React Fast Refresh
+      // preamble) by nonce. See scripts/vitePluginCsp.ts.
+      devInlineScriptCsp(),
       // Build-only: records the third-party packages inlined into the
       // renderer for THIRD_PARTY_LICENSES.txt (see scripts/bundledPackages.mjs).
       bundledPackagesPlugin("renderer", resolve(__dirname)),

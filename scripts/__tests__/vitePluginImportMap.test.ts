@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
+import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 
 import { describe, expect, it } from "vitest";
@@ -282,6 +283,9 @@ describe("pluginImportMap.transformIndexHtml", () => {
     expect(result).toBe("<html></html>");
   });
 
+  const CSP_META_HEAD =
+    "<html><head><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'self'; script-src 'self' urc-plugin:;\" />";
+
   // transformIndexHtml throws unless every PLUGIN_EXTERNALS entry has a chunk,
   // so a bundle exercising anything else still has to carry the full set.
   function externalChunks(): Parameters<typeof makeChunkBundle>[0] {
@@ -325,7 +329,8 @@ describe("pluginImportMap.transformIndexHtml", () => {
     );
     const bundle = makeChunkBundle(chunks);
     const html =
-      '<html><head><link rel="stylesheet" href="./assets/Tag-shared.css"></head><body></body></html>';
+      CSP_META_HEAD +
+      '<link rel="stylesheet" href="./assets/Tag-shared.css"></head><body></body></html>';
 
     const result = callTransform(plugin, html, {
       filename: "/abs/index.html",
@@ -346,6 +351,36 @@ describe("pluginImportMap.transformIndexHtml", () => {
     // eds-react.css is new -> linked; Tag-shared.css already in html -> skipped.
     expect(linkHrefs).toContain("./assets/eds-react.css");
     expect(linkHrefs).not.toContain("./assets/Tag-shared.css");
+  });
+  it("adds the import map's sha256 hash to the CSP script-src", () => {
+    const plugin = pluginImportMap();
+    const result = callTransform(
+      plugin,
+      CSP_META_HEAD + "</head><body></body></html>",
+      { filename: "/abs/index.html", bundle: makeChunkBundle(externalChunks()) }
+    ) as {
+      html: string;
+      tags: { tag: string; attrs: Record<string, string>; children: string }[];
+    };
+
+    const importMap = result.tags.find((t) => t.attrs.type === "importmap");
+    const digest = createHash("sha256")
+      .update(importMap!.children)
+      .digest("base64");
+    expect(result.html).toContain(
+      `script-src 'self' urc-plugin: 'sha256-${digest}';`
+    );
+    expect(result.html).not.toContain("unsafe-inline");
+  });
+
+  it("throws when the page has no CSP to carry the import map hash", () => {
+    const plugin = pluginImportMap();
+    expect(() =>
+      callTransform(plugin, "<html></html>", {
+        filename: "/abs/index.html",
+        bundle: makeChunkBundle(externalChunks()),
+      })
+    ).toThrow(/no Content-Security-Policy/);
   });
 });
 

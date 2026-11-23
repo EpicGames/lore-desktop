@@ -10,9 +10,17 @@
     <link rel="shortcut icon" href="/favicon.ico" />
     <title>Lore Desktop</title>
     <!--
-      `script-src 'unsafe-inline'` and `frame-src urc-plugin:` predate
-      the current native-only plugin tier; tightening them is tracked in
-      ref 22548.
+      script-src allows no inline script. The build adds the sha256 hash of
+      the plugin import map (scripts/vitePluginImportMap.ts); `pnpm dev` adds
+      a nonce Vite stamps on its own scripts, such as the React Fast Refresh
+      preamble (scripts/vitePluginCsp.ts).
+
+      `frame-src 'none'`: nothing frames content, and the packaged page is a
+      file:// URL, where 'self' would match every file on the computer.
+
+      `script-src 'unsafe-eval'` is required by ajv: @hookform/resolvers/ajv
+      compiles the form validation schemas with `new Function` on every
+      validation.
 
       `style-src 'unsafe-inline'` is required by runtime style objects
       (Emotion css-in-js) and Monaco editor inline styles.
@@ -28,12 +36,12 @@
     <meta
       http-equiv="Content-Security-Policy"
       content="default-src 'self';
-      script-src 'self' 'unsafe-eval' 'unsafe-inline' urc-plugin:;
+      script-src 'self' 'unsafe-eval' urc-plugin:;
       style-src 'self' 'unsafe-inline' urc-plugin:;
       img-src 'self' lore-file: urc-plugin: data: blob:;
       font-src 'self' urc-plugin: data:;
       connect-src 'self' urc-plugin:;
-      frame-src 'self' urc-plugin:;"
+      frame-src 'none';"
     />
   </head>
   <body style="background-color: #101014">

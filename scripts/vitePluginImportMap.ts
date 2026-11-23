@@ -14,7 +14,8 @@
 //    PLUGIN_EXTERNALS specifier — a Rollup virtual re-export module.
 // 3. transformIndexHtml emits a <script type="importmap"> mapping each
 //    bare specifier to its emitted chunk URL, head-prepended so it
-//    parses before the main bundle script in <body>.
+//    parses before the main bundle script in <body>, and adds the map's
+//    sha256 hash to the page's CSP script-src.
 //
 // EDS icons need no entry: the builder rewrites them onto the
 // `@epicgames/eds-react` barrel, whose chunk already exports all ~1000 icon
@@ -27,6 +28,7 @@ import {
   PLUGIN_EXTERNALS,
   PLUGIN_EXTERNAL_NAMED_EXPORTS,
 } from "./pluginExternals.mjs";
+import { addScriptSrcSources, scriptHashSource } from "./vitePluginCsp";
 
 import type { HtmlTagDescriptor, Plugin } from "vite";
 
@@ -296,11 +298,18 @@ export function pluginImportMap(): Plugin {
           );
         }
 
+        // An import map is an inline script, so the page's script-src must
+        // allow it by hash; the policy has no 'unsafe-inline'.
+        const importMapJson = JSON.stringify({ imports });
+        const htmlWithHash = addScriptSrcSources(html, [
+          scriptHashSource(importMapJson),
+        ]);
+
         const tags: HtmlTagDescriptor[] = [
           {
             tag: "script",
             attrs: { type: "importmap" },
-            children: JSON.stringify({ imports }),
+            children: importMapJson,
             injectTo: "head-prepend",
           },
         ];
@@ -331,7 +340,7 @@ export function pluginImportMap(): Plugin {
           });
         }
 
-        return { html, tags };
+        return { html: htmlWithHash, tags };
       },
     },
   };
