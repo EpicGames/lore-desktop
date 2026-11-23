@@ -7,6 +7,7 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import type { SliceRepository } from "@renderer/state/slices/repositoriesSlice";
+import type { Ref } from "react";
 
 const tableProps = vi.hoisted(() => ({
   current: null as { repos: SliceRepository[]; emptyTitle?: string } | null,
@@ -26,9 +27,11 @@ vi.mock("@epicgames/eds-react", () => ({
     value: string;
     onChange: (value: string) => void;
     onClear?: () => void;
+    inputProps?: { ref?: Ref<HTMLInputElement> };
   }) => (
     <>
       <input
+        {...props.inputProps}
         aria-label={props.label}
         value={props.value}
         onChange={(e) => props.onChange(e.target.value)}
@@ -127,6 +130,24 @@ describe("RepositoriesRemoteActionsConnected — search input", () => {
 
     expect(onSearchClear).toHaveBeenCalledTimes(1);
     expect(onSearchChange).not.toHaveBeenCalled();
+  });
+
+  it("returns focus to the search input after clearing", () => {
+    render(
+      <RepositoriesRemoteActionsConnected
+        {...baseProps}
+        searchValue="fort"
+        onSearchChange={() => {}}
+      />
+    );
+    const clearButton = screen.getByText("repositories.search.clear");
+    clearButton.focus();
+
+    fireEvent.click(clearButton);
+
+    expect(document.activeElement).toBe(
+      screen.getByLabelText("repositories.search.placeholder")
+    );
   });
 
   it("passes the no-matches title through to the table", () => {

@@ -20,6 +20,7 @@ import {
   zIndexes,
 } from "@epicgames/eds-react";
 import { PluginListItem } from "@renderer/components/PluginListItem";
+import { useFocusOnClear } from "@renderer/hooks/useFocusOnClear";
 import { useSetTimeout } from "@renderer/hooks/useSetTimeout";
 import {
   disablePlugin,
@@ -238,6 +239,8 @@ const PluginsScreen = () => {
     resetSearch,
     searchedPlugins,
   } = usePluginsSearch(visible);
+  const { inputProps: searchInputProps, handleClear: handleSearchClear } =
+    useFocusOnClear(resetSearch);
 
   // Return focus to whatever opened the screen once it unmounts; the
   // activeElement snapshot is the fallback for openers that did not register.
@@ -481,7 +484,8 @@ const PluginsScreen = () => {
               clearLabel={t("plugins.search.clear")}
               value={searchValue}
               onChange={handleSearchChange}
-              onClear={resetSearch}
+              onClear={handleSearchClear}
+              inputProps={searchInputProps}
               css={searchStyle}
             />
           )}

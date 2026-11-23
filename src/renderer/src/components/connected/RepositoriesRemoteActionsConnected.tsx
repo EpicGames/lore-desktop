@@ -8,6 +8,7 @@ import { NewRepositoryDropdownConnected } from "@renderer/components/connected/N
 import { RepositoriesRemoteHeaderConnected } from "@renderer/components/connected/RepositoriesRemoteHeaderConnected";
 import { LoadingProgressBar } from "@renderer/components/LoadingProgressBar";
 import { RepositoriesTable } from "@renderer/components/RepositoriesTable";
+import { useFocusOnClear } from "@renderer/hooks/useFocusOnClear";
 import {
   mainHeaderActionsStyle,
   mainHeaderStyle,
@@ -51,6 +52,8 @@ export function RepositoriesRemoteActionsConnected({
 }: Props) {
   const { t } = useTranslation();
   const dispatch = useAppDispatch();
+  const { inputProps: searchInputProps, handleClear: handleSearchClear } =
+    useFocusOnClear(onSearchClear);
 
   const [cloneTarget, setCloneTarget] = useState<SliceRepository | true | null>(
     null
@@ -85,7 +88,8 @@ export function RepositoriesRemoteActionsConnected({
           clearLabel={t("repositories.search.clear")}
           value={searchValue}
           onChange={onSearchChange}
-          onClear={onSearchClear}
+          onClear={handleSearchClear}
+          inputProps={searchInputProps}
           css={searchInputStyle}
         />
         <div css={mainHeaderActionsStyle}>

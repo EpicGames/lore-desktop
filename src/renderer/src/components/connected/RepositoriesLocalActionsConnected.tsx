@@ -16,6 +16,7 @@ import { CreateRepositoryFormConnected } from "@renderer/components/connected/Cr
 import { DeleteRepositoryDialogConnected } from "@renderer/components/connected/DeleteRepositoryDialogConnected";
 import { LoadingProgressBar } from "@renderer/components/LoadingProgressBar";
 import { RepositoriesTable } from "@renderer/components/RepositoriesTable";
+import { useFocusOnClear } from "@renderer/hooks/useFocusOnClear";
 import { CenteredContentLayout } from "@renderer/layouts/CenteredContentLayout";
 import {
   layoutStyle,
@@ -107,6 +108,9 @@ export function RepositoriesLocalActionsConnected({
   const lastUsedLocation = useAppSelector(
     (state) => state.global.lastUsedRepositoryLocation
   );
+
+  const { inputProps: searchInputProps, handleClear: handleSearchClear } =
+    useFocusOnClear(onSearchClear);
 
   const [isCloneOpen, setIsCloneOpen] = useState(false);
   const [isCreateOpen, setIsCreateOpen] = useState(false);
@@ -399,7 +403,8 @@ export function RepositoriesLocalActionsConnected({
           clearLabel={t("repositories.search.clear")}
           value={searchValue}
           onChange={onSearchChange}
-          onClear={onSearchClear}
+          onClear={handleSearchClear}
+          inputProps={searchInputProps}
           css={searchInputStyle}
         />
         <div css={mainHeaderActionsStyle}>
