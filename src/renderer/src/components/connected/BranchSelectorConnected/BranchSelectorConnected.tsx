@@ -119,9 +119,14 @@ export const BranchSelectorConnected = ({
     [onBranchChange]
   );
 
+  // Portal into #root (ends above the native console view) so the menu height is capped
+  // there, not hidden under the console. Overrides EDS's in-modal portal.
+  const portalContainer = document.getElementById("root");
+
   return (
     <ComboBox
       css={branchSelectorStyle}
+      portalContainer={portalContainer}
       size="sm"
       label={t("branch")}
       options={options}

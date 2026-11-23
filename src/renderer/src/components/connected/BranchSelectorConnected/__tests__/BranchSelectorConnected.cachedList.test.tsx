@@ -14,7 +14,7 @@ import branchesReducer, {
 import repositoriesReducer from "@renderer/state/slices/repositoriesSlice";
 import i18n from "@renderer/utils/i18n";
 import { cancelReads } from "@renderer/utils/loreReadCancellation";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { act } from "react";
 import { I18nextProvider } from "react-i18next";
 import { Provider } from "react-redux";
@@ -41,7 +41,10 @@ const branch = (id: string, name: string): LoreBranchListEntryEventData =>
     isCurrent: false,
   }) as LoreBranchListEntryEventData;
 
-const renderSelector = (entry: Partial<IInitialStateType["list"][string]>) => {
+const renderSelector = (
+  entry: Partial<IInitialStateType["list"][string]>,
+  container?: HTMLElement
+) => {
   repoCounter += 1;
   const repositoryId = `repo-selector-${repoCounter}`;
   const repositoryPath = `/repos/selector-${repoCounter}`;
@@ -109,7 +112,8 @@ const renderSelector = (entry: Partial<IInitialStateType["list"][string]>) => {
       <Provider store={store}>
         <BranchSelectorConnected selectedBranchId="branch-release" />
       </Provider>
-    </I18nextProvider>
+    </I18nextProvider>,
+    { container }
   );
 
   return { store, repositoryId, repositoryPath };
@@ -181,5 +185,22 @@ describe("BranchSelectorConnected with a cached branch list", () => {
       store.getState().branches.list[repositoryId].hasCompletedBranchList
     ).toBeUndefined();
     expect(screen.queryByDisplayValue("release/1.0")).toBeNull();
+  });
+});
+
+describe("BranchSelectorConnected menu placement", () => {
+  it("portals the menu into #root so it is bounded above the console view", () => {
+    const root = document.createElement("div");
+    root.id = "root";
+    document.body.appendChild(root);
+    try {
+      renderSelector({}, root);
+
+      fireEvent.mouseDown(screen.getByRole("combobox"));
+
+      expect(root.contains(screen.getByRole("listbox"))).toBe(true);
+    } finally {
+      root.remove();
+    }
   });
 });
