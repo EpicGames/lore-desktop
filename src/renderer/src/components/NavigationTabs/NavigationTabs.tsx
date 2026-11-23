@@ -83,6 +83,12 @@ const labelWithSwitcherStyle: CssProps = {
   alignItems: "center",
 };
 
+// Tab's 40px line-height would otherwise baseline-align the chevron.
+const switcherWrapperStyle: CssProps = {
+  display: "inline-flex",
+  alignItems: "center",
+};
+
 const switcherTriggerStyle: CssProps = {
   display: "inline-flex",
   alignItems: "center",
@@ -117,7 +123,7 @@ const ViewSwitcher = memo(function ViewSwitcher({
     e.preventDefault();
   }, []);
   return (
-    <span onClickCapture={preventTabNavigation}>
+    <span css={switcherWrapperStyle} onClickCapture={preventTabNavigation}>
       <Menu
         trigger={
           <span
