@@ -22,27 +22,59 @@ import {
   claimConfirmedTarget,
   claimParentCapability,
   findKnownRepository,
+  findKnownRepositoryRecord,
   forgetKnownRepository,
   grantStandingParentCapability,
   isKnownRepositoryPath,
   isPlainDirectory,
+  readFolderIdentity,
   recordDialogPick,
+  recordMissingIdentity,
   redeemDialogTicket,
 } from "./repositoryRegistry";
 import { createScratchCloneDirectory } from "./scratchCloneDirectory";
 import { normalizeRepositoryPath } from "../utils/normalizeRepositoryPath";
 
-const { rows, db, logWarn } = vi.hoisted(() => ({
+const { rows, identities, db, logWarn } = vi.hoisted(() => ({
   rows: {} as Record<string, { path: string; source: string }>,
+  identities: {} as Record<string, { dev: string; ino: string } | null>,
   db: { failWrites: false },
   logWarn: vi.fn(),
 }));
 
 vi.mock("../database/database", () => ({
-  addKnownRepository: (key: string, repoPath: string, source: string) => {
+  addKnownRepository: (
+    key: string,
+    repoPath: string,
+    source: string,
+    identity: { dev: string; ino: string } | null = null,
+    refreshIdentity = false
+  ) => {
     if (db.failWrites) throw new Error("database is locked");
-    rows[key] ??= { path: repoPath, source };
+    if (!rows[key]) {
+      rows[key] = { path: repoPath, source };
+      identities[key] = identity;
+    }
+    if (refreshIdentity && identity) {
+      for (const other of Object.keys(rows)) {
+        if (rows[other].path === repoPath) identities[other] = identity;
+      }
+    }
   },
+  backfillKnownRepositoryIdentity: (
+    repoPath: string,
+    identity: { dev: string; ino: string }
+  ) => {
+    for (const key of Object.keys(rows)) {
+      if (rows[key].path === repoPath && !identities[key]) {
+        identities[key] = identity;
+      }
+    }
+  },
+  findKnownRepositoryRecord: (key: string) =>
+    rows[key]
+      ? { path: rows[key].path, identity: identities[key] ?? null }
+      : null,
   findKnownRepositoryPath: (key: string) => rows[key]?.path ?? null,
   removeKnownRepository: (key: string) => {
     delete rows[key];
@@ -739,5 +771,78 @@ describe("logging", () => {
     const message = String(logWarn.mock.calls.at(-1)?.[0]);
     expect(message).toContain("relative\\u{000A}\\u{202E}path");
     expect(message).not.toMatch(/[\n\u202E]/);
+  });
+});
+
+// Finding 16: delete compares against what was admitted, so admission must
+// record which folder it was.
+describe("admitted folder identity", () => {
+  it("records the folder's device and inode at admission", () => {
+    const target = mkdtempSync(path.join(root, "identity-"));
+
+    const key = admitRepository(target, "cli");
+
+    expect(findKnownRepositoryRecord(key)).toEqual({
+      path: normalizeRepositoryPath(target),
+      identity: readFolderIdentity(normalizeRepositoryPath(target)),
+    });
+    expect(readFolderIdentity(target)?.ino).toMatch(/^\d+$/);
+  });
+
+  it("backfills a row admitted without one, and never overwrites one", () => {
+    const target = normalizeRepositoryPath(
+      mkdtempSync(path.join(root, "legacy-"))
+    );
+    const key = keyOf(target);
+    rows[key] = { path: target, source: "confirmed" };
+    identities[key] = null;
+
+    recordMissingIdentity(target);
+    const first = identities[key];
+    rmSync(target, { recursive: true });
+    mkdirSync(target);
+    recordMissingIdentity(target);
+
+    expect(first).toMatchObject({ dev: expect.any(String) });
+    expect(identities[key]).toBe(first);
+    expect(identities[key]).not.toEqual(readFolderIdentity(target));
+  });
+
+  it("replaces the identity when main witnesses the path admitted again", () => {
+    const target = mkdtempSync(path.join(root, "recloned-"));
+    const key = admitRepository(target, "dialog");
+    const first = findKnownRepositoryRecord(key)?.identity;
+    rmSync(target, { recursive: true });
+    mkdirSync(target);
+
+    admitRepository(target, "cli");
+
+    expect(findKnownRepositoryRecord(key)).toEqual({
+      path: normalizeRepositoryPath(target),
+      identity: readFolderIdentity(normalizeRepositoryPath(target)),
+    });
+    expect(findKnownRepositoryRecord(key)?.identity).not.toEqual(first);
+    expect(rows[key].source).toBe("dialog");
+  });
+
+  it("keeps the identity when a nested open admits the path again", () => {
+    const target = mkdtempSync(path.join(root, "nested-again-"));
+    const key = admitRepository(target, "dialog");
+    const first = findKnownRepositoryRecord(key)?.identity;
+    rmSync(target, { recursive: true });
+    mkdirSync(target);
+
+    admitRepository(target, "nested");
+
+    expect(findKnownRepositoryRecord(key)?.identity).toEqual(first);
+  });
+
+  it("reads no identity for a symlink or a missing path", () => {
+    const real = mkdtempSync(path.join(root, "real-"));
+    const link = path.join(root, `link-${path.basename(real)}`);
+    symlinkSync(real, link);
+
+    expect(readFolderIdentity(link)).toBeNull();
+    expect(readFolderIdentity(path.join(root, "missing"))).toBeNull();
   });
 });

@@ -444,7 +444,7 @@
   "repositories.refusal.notRegistered": "Lore Desktop does not know this folder as a repository.",
   "repositories.refusal.notARepository": "The folder is no longer a valid repository.",
   "repositories.refusal.refused": "Lore Desktop cannot add this folder as a repository.",
-  "repositories.refusal.changed": "The folder changed while you were confirming. Nothing was deleted.",
+  "repositories.refusal.changed": "The folder at this path is not the one Lore Desktop added, or it changed while you were confirming. Nothing was deleted.",
   "repositories.refusal.trashFailed": "It could not be moved to the Trash or Recycle Bin, so nothing was deleted. Some network drives have neither; delete the folder yourself if you are sure.",
   "repositories.delete.title": "DELETE {{repoName}}",
   "repositories.delete.confirmWord": "DELETE",

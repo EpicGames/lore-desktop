@@ -1,14 +1,17 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
-import { lstat } from "fs/promises";
+import { realpathSync } from "fs";
 
 import { hashRepositoryPath } from "@shared/hashRepositoryPath";
 import log from "electron-log";
 
 import {
   findKnownRepository,
+  findKnownRepositoryRecord,
   forgetKnownRepository,
+  readFolderIdentity,
+  sameFolder,
 } from "./repositoryRegistry";
 import { removeRecentProject } from "../database/database";
 import { displayPath } from "../utils/displayPath";
@@ -55,25 +58,30 @@ export interface DeleteRepositoryDeps {
   moveToTrash: (repoPath: string) => Promise<void>;
 }
 
-interface DirectoryIdentity {
-  dev: number;
-  ino: number;
-}
+type DirectoryIdentity = NonNullable<ReturnType<typeof readFolderIdentity>>;
 
-async function directoryIdentity(
-  repoPath: string
-): Promise<DirectoryIdentity | null> {
+function realpathOrNull(repoPath: string): string | null {
   try {
-    const stats = await lstat(repoPath);
-    if (stats.isSymbolicLink() || !stats.isDirectory()) return null;
-    return { dev: stats.dev, ino: stats.ino };
+    return realpathSync.native(repoPath);
   } catch {
     return null;
   }
 }
 
-function sameDirectory(a: DirectoryIdentity, b: DirectoryIdentity): boolean {
-  return a.dev === b.dev && a.ino === b.ino;
+// The stored path was realpath'd at admission, so it has no symlink in it; if
+// it resolves elsewhere now, an ancestor was swapped for a link since. Rows
+// from before identities were recorded (backfilled on their next load) get only
+// that check. Otherwise the inode must match, plus the device or the realpath:
+// a remount can renumber the device, and a case-only rename changes the
+// realpath's spelling, but neither alone moves the path to another folder.
+function stillTheAdmittedFolder(
+  record: NonNullable<ReturnType<typeof findKnownRepositoryRecord>>,
+  current: DirectoryIdentity
+): boolean {
+  const pathUnchanged = realpathOrNull(record.path) === record.path;
+  if (!record.identity) return pathUnchanged;
+  if (record.identity.ino !== current.ino) return false;
+  return record.identity.dev === current.dev || pathUnchanged;
 }
 
 // One confirmation per path at a time, so a second request cannot ride on a
@@ -88,18 +96,19 @@ export async function deleteRepository(
   key: unknown,
   deps: DeleteRepositoryDeps
 ): Promise<RepositoryActionResult> {
-  const repoPath = findKnownRepository(key);
-  if (!repoPath) {
+  const record = findKnownRepositoryRecord(key);
+  if (!record) {
     log.warn("Refused to delete: not a known repository");
     return { ok: false, reason: "not-registered" };
   }
+  const repoPath = record.path;
   if (deletesInFlight[repoPath]) {
     log.warn(`Refused to delete: already deleting (${displayPath(repoPath)})`);
     return { ok: false, reason: "busy" };
   }
   deletesInFlight[repoPath] = true;
   try {
-    return await confirmAndTrash(key as string, repoPath, deps);
+    return await confirmAndTrash(key as string, record, deps);
   } finally {
     delete deletesInFlight[repoPath];
   }
@@ -107,11 +116,18 @@ export async function deleteRepository(
 
 async function confirmAndTrash(
   key: string,
-  repoPath: string,
+  record: NonNullable<ReturnType<typeof findKnownRepositoryRecord>>,
   deps: DeleteRepositoryDeps
 ): Promise<RepositoryActionResult> {
+  const repoPath = record.path;
   const checked = await checkedIdentity(repoPath, deps.isRepository);
   if (!checked) return { ok: false, reason: "not-a-repository" };
+  if (!stillTheAdmittedFolder(record, checked)) {
+    log.warn(
+      `Refused to delete: the path no longer names the folder that was admitted (${displayPath(repoPath)})`
+    );
+    return { ok: false, reason: "changed" };
+  }
 
   const uncommittedChanges = await deps
     .countUncommittedChanges(repoPath)
@@ -129,7 +145,8 @@ async function confirmAndTrash(
   if (
     findKnownRepository(key) !== repoPath ||
     !now ||
-    !sameDirectory(now, checked)
+    !sameFolder(now, checked) ||
+    !stillTheAdmittedFolder(record, now)
   ) {
     log.warn(
       `Refused to delete: the folder changed while the user was asked (${displayPath(repoPath)})`
@@ -168,11 +185,11 @@ async function checkedIdentity(
   isRepository: (repoPath: string) => Promise<boolean>
 ): Promise<DirectoryIdentity | null> {
   // Taken on both sides of the SDK check, so the check vouches for this folder.
-  const before = await directoryIdentity(repoPath);
+  const before = readFolderIdentity(repoPath);
   const isRepo =
     before !== null && (await isRepositoryWithin(repoPath, isRepository));
-  const identity = isRepo ? await directoryIdentity(repoPath) : null;
-  if (!before || !identity || !sameDirectory(before, identity)) {
+  const identity = isRepo ? readFolderIdentity(repoPath) : null;
+  if (!before || !identity || !sameFolder(before, identity)) {
     log.warn(
       `Refused to delete: not a valid repository (${displayPath(repoPath)})`
     );

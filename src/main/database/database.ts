@@ -8,6 +8,7 @@ import Database from "better-sqlite3";
 import { app } from "electron";
 import log from "electron-log";
 
+import { ensureKnownRepositoryIdentityColumns } from "./knownRepositoryMigrations";
 import { ensurePluginRegistryUserDisabledColumn } from "./pluginRegistryMigrations";
 import { backupReduxState } from "./reduxStateBackup";
 
@@ -98,6 +99,7 @@ CREATE TABLE IF NOT EXISTS redux_state (
   ).run();
 
   ensurePluginRegistryUserDisabledColumn(db);
+  ensureKnownRepositoryIdentityColumns(db);
 
   db.prepare(
     `
@@ -208,19 +210,80 @@ export const clearRecentProjects = () => {
   db.prepare("DELETE FROM recent_projects").run();
 };
 
+export interface FolderIdentity {
+  dev: string;
+  ino: string;
+}
+
+export interface KnownRepositoryRecord {
+  path: string;
+  // null for rows admitted before identities were recorded, until backfilled.
+  identity: FolderIdentity | null;
+}
+
 // Re-admitting a path keeps its first source and time: those record how main
-// first came to trust it.
+// first came to trust it. refreshIdentity replaces the recorded identity with
+// the folder there now, for an admission main witnessed itself (a re-clone or a
+// restore from backup leaves a new folder at the same path). It updates every
+// row for this exact path, so a confirmed entry's legacy alias key stays in
+// step, and never a row for a different path.
 export const addKnownRepository = (
   key: string,
   repoPath: string,
-  source: string
+  source: string,
+  identity: FolderIdentity | null = null,
+  refreshIdentity = false
 ) => {
-  db.prepare(
-    `
-    INSERT INTO known_repositories (key, path, source, added_at) VALUES (?, ?, ?, ?)
+  db.transaction(() => {
+    db.prepare(
+      `
+    INSERT INTO known_repositories (key, path, source, added_at, dev, ino)
+    VALUES (?, ?, ?, ?, ?, ?)
     ON CONFLICT(key) DO NOTHING
   `
-  ).run(key, repoPath, source, Date.now());
+    ).run(
+      key,
+      repoPath,
+      source,
+      Date.now(),
+      identity?.dev ?? null,
+      identity?.ino ?? null
+    );
+    if (refreshIdentity && identity) {
+      db.prepare(
+        "UPDATE known_repositories SET dev = ?, ino = ? WHERE path = ?"
+      ).run(identity.dev, identity.ino, repoPath);
+    }
+  })();
+};
+
+export const findKnownRepositoryRecord = (
+  key: string
+): KnownRepositoryRecord | null => {
+  const row = db
+    .prepare("SELECT path, dev, ino FROM known_repositories WHERE key = ?")
+    .get(key) as
+    | { path: string; dev: string | null; ino: string | null }
+    | undefined;
+  if (!row) return null;
+  return {
+    path: row.path,
+    identity:
+      row.dev !== null && row.ino !== null
+        ? { dev: row.dev, ino: row.ino }
+        : null,
+  };
+};
+
+// Only fills rows that have none: a recorded identity is never overwritten,
+// or a retargeted path could launder itself through a later load.
+export const backfillKnownRepositoryIdentity = (
+  repoPath: string,
+  identity: FolderIdentity
+) => {
+  db.prepare(
+    "UPDATE known_repositories SET dev = ?, ino = ? WHERE path = ? AND dev IS NULL"
+  ).run(identity.dev, identity.ino, repoPath);
 };
 
 export const findKnownRepositoryPath = (key: string): string | null => {

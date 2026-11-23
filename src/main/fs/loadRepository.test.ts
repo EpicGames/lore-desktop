@@ -12,14 +12,16 @@ import { loadRepository } from "./loadRepository";
 import { recordDialogPick } from "./repositoryRegistry";
 import { normalizeRepositoryPath } from "../utils/normalizeRepositoryPath";
 
-const { rows } = vi.hoisted(() => ({
+const { rows, backfill } = vi.hoisted(() => ({
   rows: {} as Record<string, { path: string; source: string }>,
+  backfill: vi.fn(),
 }));
 
 vi.mock("../database/database", () => ({
   addKnownRepository: (key: string, repoPath: string, source: string) => {
     rows[key] ??= { path: repoPath, source };
   },
+  backfillKnownRepositoryIdentity: backfill,
   findKnownRepositoryPath: (key: string) => rows[key]?.path ?? null,
   removeKnownRepository: (key: string) => {
     delete rows[key];
@@ -172,5 +174,29 @@ describe("loadRepository", () => {
     recordDialogPick(elsewhere, "existing-repository");
     await loadRepository(elsewhere, "", activate, askUser);
     expect(Object.keys(rows)).toHaveLength(0);
+  });
+});
+
+describe("loadRepository and admitted identity", () => {
+  it("backfills the identity of a registered repository it loads", async () => {
+    rows[hashRepositoryPath(elsewhere)] = { path: elsewhere, source: "cli" };
+    backfill.mockClear();
+
+    await loadRepository(elsewhere, "", activate, askUser);
+
+    expect(backfill).toHaveBeenCalledWith(
+      elsewhere,
+      expect.objectContaining({ dev: expect.any(String) })
+    );
+  });
+
+  it("records nothing when the load fails", async () => {
+    rows[hashRepositoryPath(elsewhere)] = { path: elsewhere, source: "cli" };
+    activate.mockReturnValue(false);
+    backfill.mockClear();
+
+    await loadRepository(elsewhere, "", activate, askUser);
+
+    expect(backfill).not.toHaveBeenCalled();
   });
 });

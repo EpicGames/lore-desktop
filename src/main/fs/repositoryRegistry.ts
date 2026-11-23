@@ -10,8 +10,12 @@ import log from "electron-log";
 import { isScratchClonePath } from "./scratchCloneDirectory";
 import {
   addKnownRepository,
+  backfillKnownRepositoryIdentity,
   findKnownRepositoryPath,
+  findKnownRepositoryRecord as findRecordByKey,
   removeKnownRepository,
+  type FolderIdentity,
+  type KnownRepositoryRecord,
 } from "../database/database";
 import { displayPath } from "../utils/displayPath";
 import { hasLaunchableName } from "../utils/launchableName";
@@ -52,6 +56,22 @@ export function checkAdmissible(rawPath: unknown): AdmissibleRepository | null {
   return { key: hashRepositoryPath(normalized), path: normalized };
 }
 
+// The folder a path names right now: a real directory (never a symlink),
+// identified by device and inode. bigint, because inode numbers can exceed 2^53.
+export function readFolderIdentity(repoPath: string): FolderIdentity | null {
+  try {
+    const stats = lstatSync(repoPath, { bigint: true });
+    if (stats.isSymbolicLink() || !stats.isDirectory()) return null;
+    return { dev: stats.dev.toString(), ino: stats.ino.toString() };
+  } catch {
+    return null;
+  }
+}
+
+export function sameFolder(a: FolderIdentity, b: FolderIdentity): boolean {
+  return a.dev === b.dev && a.ino === b.ino;
+}
+
 // aliasKey also files the path under a key the renderer already uses for it,
 // when that key hashes an older spelling of the same folder.
 export function admitRepository(
@@ -68,10 +88,27 @@ export function admitRepository(
   }
   // Admission rides on flows that already succeeded (a clone, a load, app
   // startup); a registry write failure must not fail them.
+  // Recorded at admission so a later delete can tell whether the path still
+  // names the folder the user admitted, not whichever one it resolves to now.
+  const identity = readFolderIdentity(admissible.path);
+  // A nested open is driven by the renderer, so it must not replace an identity.
+  const refreshIdentity = source !== "nested";
   try {
-    addKnownRepository(admissible.key, admissible.path, source);
+    addKnownRepository(
+      admissible.key,
+      admissible.path,
+      source,
+      identity,
+      refreshIdentity
+    );
     if (aliasKey && aliasKey !== admissible.key) {
-      addKnownRepository(aliasKey, admissible.path, source);
+      addKnownRepository(
+        aliasKey,
+        admissible.path,
+        source,
+        identity,
+        refreshIdentity
+      );
     }
   } catch (error) {
     log.error(
@@ -86,6 +123,30 @@ export function admitRepository(
 export function findKnownRepository(key: unknown): string | null {
   if (typeof key !== "string" || !key) return null;
   return findKnownRepositoryPath(key);
+}
+
+export function findKnownRepositoryRecord(
+  key: unknown
+): KnownRepositoryRecord | null {
+  if (typeof key !== "string" || !key) return null;
+  return findRecordByKey(key);
+}
+
+// Rows admitted before identities were recorded get one the first time main
+// loads them. Best-effort: a failure leaves the row as it was.
+export function recordMissingIdentity(rawPath: unknown): void {
+  if (!isSafeRepositoryPathShape(rawPath)) return;
+  const normalized = normalizeRepositoryPath(rawPath);
+  const identity = readFolderIdentity(normalized);
+  if (!identity) return;
+  try {
+    backfillKnownRepositoryIdentity(normalized, identity);
+  } catch (error) {
+    log.warn(
+      `Failed to record the identity of ${displayPath(normalized)}:`,
+      error
+    );
+  }
 }
 
 export function isKnownRepositoryPath(rawPath: string): boolean {

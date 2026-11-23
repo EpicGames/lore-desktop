@@ -10,6 +10,7 @@ import {
   checkAdmissible,
   hasDialogTicket,
   isKnownRepositoryPath,
+  recordMissingIdentity,
   redeemDialogTicket,
 } from "./repositoryRegistry";
 import { displayPath } from "../utils/displayPath";
@@ -96,5 +97,6 @@ export async function loadRepository(
   }
   redeemDialogTicket(rawPath);
   if (nested) admitRepository(rawPath, "nested");
+  recordMissingIdentity(rawPath);
   return true;
 }

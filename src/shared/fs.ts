@@ -133,9 +133,9 @@ export type OpenDirectoryResult = {
 // or of asking it to register one. "not-registered": main holds no entry for
 // the key; "declined": the user cancelled main's confirmation; "refused": the
 // path failed main's admission checks. Delete only: "busy": a delete of this
-// repository is already waiting on the user; "changed": the folder changed
-// while the user was asked; "trash-failed": the OS could not move it to the
-// Trash (nothing was deleted).
+// repository is already waiting on the user; "changed": the path no longer
+// names the folder that was added, or it changed while the user was asked;
+// "trash-failed": the OS could not move it to the Trash (nothing was deleted).
 export type RepositoryActionRefusal =
   | "not-registered"
   | "not-a-repository"

@@ -3,8 +3,10 @@
 
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
+  realpathSync,
   renameSync,
   rmSync,
   symlinkSync,
@@ -29,31 +31,47 @@ import {
   type DeleteRepositoryDeps,
 } from "./deleteRepository";
 
-const { known, removeRecentProject, forgetKnownRepository, logError, logWarn } =
-  vi.hoisted(() => {
-    const known = {} as Record<string, string>;
-    return {
-      known,
-      removeRecentProject: vi.fn(),
-      forgetKnownRepository: vi.fn((key: string) => {
-        delete known[key];
-      }),
-      logError: vi.fn(),
-      logWarn: vi.fn(),
-    };
-  });
+const {
+  known,
+  identities,
+  removeRecentProject,
+  forgetKnownRepository,
+  logError,
+  logWarn,
+} = vi.hoisted(() => {
+  const known = {} as Record<string, string>;
+  const identities = {} as Record<string, { dev: string; ino: string }>;
+  return {
+    known,
+    identities,
+    removeRecentProject: vi.fn(),
+    forgetKnownRepository: vi.fn((key: string) => {
+      delete known[key];
+    }),
+    logError: vi.fn(),
+    logWarn: vi.fn(),
+  };
+});
 
 vi.mock("electron-log", () => ({
   default: { warn: logWarn, error: logError, info: vi.fn() },
 }));
-vi.mock("./repositoryRegistry", () => ({
+vi.mock("./repositoryRegistry", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
   findKnownRepository: (key: unknown) =>
     typeof key === "string" ? (known[key] ?? null) : null,
+  findKnownRepositoryRecord: (key: unknown) =>
+    typeof key === "string" && known[key]
+      ? { path: known[key], identity: identities[key] ?? null }
+      : null,
   forgetKnownRepository,
 }));
 vi.mock("../database/database", () => ({ removeRecentProject }));
 
-const root = mkdtempSync(path.join(tmpdir(), "delete-repo-"));
+// Registered paths are realpath'd at admission; macOS's tmpdir is not.
+const root = realpathSync.native(
+  mkdtempSync(path.join(tmpdir(), "delete-repo-"))
+);
 let repo: string;
 const isRepository = vi.fn(async (_p: string) => true);
 const countUncommittedChanges = vi.fn(
@@ -77,6 +95,7 @@ beforeEach(() => {
   repo = mkdtempSync(path.join(root, "game-"));
   mkdirSync(path.join(repo, ".lore"));
   for (const key of Object.keys(known)) delete known[key];
+  for (const key of Object.keys(identities)) delete identities[key];
   isRepository.mockClear();
   isRepository.mockResolvedValue(true);
   countUncommittedChanges.mockReset();
@@ -400,5 +419,128 @@ describe("deleteRepository", () => {
     expect(existsSync(repo)).toBe(true);
     expect(known["key-1"]).toBe(repo);
     expect(removeRecentProject).not.toHaveBeenCalled();
+  });
+
+  // Finding 16: the path is re-resolved at delete time, so it must still name
+  // the folder that was admitted, not whichever one it reaches now.
+  describe("the folder that was admitted", () => {
+    const identityOf = (p: string) => {
+      const stats = lstatSync(p, { bigint: true });
+      return { dev: stats.dev.toString(), ino: stats.ino.toString() };
+    };
+
+    it("deletes when the recorded identity still matches", async () => {
+      known["key-1"] = repo;
+      identities["key-1"] = identityOf(repo);
+
+      expect(await deleteRepository("key-1", deps)).toEqual({ ok: true });
+    });
+
+    it("refuses when an ancestor was retargeted to another repository", async () => {
+      const parent = mkdtempSync(path.join(root, "parent-"));
+      const admitted = path.join(parent, "nested");
+      mkdirSync(path.join(admitted, ".lore"), { recursive: true });
+      known["key-1"] = admitted;
+      identities["key-1"] = identityOf(admitted);
+      const other = mkdtempSync(path.join(root, "other-"));
+      mkdirSync(path.join(other, "nested", ".lore"), { recursive: true });
+      renameSync(parent, `${parent}-moved`);
+      symlinkSync(other, parent);
+
+      expect(await deleteRepository("key-1", deps)).toEqual({
+        ok: false,
+        reason: "changed",
+      });
+      expect(confirm).not.toHaveBeenCalled();
+      expect(moveToTrash).not.toHaveBeenCalled();
+      expect(existsSync(path.join(other, "nested"))).toBe(true);
+    });
+
+    it("refuses when the folder was replaced in place since admission", async () => {
+      known["key-1"] = repo;
+      identities["key-1"] = identityOf(repo);
+      renameSync(repo, `${repo}-original`);
+      mkdirSync(path.join(repo, ".lore"), { recursive: true });
+
+      expect(await deleteRepository("key-1", deps)).toEqual({
+        ok: false,
+        reason: "changed",
+      });
+      expect(moveToTrash).not.toHaveBeenCalled();
+    });
+
+    it("refuses an unrecorded legacy row whose path resolves elsewhere now", async () => {
+      const parent = mkdtempSync(path.join(root, "legacy-"));
+      const admitted = path.join(parent, "nested");
+      mkdirSync(path.join(admitted, ".lore"), { recursive: true });
+      known["key-1"] = admitted;
+      const other = mkdtempSync(path.join(root, "legacy-other-"));
+      mkdirSync(path.join(other, "nested", ".lore"), { recursive: true });
+      renameSync(parent, `${parent}-moved`);
+      symlinkSync(other, parent);
+
+      expect(await deleteRepository("key-1", deps)).toEqual({
+        ok: false,
+        reason: "changed",
+      });
+    });
+
+    it("still deletes an unrecorded legacy row that resolves to itself", async () => {
+      known["key-1"] = repo;
+
+      expect(await deleteRepository("key-1", deps)).toEqual({ ok: true });
+    });
+
+    it("deletes when only the device number changed, as after a remount", async () => {
+      known["key-1"] = repo;
+      identities["key-1"] = { ...identityOf(repo), dev: "999999999" };
+
+      expect(await deleteRepository("key-1", deps)).toEqual({ ok: true });
+    });
+
+    it("deletes the same folder reached by a new spelling, as after a case-only rename", async () => {
+      const parent = mkdtempSync(path.join(root, "respelled-"));
+      const admitted = path.join(parent, "nested");
+      mkdirSync(path.join(admitted, ".lore"), { recursive: true });
+      known["key-1"] = admitted;
+      identities["key-1"] = identityOf(admitted);
+      renameSync(parent, `${parent}-moved`);
+      symlinkSync(`${parent}-moved`, parent);
+
+      expect(await deleteRepository("key-1", deps)).toEqual({ ok: true });
+      expect(existsSync(path.join(`${parent}-moved`, "nested"))).toBe(false);
+    });
+
+    it("refuses when both the device and the realpath changed", async () => {
+      const parent = mkdtempSync(path.join(root, "both-changed-"));
+      const admitted = path.join(parent, "nested");
+      mkdirSync(path.join(admitted, ".lore"), { recursive: true });
+      known["key-1"] = admitted;
+      identities["key-1"] = { ...identityOf(admitted), dev: "999999999" };
+      renameSync(parent, `${parent}-moved`);
+      symlinkSync(`${parent}-moved`, parent);
+
+      expect(await deleteRepository("key-1", deps)).toEqual({
+        ok: false,
+        reason: "changed",
+      });
+      expect(moveToTrash).not.toHaveBeenCalled();
+    });
+
+    it("refuses when the folder is replaced while the user is asked", async () => {
+      known["key-1"] = repo;
+      identities["key-1"] = identityOf(repo);
+      confirm.mockImplementation(async () => {
+        renameSync(repo, `${repo}-swapped`);
+        mkdirSync(path.join(repo, ".lore"), { recursive: true });
+        return true;
+      });
+
+      expect(await deleteRepository("key-1", deps)).toEqual({
+        ok: false,
+        reason: "changed",
+      });
+      expect(moveToTrash).not.toHaveBeenCalled();
+    });
   });
 });
