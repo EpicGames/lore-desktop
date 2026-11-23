@@ -224,11 +224,13 @@ export const SubmitChangesFormConnected = () => {
   useEffect(() => {
     if (!hasStagedFiles || !repositoryId || hasConflicts) return;
     const unblock = history.block((tx) => {
-      // Allow post-commit nav and navigation that stays within the submit flow
-      // (e.g. previewing another staged file) without prompting.
+      // Skip the prompt for post-commit nav, in-flow nav, and nav while this
+      // repo commits; a commit always completes, and the draft is kept for a
+      // failed retry.
       if (
         allowNextNavigationRef.current ||
-        matchSubmitFlowPath(tx.location.pathname)
+        matchSubmitFlowPath(tx.location.pathname) ||
+        store.getState().revisions.committingRepositoryId === repositoryId
       ) {
         unblock();
         tx.retry();
@@ -260,6 +262,7 @@ export const SubmitChangesFormConnected = () => {
     hasConflicts,
     discardPendingDraft,
     dispatch,
+    store,
     t,
     location?.pathname,
   ]);
@@ -351,7 +354,12 @@ export const SubmitChangesFormConnected = () => {
           ).unwrap();
           reset();
 
-          if (matchSubmitFlowPath(location?.pathname ?? "")) {
+          // Live location, scoped to this repository: the user may have left
+          // mid-commit, possibly for another repository's submit flow.
+          const submitFlowMatch = matchSubmitFlowPath(
+            store.getState().router.location?.pathname ?? ""
+          );
+          if (submitFlowMatch?.params.repositoryId === repositoryId) {
             allowNextNavigationRef.current = true;
             dispatch(push(buildRevisionsUrl(repositoryId)));
           }
@@ -361,14 +369,7 @@ export const SubmitChangesFormConnected = () => {
         }
       }
     },
-    [
-      dispatch,
-      flushDraft,
-      location?.pathname,
-      repositoryId,
-      repositoryPath,
-      reset,
-    ]
+    [dispatch, flushDraft, repositoryId, repositoryPath, reset, store]
   );
 
   return (

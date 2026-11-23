@@ -61,6 +61,7 @@ describe("revisionsSlice", () => {
 
     test(initialState, action, {
       isCommitting: false,
+      committingRepositoryId: null,
       isSyncing: false,
       isLoadingMore: false,
       staleBranches: {},
@@ -110,6 +111,7 @@ describe("revisionsSlice", () => {
 
     test(initialState, action, {
       isCommitting: false,
+      committingRepositoryId: null,
       isSyncing: false,
       isLoadingMore: false,
       staleBranches: {},
@@ -194,30 +196,31 @@ describe("revisionsSlice", () => {
     });
   });
 
-  it("flags isCommitting correctly for loreRevisionCommit lifecycle", () => {
+  it("flags isCommitting and the committing repository for the loreRevisionCommit lifecycle", () => {
+    const commitArgs = {
+      repositoryId: "repo-1",
+      repositoryPath: "/repos/repo-1",
+      message: "msg",
+    };
+    const committing = {
+      ...initialState,
+      isCommitting: true,
+      committingRepositoryId: "repo-1",
+    };
     test(
       initialState,
-      { type: loreRevisionCommit.pending.type },
-      {
-        ...initialState,
-        isCommitting: true,
-      }
+      loreRevisionCommit.pending("req", commitArgs),
+      committing
     );
     test(
-      { ...initialState, isCommitting: true },
-      { type: loreRevisionCommit.fulfilled.type },
-      {
-        ...initialState,
-        isCommitting: false,
-      }
+      committing,
+      loreRevisionCommit.fulfilled(undefined, "req", commitArgs),
+      initialState
     );
     test(
-      { ...initialState, isCommitting: true },
-      { type: loreRevisionCommit.rejected.type },
-      {
-        ...initialState,
-        isCommitting: false,
-      }
+      committing,
+      loreRevisionCommit.rejected(new Error("failed"), "req", commitArgs),
+      initialState
     );
   });
 

@@ -9,6 +9,7 @@ import { SubmitFlowHeaderMenuConnected } from "@renderer/components/connected/Su
 import { FilesTreeSkeleton } from "@renderer/components/FilesTreeSkeleton";
 import { useAppSelector } from "@renderer/state/hooks";
 import { lastLoadedRepositoryChangesCountSelector } from "@renderer/state/selectors/lastLoadedRepositoryChangesCountSelector";
+import { lastLoadedRepositoryIdSelector } from "@renderer/state/selectors/lastLoadedRepositorySelector";
 import { spacing } from "@renderer/theme/spacing";
 import { resizeHandleStyle } from "@renderer/theme/styles";
 import { Suspense, useCallback, useEffect, useRef, useState } from "react";
@@ -86,6 +87,7 @@ const SUBMIT_FORM_MAX_HEIGHT = 600;
 export const SubmitFlowSidebarConnected = () => {
   const { t } = useTranslation();
   const changesCount = useAppSelector(lastLoadedRepositoryChangesCountSelector);
+  const repositoryId = useAppSelector(lastLoadedRepositoryIdSelector);
   const handleRef = useRef<HTMLDivElement>(null);
   const submitFormRef = useRef<HTMLDivElement>(null);
   const [dragging, setDragging] = useState(false);
@@ -151,7 +153,9 @@ export const SubmitFlowSidebarConnected = () => {
             />
           </div>
           <div css={filesTreeCtasWrapperStyle}>
-            <SubmitChangesFormConnected />
+            {/* Keyed so a repository switch remounts the form: its refs, draft
+                seed and in-flight commit callback belong to one repository. */}
+            <SubmitChangesFormConnected key={repositoryId} />
           </div>
         </div>
       </div>

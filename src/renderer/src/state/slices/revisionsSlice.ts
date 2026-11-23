@@ -37,6 +37,8 @@ export interface IInitialStateType {
   // Repo the dropdown override belongs to, so a same-repo reload keeps it.
   selectedRevisionsRepositoryId?: string | null;
   isCommitting: boolean;
+  // isCommitting is app-wide; this scopes "a commit is running" to its repo.
+  committingRepositoryId?: string | null;
   isSyncing: boolean;
   isLoadingMore: boolean;
 }
@@ -47,6 +49,7 @@ export const initialState: IInitialStateType = {
   selectedRevisionsBranchId: null,
   selectedRevisionsRepositoryId: null,
   isCommitting: false,
+  committingRepositoryId: null,
   isSyncing: false,
   isLoadingMore: false,
 };
@@ -158,14 +161,17 @@ const revisionsSlice = createSlice({
         state.selectedRevisionsRepositoryId = loadedRepositoryId;
       }
     });
-    builder.addMatcher(loreRevisionCommit.pending.match, (state) => {
+    builder.addMatcher(loreRevisionCommit.pending.match, (state, action) => {
       state.isCommitting = true;
+      state.committingRepositoryId = action.meta.arg.repositoryId;
     });
     builder.addMatcher(loreRevisionCommit.fulfilled.match, (state) => {
       state.isCommitting = false;
+      state.committingRepositoryId = null;
     });
     builder.addMatcher(loreRevisionCommit.rejected.match, (state) => {
       state.isCommitting = false;
+      state.committingRepositoryId = null;
     });
     builder.addMatcher(loreRevisionSync.pending.match, (state) => {
       state.isSyncing = true;
