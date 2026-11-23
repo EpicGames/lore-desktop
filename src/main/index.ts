@@ -111,6 +111,10 @@ import { normalizeRepositoryPath } from "./utils/normalizeRepositoryPath";
 import { openExternalLinks } from "./utils/openExternalLinks";
 import { hasRepositoryMarker } from "./utils/repositoryMarker";
 import { resolveInsideDirectory } from "./utils/resolveInsideDirectory";
+import {
+  LOG_SCRUB_MARKER,
+  scrubLegacyLogCredentials,
+} from "./utils/scrubLegacyLogCredentials";
 import icon from "../../resources/icon.png?asset";
 
 import type { AppSettings, RuntimeSettings } from "@shared/appSettings";
@@ -625,6 +629,16 @@ app
     initPluginProtocol(getPluginResolvedPath);
 
     applyAppIdentity();
+    // Only the single-instance lock holder runs it, so two scrubs never race.
+    // Other writers (a spawned instance left running, even an old build) need
+    // no lock: the scrub overwrites secrets in place and moves no byte, so
+    // their appends are kept.
+    if (app.hasSingleInstanceLock()) {
+      scrubLegacyLogCredentials({
+        mainLogPath: log.transports.file.getFile().path,
+        markerPath: path.join(app.getPath("userData"), LOG_SCRUB_MARKER),
+      });
+    }
     setupDatabase();
     cleanupStaleInstances();
     rebuildMenuWithRecentProjects();

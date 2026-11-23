@@ -6,6 +6,12 @@ import { join, parse } from "node:path";
 
 import type log from "electron-log";
 
+// Where rotation moves the full log: `main.log` -> `main.old.log`.
+export function archivedLogPath(logPath: string): string {
+  const { dir, name, ext } = parse(logPath);
+  return join(dir, `${name}.old${ext}`);
+}
+
 // pid is unique among concurrent processes, so distinct per instance.
 export function computeInstanceId(): string {
   return String(process.pid);
@@ -30,8 +36,7 @@ export function configureMainLog(logger: typeof log): string {
     const p = f.toString();
     try {
       if (statSync(p).size <= file.maxSize) return;
-      const { dir, name, ext } = parse(p);
-      renameSync(p, join(dir, `${name}.old${ext}`));
+      renameSync(p, archivedLogPath(p));
     } catch {
       /* lost the race or file gone */
     }

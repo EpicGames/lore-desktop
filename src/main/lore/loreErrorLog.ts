@@ -3,6 +3,8 @@
 
 import { LoreEventTag, LoreLogLevel } from "@lore-vcs/sdk/types/enums";
 
+import { isCredentialKey, REDACTED_VALUE } from "../utils/credentialKey";
+
 import type { LoreEvent } from "@lore-vcs/sdk/types/events";
 
 // Context shared by every error line for a single Lore invocation.
@@ -31,16 +33,6 @@ export function isErrorEvent(event: LoreEvent): boolean {
   }
 }
 
-const REDACTED_ARG = "[redacted]";
-
-// Matched against the key lowercased with `_` and `-` removed, so `token`,
-// `accessToken`, `api_key` and `clientSecret` match but `tokenType` does not.
-const CREDENTIAL_KEY =
-  /(token|secret|password|passwd|apikey|credentials?|authorization|cookie|privatekey)$/;
-
-const isCredentialKey = (key: string): boolean =>
-  CREDENTIAL_KEY.test(key.toLowerCase().replace(/[-_]/g, ""));
-
 // Serialize loreLibArgs once per invocation (memoize at the call site) and cap
 // the length. Never throws — unserializable args fall back to a marker. The
 // summary lands in the on-disk app log that users attach to bug reports, so
@@ -53,7 +45,7 @@ export function summarizeArgs(
   try {
     serialized =
       JSON.stringify(loreLibArgs ?? {}, (key, value) =>
-        key !== "" && isCredentialKey(key) ? REDACTED_ARG : value
+        key !== "" && isCredentialKey(key) ? REDACTED_VALUE : value
       ) ?? "undefined";
   } catch {
     serialized = "[unserializable]";
