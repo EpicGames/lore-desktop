@@ -170,3 +170,36 @@ describe("electron-builder legal documents", () => {
     }
   );
 });
+
+// Nothing else fails when these go missing: the build passes and the app ships
+// with Electron's default fuses and no license or docs checks.
+describe("electron-builder hardening", () => {
+  it("flips the fuses, with asar integrity only where Electron checks it", () => {
+    expect(loadConfig().electronFuses).toEqual({
+      runAsNode: false,
+      enableNodeOptionsEnvironmentVariable: false,
+      enableNodeCliInspectArguments: false,
+      enableEmbeddedAsarIntegrityValidation: process.platform !== "linux",
+      onlyLoadAppFromAsar: true,
+      resetAdHocDarwinSignature: true,
+    });
+  });
+
+  it("registers the afterPack hook", () => {
+    expect(loadConfig().afterPack).toBe("scripts/afterPack.js");
+  });
+
+  // electron-builder does not find this config file name on its own.
+  it("loads the config in every packaging script", () => {
+    const { scripts } = require("../../package.json") as {
+      scripts: Record<string, string>;
+    };
+    const packaging = Object.entries(scripts).filter(([, command]) =>
+      command.includes("electron-builder")
+    );
+    expect(packaging.length).toBeGreaterThan(0);
+    for (const [name, command] of packaging) {
+      expect(command, name).toContain("--config electron-builder.config.cjs");
+    }
+  });
+});

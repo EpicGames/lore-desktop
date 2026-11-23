@@ -221,6 +221,14 @@ Key facts about `caller`:
 - It is present on cross-plugin calls and `undefined` for host-provided (main-domain) commands.
 - The host never invokes plugin-registered commands directly. Every invocation originates from a plugin (its own backend, its own renderer, or another plugin).
 
+## Node features in packaged builds
+
+Packaged builds turn off some Node features through Electron fuses. `pnpm dev` keeps them, so test a packaged build before you ship:
+
+- `child_process.fork()` starts another Lore Desktop, not a Node child. Use Electron's `utilityProcess.fork()` or `worker_threads`.
+- `NODE_OPTIONS` and `NODE_EXTRA_CA_CERTS` are ignored, so Node's `fetch()` behind a TLS-intercepting proxy fails unless the proxy's certificate is trusted some other way.
+- `--inspect` flags are ignored, so a debugger cannot attach to the main process.
+
 ## Where plugin data goes: `ctx.pluginDataPath`
 
 > [!WARNING]

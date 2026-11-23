@@ -10,7 +10,7 @@ const { verifyLicenseNotice } = require("./verifyLicenseNotice.cjs");
 // electron-builder only warns when an extraResources source is missing, so a
 // build that skipped licenses:generate would package an app with no notice.
 // Fail the pack instead.
-module.exports = function afterPack(context) {
+module.exports = async function afterPack(context) {
   const resourcesDir = ["darwin", "mas"].includes(context.electronPlatformName)
     ? path.join(
         context.appOutDir,

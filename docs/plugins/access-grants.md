@@ -142,7 +142,7 @@ Keys starting with `_` are own-plugin-only. A foreign grant that explicitly name
 
 ## Grants govern the bridge, not Node or the DOM
 
-A plugin backend is regular Node.js code, and a plugin page is regular renderer code. Grants only gate what flows through the bridge (`ctx.data`, `ctx.events`, `ctx.commands`). They do not restrict `require()`, `fetch()`, or any other Node or DOM API. The access system is an application-level policy layer, not a sandbox.
+A plugin backend is regular Node.js code, and a plugin page is regular renderer code. Grants only gate what flows through the bridge (`ctx.data`, `ctx.events`, `ctx.commands`). They do not restrict `require()`, `fetch()`, or any other Node or DOM API. Packaged builds do turn off a few Node features; see [Node features in packaged builds](./backend.md#node-features-in-packaged-builds). The access system is an application-level policy layer, not a sandbox.
 
 ## Next
 

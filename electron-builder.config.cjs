@@ -230,6 +230,22 @@ module.exports = {
   },
   beforePack: "scripts/beforePack.js",
   afterPack: "scripts/afterPack.js",
+  // Flipped after afterPack and before signing. The app never runs its binary
+  // as Node (workers use utilityProcess and worker_threads), never relies on
+  // NODE_OPTIONS or NODE_EXTRA_CA_CERTS (Lore traffic goes through the native
+  // SDK, updates through Chromium's net stack), and ships its code in app.asar.
+  // Electron validates app.asar against an embedded hash only on macOS and
+  // Windows, and electron-builder embeds it only there; on Linux the fuse would
+  // claim a protection the build lacks. Packaging targets the build platform.
+  electronFuses: {
+    runAsNode: false,
+    enableNodeOptionsEnvironmentVariable: false,
+    enableNodeCliInspectArguments: false,
+    enableEmbeddedAsarIntegrityValidation: process.platform !== "linux",
+    onlyLoadAppFromAsar: true,
+    // Re-signs an unsigned macOS build ad hoc so it launches on Apple silicon.
+    resetAdHocDarwinSignature: true,
+  },
   npmRebuild: false,
   publish: {
     provider: "generic",

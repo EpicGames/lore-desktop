@@ -72,6 +72,8 @@ To create or sync a Lore repository with the Lore CLI, see [Quickstart: Your fir
 
    None of these scripts run the `typecheck` script, so run `pnpm typecheck` yourself before you build. The build configuration has no code signing or notarization, so the installers are unsigned. On macOS, electron-builder signs with a Developer ID certificate it finds in your keychain; set `CSC_IDENTITY_AUTO_DISCOVERY=false` to build unsigned. Notarization is never run from this repository.
 
+   Packaging sets the app's [Electron fuses](https://www.electronjs.org/docs/latest/tutorial/fuses) before any signing, through the `electronFuses` option in `electron-builder.config.cjs`. The packaged app ignores `ELECTRON_RUN_AS_NODE`, `NODE_OPTIONS`, `NODE_EXTRA_CA_CERTS`, and the `--inspect` flags, and Electron starts it only from `app.asar`. On Windows and macOS it also checks `app.asar` against the hash electron-builder embeds in the executable or `Info.plist`; Electron has no such check on Linux. Plugins, including the bundled ones in `Resources/plugins`, load from outside `app.asar` and are not hash-checked. To see the fuses of a build, run `npx @electron/fuses read --app <path>`, where `<path>` is the `.app` bundle, the `.exe`, or the Linux executable. On macOS, an unsigned build is signed ad hoc after the fuses change, so it still launches on Apple silicon.
+
    To package with your own electron-builder configuration, run `pnpm build:app` instead. It does everything the build scripts do before electron-builder, without packaging.
 
 5. **Install the build and launch it.** Launched without a path, the app opens the **Repositories** page. To open a repository directly, pass its path after `--`.
