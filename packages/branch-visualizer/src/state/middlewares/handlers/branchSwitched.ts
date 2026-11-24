@@ -2,10 +2,17 @@
 // SPDX-License-Identifier: MIT
 
 import { PlatformEventTag } from "../../../types/platformEvents";
-import { branchInfoRequested } from "../../actions/branchList";
+import {
+  branchInfoRequested,
+  unlistedBranchResolveRequested,
+} from "../../actions/branchList";
 import { selectKnownBranchById } from "../../selectors/selectBranches";
-import { setCurrentBranchId } from "../../slices/branchesSlice";
+import {
+  revealArchivedBranches,
+  setCurrentBranchId,
+} from "../../slices/branchesSlice";
 import { setCurrentRevision } from "../../slices/revisionsSlice";
+import { isLocalOnlyMode } from "../localOnlyBranchInfo";
 
 import type { PlatformEventHandler } from "./types";
 import type { PlatformEvent } from "../../../types/platformEvents";
@@ -25,6 +32,21 @@ export const handleBranchSwitched: PlatformEventHandler = (event, storeApi) => {
   storeApi.dispatch(setCurrentBranchId(targetBranchId));
   storeApi.dispatch(setCurrentRevision(platformEvent.data.revisionId));
 
+  if (isLocalOnlyMode(state)) {
+    if (state.branchesSlice.archivedBranches[targetBranchId]) {
+      storeApi.dispatch(
+        revealArchivedBranches({ branchIds: [targetBranchId] })
+      );
+    } else if (!selectKnownBranchById(state, targetBranchId)) {
+      storeApi.dispatch(
+        unlistedBranchResolveRequested({
+          branchId: targetBranchId,
+          source: "target",
+        })
+      );
+    }
+    return;
+  }
   if (!selectKnownBranchById(state, targetBranchId)) {
     storeApi.dispatch(branchInfoRequested(targetBranchId));
   }

@@ -25,6 +25,9 @@ export const FixtureSwitcherConnected = () => {
   const revealedArchivedBranchIds = useAppSelector(
     (state) => state.branchesSlice.revealedArchivedBranchIds
   );
+  const remoteBranchesEnabled = useAppSelector(
+    (state) => state.revisionsSlice.remoteListExpected ?? true
+  );
 
   const handleChange = useCallback(
     (event: React.ChangeEvent<HTMLSelectElement>) => {
@@ -41,10 +44,10 @@ export const FixtureSwitcherConnected = () => {
       }
       dispatch(initStore());
       dispatch(currentUserInfoRequested());
-      dispatch(branchListRequested());
+      dispatch(branchListRequested({ remoteBranchesEnabled }));
       dispatch(revisionInfoRequested({ isCurrentRevision: true }));
     },
-    [dispatch, revealedArchivedBranchIds]
+    [dispatch, revealedArchivedBranchIds, remoteBranchesEnabled]
   );
 
   return (

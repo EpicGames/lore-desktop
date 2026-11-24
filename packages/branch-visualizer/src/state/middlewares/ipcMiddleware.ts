@@ -5,6 +5,10 @@ import { LoreBranchLocation, LoreEventTag } from "@lore-vcs/sdk/types/enums";
 
 import { platformEventHandlers } from "./handlers";
 import { createFocusRevisionHandler } from "./handlers/focusRevision";
+import {
+  createLocalOnlyBranchInfo,
+  isLocalOnlyMode,
+} from "./localOnlyBranchInfo";
 import { createParentWalkCategoryQueue } from "./parentWalkCategory";
 import { boundWalk, createHeldWalkQueue, isBoundedWalk } from "./walkBounding";
 import { LoreCommands } from "../../types/loreCommandsTypes";
@@ -53,10 +57,12 @@ import {
   branchListRequested,
   branchMarkedRestorationPending,
   cancelPendingBranchInfo,
+  localOnlyBranchInfoRequested,
   loreBranchListEnd,
   remoteArchiveDetectionResolved,
   remoteArchiveDetectionStarted,
   revisionInfoRequested,
+  unlistedBranchResolveRequested,
 } from "../actions/branchList";
 import { progressiveLoadRequested } from "../actions/progressiveLoad";
 import {
@@ -70,6 +76,7 @@ import {
   userInfoRequested,
 } from "../actions/userInfo";
 import {
+  archivedBranchCleared,
   archivedBranchInfoReceived,
   deleteBranch,
   hiddenArchivedParentRegistered,
@@ -162,6 +169,7 @@ let isPath3BranchInfoDispatch = false;
 // Path 3 gate: which BRANCH_LIST streams have terminated this cycle, and
 // one-shot flag so the trigger fires once per branchListRequested cycle.
 const branchListEndsSeen: Set<LoreBranchLocation> = new Set();
+let remoteListEventWarned = false;
 let remoteArchiveDetectionTriggered = false;
 
 const pendingRestoreBranchIds: Set<string> = new Set();
@@ -263,6 +271,23 @@ const toRevisionBatchSize = (value?: number) =>
 export const createIPCMiddleware =
   (ipcProvider: IIpcProvider): ThunkMiddleware<RootState> =>
   (storeApi: MiddlewareAPI<Dispatch, RootState>) => {
+    const isLocalOnly = () => isLocalOnlyMode(storeApi.getState());
+    const localOnly = createLocalOnlyBranchInfo({
+      storeApi,
+      correlationId,
+      sendBranchInfo: (commandId, branchId, scope) => {
+        ipcProvider.send(commandId, LoreCommands.BRANCH_INFO, {
+          Branch: branchId,
+          ...(scope === "remote" ? { Remote: true } : {}),
+        });
+      },
+      dispatchInitialCopyWalk: (branchId, location, isCurrent) =>
+        dispatchInitialCopyWalk(branchId, location, isCurrent),
+      dispatchParentWalks: (pending, branchId, personal) =>
+        dispatchParentWalks(pending, branchId, personal),
+      parentWalkCategories,
+      branchesWithKnownCategory,
+    });
     const handleFocusRevision = createFocusRevisionHandler();
 
     const releaseHeldWalks = () => {
@@ -283,13 +308,17 @@ export const createIPCMiddleware =
     ) => {
       isParentResolutionDispatch = true;
       isPersonalParentWalkDispatch = personal;
+      const datePersonal = personal && isLocalOnly();
       for (const walk of pending.walks) {
+        const payload = {
+          revisionId: pending.parentRevisionId,
+          ...(personal ? {} : { branchId }),
+          ...walk,
+        };
         storeApi.dispatch(
-          revisionHistoryRequested({
-            revisionId: pending.parentRevisionId,
-            ...(personal ? {} : { branchId }),
-            ...walk,
-          })
+          revisionHistoryRequested(
+            datePersonal ? boundWalk(payload, cutoffDate) : payload
+          )
         );
       }
       isParentResolutionDispatch = false;
@@ -317,13 +346,68 @@ export const createIPCMiddleware =
         state.branchesSlice.archivedBranches
       );
       if (category) {
-        dispatchParentWalks(pending, branchId, category === "personal");
+        const dropNonPersonal =
+          isLocalOnly() &&
+          category === "nonPersonal" &&
+          !state.branchesSlice.archivedBranches[branchId];
+        if (!dropNonPersonal) {
+          dispatchParentWalks(pending, branchId, category === "personal");
+        }
         return;
       }
       const isFirstForBranch = parentWalkCategories.enqueue(branchId, pending);
+      if (isLocalOnly()) {
+        if (isFirstForBranch) localOnly.resolveParentCategory(branchId);
+        return;
+      }
       if (!isFirstForBranch || pendingBranchInfoRequests.has(branchId)) return;
       detectionBranchInfoIds.add(branchId);
       storeApi.dispatch(branchInfoRequested(branchId));
+    };
+
+    const dispatchInitialCopyWalk = (
+      branchId: string,
+      location: LoreBranchLocation,
+      isCurrent: boolean
+    ) => {
+      if (isCurrent && !currentBranchCommandId) {
+        currentBranchEntrySeen = true;
+        pendingCurrentBranchFetch = true;
+        storeApi.dispatch(
+          revisionHistoryRequested({
+            branchId,
+            onlyLocal: location === LoreBranchLocation.LOCAL,
+            onlyRemote: location === LoreBranchLocation.REMOTE,
+            length: configuredRevisionBatchSize ?? INITIAL_LOAD_REVISION_COUNT,
+            onlyBranch: false,
+          })
+        );
+        pendingCurrentBranchFetch = false;
+      } else if (configuredRevisionBatchSize !== null) {
+        storeApi.dispatch(
+          revisionHistoryRequested({
+            branchId,
+            onlyLocal: location === LoreBranchLocation.LOCAL,
+            onlyRemote: location === LoreBranchLocation.REMOTE,
+            length: configuredRevisionBatchSize,
+            onlyBranch: true,
+          })
+        );
+      } else {
+        const datedEntryWalk: RevisionHistoryPayload = {
+          branchId,
+          onlyLocal: location === LoreBranchLocation.LOCAL,
+          onlyRemote: location === LoreBranchLocation.REMOTE,
+          length: DATED_FETCH_CAP,
+        };
+        if (awaitingCurrentBranchCutoff) {
+          heldWalkQueue.hold(datedEntryWalk, false);
+        } else {
+          storeApi.dispatch(
+            revisionHistoryRequested(boundWalk(datedEntryWalk, cutoffDate))
+          );
+        }
+      }
     };
 
     const settleParentWalks = (info: LoreBranchInfoEventData) => {
@@ -585,56 +669,34 @@ export const createIPCMiddleware =
         if (payload.event.tag === LoreEventTag.BRANCH_LIST_BEGIN) {
           storeApi.dispatch(loreBranchListBegin());
         }
+        if (
+          isLocalOnly() &&
+          (payload.event.tag === LoreEventTag.BRANCH_LIST_ENTRY ||
+            payload.event.tag === LoreEventTag.BRANCH_LIST_END) &&
+          payload.event.data.location === LoreBranchLocation.REMOTE
+        ) {
+          if (!remoteListEventWarned) {
+            remoteListEventWarned = true;
+            console.warn(
+              `[IpcMiddleware] REMOTE branch list event received in local-only mode; dropped. commandId=${payload.commandId}`
+            );
+          }
+          return;
+        }
         if (payload.event.tag === LoreEventTag.BRANCH_LIST_ENTRY) {
           const entry = payload.event.data;
           storeApi.dispatch(loreBranchListEntry(entry));
-
-          if (entry.isCurrent && !currentBranchCommandId) {
-            currentBranchEntrySeen = true;
-            pendingCurrentBranchFetch = true;
-            storeApi.dispatch(
-              revisionHistoryRequested({
-                branchId: entry.id,
-                onlyLocal: entry.location === LoreBranchLocation.LOCAL,
-                onlyRemote: entry.location === LoreBranchLocation.REMOTE,
-                length:
-                  configuredRevisionBatchSize ?? INITIAL_LOAD_REVISION_COUNT,
-                onlyBranch: false,
-              })
-            );
-            pendingCurrentBranchFetch = false;
-          } else if (configuredRevisionBatchSize !== null) {
-            storeApi.dispatch(
-              revisionHistoryRequested({
-                branchId: entry.id,
-                onlyLocal: entry.location === LoreBranchLocation.LOCAL,
-                onlyRemote: entry.location === LoreBranchLocation.REMOTE,
-                length: configuredRevisionBatchSize,
-                onlyBranch: true,
-              })
-            );
-          } else {
-            const datedEntryWalk: RevisionHistoryPayload = {
-              branchId: entry.id,
-              onlyLocal: entry.location === LoreBranchLocation.LOCAL,
-              onlyRemote: entry.location === LoreBranchLocation.REMOTE,
-              length: DATED_FETCH_CAP,
-            };
-            if (awaitingCurrentBranchCutoff) {
-              heldWalkQueue.hold(datedEntryWalk, false);
-            } else {
-              storeApi.dispatch(
-                revisionHistoryRequested(boundWalk(datedEntryWalk, cutoffDate))
-              );
-            }
-          }
+          dispatchInitialCopyWalk(entry.id, entry.location, entry.isCurrent);
         }
         if (payload.event.tag === LoreEventTag.BRANCH_LIST_END) {
           branchListEndsSeen.add(payload.event.data.location);
+          const localOnlyMode = isLocalOnly();
           const bothEndsSeen =
             branchListEndsSeen.has(LoreBranchLocation.LOCAL) &&
-            branchListEndsSeen.has(LoreBranchLocation.REMOTE);
-          const isSecondEnd = !remoteArchiveDetectionTriggered && bothEndsSeen;
+            (localOnlyMode ||
+              branchListEndsSeen.has(LoreBranchLocation.REMOTE));
+          const isSecondEnd =
+            !localOnlyMode && !remoteArchiveDetectionTriggered && bothEndsSeen;
           if (bothEndsSeen) recordBranchListEnded();
           if (
             bothEndsSeen &&
@@ -644,6 +706,7 @@ export const createIPCMiddleware =
             releaseHeldWalks();
           }
 
+          if (localOnlyMode) localOnly.onLocalListEnd();
           // Seed pending state before loreBranchListEnd dispatch, else the overlay gate opens for one tick.
           const path3Candidates: string[] = [];
           if (isSecondEnd) {
@@ -669,7 +732,7 @@ export const createIPCMiddleware =
           storeApi.dispatch(loreBranchListEnd(payload.event.data));
 
           // Path 2 re-runs on every END once both streams have landed (idempotent, unlike Path 3's one-shot gate above).
-          if (bothEndsSeen) {
+          if (bothEndsSeen && !localOnlyMode) {
             const endState = storeApi.getState();
             const activeBranchIdSet = new Set<string>([
               ...endState.branchesSlice.list.local.map((b) => b.id),
@@ -703,7 +766,11 @@ export const createIPCMiddleware =
           }
         }
         if (payload.event.tag === LoreEventTag.BRANCH_INFO) {
-          handleBranchInfoReply(payload.commandId, payload.event.data);
+          if (isLocalOnly()) {
+            localOnly.onReply(payload.commandId, payload.event.data);
+          } else {
+            handleBranchInfoReply(payload.commandId, payload.event.data);
+          }
         }
         if (payload.event.tag === LoreEventTag.REVISION_INFO) {
           if (
@@ -728,6 +795,14 @@ export const createIPCMiddleware =
           payload.event.tag === LoreEventTag.COMPLETE ||
           payload.event.tag === LoreEventTag.ERROR
         ) {
+          if (isLocalOnly()) {
+            localOnly.onTerminal(
+              payload.commandId,
+              payload.event.tag === LoreEventTag.ERROR
+                ? payload.event.data.errorType
+                : undefined
+            );
+          }
           const path3BranchId = path3BranchInfoCommandIds.get(
             payload.commandId
           );
@@ -856,11 +931,14 @@ export const createIPCMiddleware =
               if (typeof candidate === "string" && candidate.length > 0) {
                 if (
                   !isListedBranch(storeApi.getState(), candidate) &&
-                  !branchesWithKnownCategory.has(candidate) &&
-                  !pendingBranchInfoRequests.has(candidate)
+                  !branchesWithKnownCategory.has(candidate)
                 ) {
-                  detectionBranchInfoIds.add(candidate);
-                  storeApi.dispatch(branchInfoRequested(candidate));
+                  if (isLocalOnly()) {
+                    localOnly.resolve(candidate, "list");
+                  } else if (!pendingBranchInfoRequests.has(candidate)) {
+                    detectionBranchInfoIds.add(candidate);
+                    storeApi.dispatch(branchInfoRequested(candidate));
+                  }
                 }
               }
             }
@@ -1111,6 +1189,15 @@ export const createIPCMiddleware =
           parentResolutionBatches.flush();
         }
 
+        if (
+          platformEvent.tagName === PlatformEventTag.BRANCH_CREATED ||
+          platformEvent.tagName === PlatformEventTag.BRANCH_COMMITTED ||
+          platformEvent.tagName === PlatformEventTag.BRANCH_PUSHED ||
+          platformEvent.tagName === PlatformEventTag.BRANCH_DELETED
+        ) {
+          localOnly.markStale(platformEvent.data.branchId);
+        }
+
         const handler =
           platformEvent.tagName === PlatformEventTag.FOCUS_REVISION
             ? handleFocusRevision
@@ -1181,12 +1268,31 @@ export const createIPCMiddleware =
         pendingBranchInfoRequests.delete(action.payload);
         remoteArchiveDetectionIds.delete(action.payload);
         archiveResolutionPendingIds.delete(action.payload);
+        localOnly.cancel(action.payload);
+      }
+
+      if (archivedBranchCleared.match(action)) {
+        localOnly.markStale(action.payload);
+      }
+
+      if (unlistedBranchResolveRequested.match(action)) {
+        localOnly.resolve(action.payload.branchId, action.payload.source);
+      }
+
+      if (localOnlyBranchInfoRequested.match(action)) {
+        const { branchId, purpose, markerForced, entry } = action.payload;
+        localOnly.requestInfo(
+          branchId,
+          purpose,
+          entry ? { markerForced: !!markerForced, entry } : undefined
+        );
       }
 
       if (cancelPendingBranchInfo.match(action)) {
         pendingBranchInfoRequests.delete(action.payload);
         remoteArchiveDetectionIds.delete(action.payload);
         archiveResolutionPendingIds.delete(action.payload);
+        localOnly.cancel(action.payload);
       }
 
       if (setGraphVisibility.match(action) && action.payload) {
@@ -1207,6 +1313,8 @@ export const createIPCMiddleware =
         path3BranchInfoCommandIds.clear();
         archiveResolutionCommandIds.clear();
         branchListEndsSeen.clear();
+        remoteListEventWarned = false;
+        localOnly.reset();
         remoteArchiveDetectionTriggered = false;
         pendingRestoreBranchIds.clear();
         archiveResolutionPendingIds.clear();
@@ -1253,7 +1361,13 @@ export const createIPCMiddleware =
         );
         resetRevisionFetchTelemetry();
         const commandId = correlationId();
-        ipcProvider.send(commandId, LoreCommands.BRANCH_LIST);
+        if (action.payload?.remoteBranchesEnabled === false) {
+          ipcProvider.send(commandId, LoreCommands.BRANCH_LIST, {
+            Local: true,
+          });
+        } else {
+          ipcProvider.send(commandId, LoreCommands.BRANCH_LIST);
+        }
       } else if (branchInfoRequested.match(action)) {
         const branchId = action.payload;
         pendingBranchInfoRequests.add(branchId);
@@ -1427,7 +1541,14 @@ export const createIPCMiddleware =
           ...revealedArchivedBranchIds.flatMap((id) => {
             const copy = archivedBranches[id];
             return copy && !isEmptyArchivedBranch(copy)
-              ? [{ copy, location: LoreBranchLocation.REMOTE }]
+              ? [
+                  {
+                    copy,
+                    location: isLocalOnly()
+                      ? copy.location
+                      : LoreBranchLocation.REMOTE,
+                  },
+                ]
               : [];
           }),
         ];

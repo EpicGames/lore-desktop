@@ -8,6 +8,7 @@ import {
   deleteBranch,
   loreBranchInfo,
   loreBranchListEntry,
+  branchCopyConfirmed,
 } from "./branchesSlice";
 import { isEmptyOrZeros } from "../../utils/isEmptyOrZeros";
 import {
@@ -78,6 +79,7 @@ export interface IInitialStateType {
     [LoreLocation.REMOTE]: boolean;
   };
   remoteArchiveDetectionPending: Record<string, true>;
+  remoteListExpected?: boolean;
   // Keyed `${location}:${branchId}` — fetches are per location, not per branch.
   branchRefreshPending: Record<string, true>;
   branchRefreshTotal: number;
@@ -356,7 +358,10 @@ const revisionsSlice = createSlice({
       .addMatcher(remoteArchiveDetectionResolved.match, (state, action) => {
         delete state.remoteArchiveDetectionPending[action.payload];
       })
-      .addMatcher(branchListRequested.match, (state) => {
+      .addMatcher(branchListRequested.match, (state, action) => {
+        if (action.payload?.remoteBranchesEnabled !== undefined) {
+          state.remoteListExpected = action.payload.remoteBranchesEnabled;
+        }
         state.branchPulse = null;
         state.list = { local: {}, remote: {} };
         state.revisionsLoaded = { local: {}, remote: {} };
@@ -379,6 +384,9 @@ const revisionsSlice = createSlice({
             ? "local"
             : "remote";
         state.branchListEndedLocations[location] = true;
+        if (location === "local" && state.remoteListExpected === false) {
+          state.branchListEndedLocations.remote = true;
+        }
       })
       .addMatcher(cancelPendingBranchInfo.match, (state, action) => {
         delete state.remoteArchiveDetectionPending[action.payload];
@@ -399,6 +407,14 @@ const revisionsSlice = createSlice({
           location === LoreBranchLocation.LOCAL ? "local" : "remote";
         if (state.revisionsLoaded[locationString][id] === undefined) {
           state.revisionsLoaded[locationString][id] = false;
+        }
+      })
+      .addMatcher(branchCopyConfirmed.match, (state, action) => {
+        const { entry, loaded } = action.payload;
+        const locationString =
+          entry.location === LoreBranchLocation.LOCAL ? "local" : "remote";
+        if (state.revisionsLoaded[locationString][entry.id] === undefined) {
+          state.revisionsLoaded[locationString][entry.id] = loaded;
         }
       })
       .addMatcher(loreBranchInfo.match, (state, action) => {

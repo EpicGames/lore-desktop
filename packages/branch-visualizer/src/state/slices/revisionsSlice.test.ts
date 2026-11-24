@@ -7,6 +7,7 @@ import {
   deleteBranch,
   loreBranchInfo,
   loreBranchListEntry,
+  branchCopyConfirmed,
 } from "./branchesSlice";
 import revisionsSlice, {
   branchRefreshFailed,
@@ -36,6 +37,7 @@ import { sliceTester } from "../../utils/sliceTester";
 import {
   branchListRequested,
   cancelPendingBranchInfo,
+  loreBranchListEnd,
   remoteArchiveDetectionResolved,
   remoteArchiveDetectionStarted,
 } from "../actions/branchList";
@@ -1481,5 +1483,83 @@ describe("revisionsSlice", () => {
       expect(result.parentFetchPending).toEqual({});
       expect(result.parentFetchTotal).toBe(0);
     });
+  });
+});
+
+describe("remoteListExpected", () => {
+  const reduce = revisionsSlice;
+
+  it("stays unset without the payload key, so existing state stays both-lists, and reads the key otherwise", () => {
+    expect(
+      reduce(initialState, { type: branchListRequested.type })
+        .remoteListExpected
+    ).toBeUndefined();
+    expect(
+      reduce(initialState, branchListRequested({ revisionBatchSize: 5 }))
+        .remoteListExpected
+    ).toBeUndefined();
+    expect(
+      reduce(
+        initialState,
+        branchListRequested({ remoteBranchesEnabled: false })
+      ).remoteListExpected
+    ).toBe(false);
+    expect(
+      reduce(initialState, branchListRequested({ remoteBranchesEnabled: true }))
+        .remoteListExpected
+    ).toBe(true);
+  });
+
+  it("marks the remote end seen on LOCAL END when no remote list is expected", () => {
+    const localOnly = reduce(
+      initialState,
+      branchListRequested({ remoteBranchesEnabled: false })
+    );
+    const ended = reduce(
+      localOnly,
+      loreBranchListEnd({ location: LoreBranchLocation.LOCAL, count: 1 })
+    );
+    expect(ended.branchListEndedLocations).toEqual({
+      local: true,
+      remote: true,
+    });
+
+    const bothLists = reduce(initialState, branchListRequested());
+    const localEnded = reduce(
+      bothLists,
+      loreBranchListEnd({ location: LoreBranchLocation.LOCAL, count: 1 })
+    );
+    expect(localEnded.branchListEndedLocations).toEqual({
+      local: true,
+      remote: false,
+    });
+  });
+});
+
+describe("branchCopyConfirmed in revisionsSlice", () => {
+  it("sets the loaded flag only when the copy has none yet", () => {
+    const entry = {
+      location: LoreBranchLocation.REMOTE,
+      id: "b1",
+      name: "b1",
+      category: "default",
+      latest: "r1",
+      stack: [],
+      creator: "u1",
+      created: 1,
+      isCurrent: false,
+      archived: false,
+    };
+    const first = revisionsSlice(
+      initialState,
+      branchCopyConfirmed({ entry, loaded: true })
+    );
+    expect(first.revisionsLoaded.remote.b1).toBe(true);
+    const second = revisionsSlice(
+      first,
+      branchCopyConfirmed({ entry, loaded: false })
+    );
+    expect(second.revisionsLoaded.remote.b1).toBe(true);
+    expect(second.revisionsLoaded.local.b1).toBeUndefined();
   });
 });

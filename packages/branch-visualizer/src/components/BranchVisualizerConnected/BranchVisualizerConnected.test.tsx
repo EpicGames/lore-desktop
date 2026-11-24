@@ -10,6 +10,8 @@ import { Provider } from "react-redux";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { BranchVisualizerConnected } from "./BranchVisualizerConnected";
+import { branchListRequested } from "../../state/actions/branchList";
+import { initStore } from "../../state/actions/initStore";
 import { setSelection } from "../../state/slices/revisionsSlice";
 import { rootReducer } from "../../state/store";
 
@@ -126,5 +128,73 @@ describe("BranchVisualizerConnected background click", () => {
     clickBackground();
 
     expect(onRevisionSelected).not.toHaveBeenCalled();
+  });
+});
+
+describe("BranchVisualizerConnected remoteBranchesEnabled", () => {
+  const renderWithRecorder = (mode?: boolean | "pending") => {
+    const actions: Array<{ type: string; payload?: unknown }> = [];
+    const store = configureStore({
+      reducer: rootReducer,
+      middleware: (getDefault) =>
+        getDefault().concat(
+          () => (next: (a: unknown) => unknown) => (action: unknown) => {
+            actions.push(action as { type: string; payload?: unknown });
+            return next(action);
+          }
+        ),
+    });
+    const view = render(
+      <Provider store={store}>
+        <BranchVisualizerConnected remoteBranchesEnabled={mode} />
+      </Provider>
+    );
+    const rerender = (next?: boolean | "pending") =>
+      view.rerender(
+        <Provider store={store}>
+          <BranchVisualizerConnected remoteBranchesEnabled={next} />
+        </Provider>
+      );
+    const listRequests = () =>
+      actions.filter((a) => a.type === branchListRequested.type);
+    const count = (type: string) =>
+      actions.filter((a) => a.type === type).length;
+    return { rerender, listRequests, count };
+  };
+
+  it("requests both lists by default", () => {
+    const { listRequests } = renderWithRecorder();
+    expect(listRequests().map((a) => a.payload)).toEqual([
+      { remoteBranchesEnabled: true },
+    ]);
+  });
+
+  it("holds the list request while pending, sends it once settled, and latches the first value", () => {
+    const { rerender, listRequests, count } = renderWithRecorder("pending");
+    expect(listRequests()).toHaveLength(0);
+    expect(count(initStore.type)).toBe(1);
+
+    rerender(false);
+    expect(listRequests().map((a) => a.payload)).toEqual([
+      { remoteBranchesEnabled: false },
+    ]);
+    expect(count(initStore.type)).toBe(1);
+
+    rerender(true);
+    rerender("pending");
+    expect(listRequests()).toHaveLength(1);
+  });
+
+  it("warns once when a different boolean arrives after the latch", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { rerender } = renderWithRecorder(false);
+    rerender(true);
+    rerender(true);
+    rerender(false);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0][0]).toContain(
+      "remoteBranchesEnabled changed to true"
+    );
+    warn.mockRestore();
   });
 });

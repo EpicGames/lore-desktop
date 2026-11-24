@@ -66,6 +66,7 @@ const logRevisionSelected: RevisionSelectedHandler = (selection) => {
 const AppRoot = () => {
   const dispatch = useAppDispatch();
   const [reuseLanes, setReuseLanes] = useState(false);
+  const [remoteBranchesEnabled, setRemoteBranchesEnabled] = useState(true);
   const revealedArchivedBranchIds = useAppSelector(
     (state) => state.branchesSlice.revealedArchivedBranchIds
   );
@@ -87,10 +88,10 @@ const AppRoot = () => {
       }
       dispatch(initStore());
       dispatch(currentUserInfoRequested());
-      dispatch(branchListRequested());
+      dispatch(branchListRequested({ remoteBranchesEnabled }));
       dispatch(revisionInfoRequested({ isCurrentRevision: true }));
     },
-    [dispatch, revealedArchivedBranchIds]
+    [dispatch, revealedArchivedBranchIds, remoteBranchesEnabled]
   );
 
   const handleScriptedPan = useCallback(() => {
@@ -122,6 +123,14 @@ const AppRoot = () => {
           />{" "}
           reuseLanes
         </label>
+        <label>
+          <input
+            type="checkbox"
+            checked={remoteBranchesEnabled}
+            onChange={(event) => setRemoteBranchesEnabled(event.target.checked)}
+          />{" "}
+          remoteBranches
+        </label>
         <Button onClick={handleScriptedPan}>Scripted pan</Button>
         <BranchStateControls />
       </div>
@@ -139,8 +148,10 @@ const AppRoot = () => {
         )}
       >
         <BranchVisualizer
+          key={String(remoteBranchesEnabled)}
           telemetryEnabled
           reuseLanes={reuseLanes}
+          remoteBranchesEnabled={remoteBranchesEnabled}
           onSwitchBranchRequest={switchToBranch}
           onRevisionSelected={logRevisionSelected}
           onMenuTrigger={renderDevMenu}

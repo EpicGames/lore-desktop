@@ -24,6 +24,8 @@ import {
   branchArchiveResolutionPending,
   branchMarkedRestorationPending,
   cancelPendingBranchInfo,
+  loreBranchListEnd,
+  remoteArchiveDetectionStarted,
   revisionInfoRequested,
 } from "../actions/branchList";
 import { progressiveLoadRequested } from "../actions/progressiveLoad";
@@ -7449,5 +7451,126 @@ describe("ipcMiddleware", () => {
 
       expect(revisionHistoryRequests()).toHaveLength(0);
     });
+  });
+});
+
+describe("local-only list mode", () => {
+  let storeMock: Pick<Store, "dispatch" | "getState">;
+  let dispatchMock: ReturnType<typeof vi.fn>;
+  let ipcProvider: ReturnType<typeof createMockIpcProvider>;
+  let mockedState: ReturnType<typeof createMockState>;
+
+  const localEntry = {
+    location: LoreBranchLocation.LOCAL,
+    id: "branch-1",
+    name: "branch-1",
+    category: "default",
+    latest: "rev-1",
+    stack: [],
+    creator: "user-1",
+    created: 1700000000,
+    isCurrent: false,
+  };
+
+  beforeEach(() => {
+    vi.resetAllMocks();
+    dispatchMock = vi.fn();
+    mockedState = createMockState();
+    storeMock = { dispatch: dispatchMock, getState: () => mockedState };
+    ipcProvider = createMockIpcProvider();
+    const resetMiddleware = createIPCMiddleware(ipcProvider)(storeMock)(
+      vi.fn()
+    );
+    void resetMiddleware(branchListRequested());
+    ipcProvider.sendCalls.length = 0;
+  });
+
+  afterEach(() => {
+    vi.resetAllMocks();
+  });
+
+  const setLocalOnly = () => {
+    mockedState.revisionsSlice = {
+      ...(mockedState.revisionsSlice as Record<string, unknown>),
+      remoteListExpected: false,
+      branchListEndedLocations: { local: false, remote: false },
+    };
+  };
+
+  it("sends BRANCH_LIST with Local when remote branches are disabled and without args otherwise", () => {
+    const middleware = createIPCMiddleware(ipcProvider)(storeMock)(vi.fn());
+
+    void middleware(branchListRequested({ remoteBranchesEnabled: false }));
+    void middleware(branchListRequested({ remoteBranchesEnabled: true }));
+    void middleware(branchListRequested());
+
+    expect(ipcProvider.sendCalls.map((c) => c.args)).toEqual([
+      { Local: true },
+      undefined,
+      undefined,
+    ]);
+  });
+
+  it("drops REMOTE list events with one warning and treats LOCAL END as the last end", () => {
+    setLocalOnly();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    createIPCMiddleware(ipcProvider)(storeMock)(vi.fn());
+
+    ipcProvider.triggerCallback(
+      createLorePayload("cmd-1", LoreEventTag.BRANCH_LIST_ENTRY, {
+        ...localEntry,
+        location: LoreBranchLocation.REMOTE,
+      })
+    );
+    ipcProvider.triggerCallback(
+      createLorePayload("cmd-1", LoreEventTag.BRANCH_LIST_END, {
+        location: LoreBranchLocation.REMOTE,
+        count: 1,
+      })
+    );
+    expect(dispatchMock).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledTimes(1);
+
+    ipcProvider.triggerCallback(
+      createLorePayload("cmd-1", LoreEventTag.BRANCH_LIST_ENTRY, localEntry)
+    );
+    ipcProvider.triggerCallback(
+      createLorePayload("cmd-1", LoreEventTag.BRANCH_LIST_END, {
+        location: LoreBranchLocation.LOCAL,
+        count: 1,
+      })
+    );
+
+    const types = dispatchMock.mock.calls.map(([a]) => a.type);
+    expect(types).toContain("branchesSlice/loreBranchListEntry");
+    expect(types).toContain(loreBranchListEnd.type);
+    expect(types).not.toContain(remoteArchiveDetectionStarted.type);
+    expect(types).not.toContain(branchInfoRequested.type);
+  });
+
+  it("keeps both-lists mode waiting for the REMOTE END", () => {
+    createIPCMiddleware(ipcProvider)(storeMock)(vi.fn());
+    mockedState.branchesSlice = {
+      ...(mockedState.branchesSlice as Record<string, unknown>),
+      list: { local: [localEntry], remote: [] },
+    };
+
+    ipcProvider.triggerCallback(
+      createLorePayload("cmd-1", LoreEventTag.BRANCH_LIST_END, {
+        location: LoreBranchLocation.LOCAL,
+        count: 1,
+      })
+    );
+    let types = dispatchMock.mock.calls.map(([a]) => a.type);
+    expect(types).not.toContain(remoteArchiveDetectionStarted.type);
+
+    ipcProvider.triggerCallback(
+      createLorePayload("cmd-1", LoreEventTag.BRANCH_LIST_END, {
+        location: LoreBranchLocation.REMOTE,
+        count: 0,
+      })
+    );
+    types = dispatchMock.mock.calls.map(([a]) => a.type);
+    expect(types).toContain(remoteArchiveDetectionStarted.type);
   });
 });

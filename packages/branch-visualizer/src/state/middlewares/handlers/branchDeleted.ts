@@ -8,11 +8,13 @@ import {
   branchCategoryResolved,
   branchInfoRequested,
   cancelPendingBranchInfo,
+  localOnlyBranchInfoRequested,
 } from "../../actions/branchList";
 import {
   archivedBranchInfoReceived,
   deleteBranch,
 } from "../../slices/branchesSlice";
+import { isLocalOnlyMode } from "../localOnlyBranchInfo";
 
 import type { PlatformEventHandler } from "./types";
 import type { PlatformEvent } from "../../../types/platformEvents";
@@ -71,6 +73,18 @@ export const handleBranchDeleted: PlatformEventHandler = (event, storeApi) => {
       Object.values(state.revisionsSlice.parentResolutionRevisions).some(
         isMergeReferenceToDeleted
       ));
+
+  if (isLocalOnlyMode(state)) {
+    storeApi.dispatch(
+      localOnlyBranchInfoRequested({
+        branchId,
+        purpose: "archiveResolution",
+        markerForced: hasChildren || hasMergeReference,
+        entry,
+      })
+    );
+    return;
+  }
 
   if (hasChildren || hasMergeReference) {
     storeApi.dispatch(archivedBranchInfoReceived(entry));

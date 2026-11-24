@@ -119,12 +119,15 @@ const methodsMap: {
     args: string
   ) => void;
 } = {
-  [SupportedLoreMethodNames.LORE_BRANCH_LIST]: (correlationId: string) => {
+  [SupportedLoreMethodNames.LORE_BRANCH_LIST]: (
+    correlationId: string,
+    args: string
+  ) => {
     const delay = MOCK_DELAYS.BRANCH_LIST;
     if (delay > 0) {
-      setTimeout(() => handleLoreBranchList(correlationId), delay);
+      setTimeout(() => handleLoreBranchList(correlationId, args), delay);
     } else {
-      handleLoreBranchList(correlationId);
+      handleLoreBranchList(correlationId, args);
     }
   },
   [SupportedLoreMethodNames.LORE_REVISION_HISTORY]: (

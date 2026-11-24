@@ -15,6 +15,7 @@ import branchesSlice, {
   visibleArchivedBranchesReceived,
   archivedBranchCleared,
   hiddenArchivedParentRegistered,
+  branchCopyConfirmed,
 } from "./branchesSlice";
 import { BranchCategory } from "../../types/types";
 import { sliceTester } from "../../utils/sliceTester";
@@ -1345,5 +1346,70 @@ describe("branchesSlice", () => {
         initialState
       );
     });
+  });
+});
+
+describe("branchCopyConfirmed", () => {
+  const confirmed = (overrides: Partial<LoreBranchListEntryEventData> = {}) =>
+    branchCopyConfirmed({
+      entry: {
+        location: LoreBranchLocation.REMOTE,
+        id: "b1",
+        name: "b1",
+        category: "default",
+        latest: "r1",
+        stack: [],
+        creator: "u1",
+        created: 1,
+        isCurrent: false,
+        archived: false,
+        ...overrides,
+      },
+      loaded: false,
+    });
+
+  it("upserts the copy in its location and never touches archived state", () => {
+    const withArchived: IInitialStateType = {
+      ...initialState,
+      archivedBranches: {
+        b1: {
+          location: LoreBranchLocation.REMOTE,
+          id: "b1",
+          name: "b1",
+          category: "default",
+          latest: "r0",
+          stack: [],
+          creator: "u1",
+          created: 1,
+          isCurrent: false,
+          archived: true,
+        },
+      },
+    };
+    const once = branchesSlice(withArchived, confirmed());
+    const twice = branchesSlice(once, confirmed({ latest: "r2" }));
+    expect(twice.list.remote.map((b) => b.latest)).toEqual(["r2"]);
+    expect(twice.list.local).toEqual([]);
+    expect(twice.archivedBranches.b1).toBe(withArchived.archivedBranches.b1);
+  });
+
+  it("drops a pending visible id for REMOTE and personal copies only", () => {
+    const pending: IInitialStateType = {
+      ...initialState,
+      pendingVisibleArchivedBranchIds: ["b1"],
+    };
+    expect(
+      branchesSlice(pending, confirmed()).pendingVisibleArchivedBranchIds
+    ).toEqual([]);
+    expect(
+      branchesSlice(
+        pending,
+        confirmed({ location: LoreBranchLocation.LOCAL, category: "personal" })
+      ).pendingVisibleArchivedBranchIds
+    ).toEqual([]);
+    expect(
+      branchesSlice(pending, confirmed({ location: LoreBranchLocation.LOCAL }))
+        .pendingVisibleArchivedBranchIds
+    ).toEqual(["b1"]);
   });
 });

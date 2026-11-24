@@ -81,6 +81,7 @@ describe("index exports", () => {
       | "menuBoundingElement"
       | "telemetryEnabled"
       | "revisionBatchSize"
+      | "remoteBranchesEnabled"
       | "reuseLanes"
     >();
     expectTypeOf<keyof IRevisionNode>().toEqualTypeOf<

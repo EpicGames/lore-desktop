@@ -6,10 +6,13 @@ import { LoreBranchLocation } from "@lore-vcs/sdk/types/enums";
 import { PlatformEventTag } from "../../../types/platformEvents";
 import {
   branchInfoRequested,
+  localOnlyBranchInfoRequested,
   revisionInfoRequested,
+  unlistedBranchResolveRequested,
 } from "../../actions/branchList";
 import { revisionHistoryRequested } from "../../actions/revisionHistory";
 import { branchRefreshStarted } from "../../slices/revisionsSlice";
+import { isLocalOnlyMode } from "../localOnlyBranchInfo";
 
 import type { PlatformEventHandler } from "./types";
 import type { PlatformEvent } from "../../../types/platformEvents";
@@ -32,8 +35,22 @@ export const handleBranchCommitted: PlatformEventHandler = (
     return;
   }
 
-  storeApi.dispatch(branchInfoRequested(branchId));
-
+  if (isLocalOnlyMode(state)) {
+    const isKnown =
+      isActive || !!state.branchesSlice.archivedBranches[branchId];
+    if (!isKnown) {
+      storeApi.dispatch(
+        unlistedBranchResolveRequested({ branchId, source: "notify" })
+      );
+      storeApi.dispatch(revisionInfoRequested({ isCurrentRevision: true }));
+      return;
+    }
+    storeApi.dispatch(
+      localOnlyBranchInfoRequested({ branchId, purpose: "refreshCommit" })
+    );
+  } else {
+    storeApi.dispatch(branchInfoRequested(branchId));
+  }
   storeApi.dispatch(
     branchRefreshStarted({ branchId, location: LoreBranchLocation.LOCAL })
   );

@@ -8,8 +8,9 @@ import { send, sendComplete, sendEnd, sendPlatformEvent } from "./mockBridge";
 import { PlatformEventTag } from "../../types/platformEvents";
 import { correlationId } from "../../utils/correlationId";
 
-export const handleLoreBranchList = (commandId: string) => {
+export const handleLoreBranchList = (commandId: string, args = "") => {
   const { branches: mockBranches } = getActiveFixture();
+  const localOnly = !!(JSON.parse(args || "{}") as { Local?: boolean }).Local;
   const syncedArchived = Object.values(mockBranches).find(
     (branch) => branch.isArchived && branch.isCurrent
   );
@@ -54,6 +55,11 @@ export const handleLoreBranchList = (commandId: string) => {
   });
   sendComplete(commandId);
   sendEnd(commandId);
+
+  if (localOnly) {
+    sendSyncedArchivedSwitch(syncedArchived);
+    return;
+  }
 
   // Remote branches
   send(commandId, {
@@ -100,14 +106,21 @@ export const handleLoreBranchList = (commandId: string) => {
   sendComplete(commandId);
   sendEnd(commandId);
 
-  if (syncedArchived) {
-    sendPlatformEvent(correlationId(), {
-      tagName: PlatformEventTag.BRANCH_SWITCHED,
-      data: {
-        branchId: syncedArchived.id,
-        revisionId:
-          syncedArchived.currentRevisionOverride || syncedArchived.latest,
-      },
-    });
-  }
+  sendSyncedArchivedSwitch(syncedArchived);
+};
+
+const sendSyncedArchivedSwitch = (
+  syncedArchived:
+    | ReturnType<typeof getActiveFixture>["branches"][string]
+    | undefined
+) => {
+  if (!syncedArchived) return;
+  sendPlatformEvent(correlationId(), {
+    tagName: PlatformEventTag.BRANCH_SWITCHED,
+    data: {
+      branchId: syncedArchived.id,
+      revisionId:
+        syncedArchived.currentRevisionOverride || syncedArchived.latest,
+    },
+  });
 };

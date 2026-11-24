@@ -4,11 +4,16 @@
 import throttle from "lodash/throttle";
 
 import { PlatformEventTag } from "../../../types/platformEvents";
-import { branchInfoRequested } from "../../actions/branchList";
+import {
+  branchInfoRequested,
+  unlistedBranchResolveRequested,
+} from "../../actions/branchList";
 import { selectKnownBranchById } from "../../selectors/selectBranches";
 import { selectCurrentBranchRevisionsLoaded } from "../../selectors/selectCurrentBranchRevisionsLoaded";
 import { selectRevisionsById } from "../../selectors/selectRevisions";
+import { revealArchivedBranches } from "../../slices/branchesSlice";
 import { setFocusTarget, setPendingFocus } from "../../slices/revisionsSlice";
+import { isLocalOnlyMode } from "../localOnlyBranchInfo";
 
 import type { PlatformEventHandler } from "./types";
 import type { PlatformEvent } from "../../../types/platformEvents";
@@ -42,6 +47,16 @@ const handleFocusRevisionImpl: PlatformEventHandler = (event, storeApi) => {
     storeApi.dispatch(setPendingFocus({ revisionId, branchId }));
   }
 
+  if (isLocalOnlyMode(state)) {
+    if (state.branchesSlice.archivedBranches[branchId]) {
+      storeApi.dispatch(revealArchivedBranches({ branchIds: [branchId] }));
+    } else if (!selectKnownBranchById(state, branchId)) {
+      storeApi.dispatch(
+        unlistedBranchResolveRequested({ branchId, source: "target" })
+      );
+    }
+    return;
+  }
   if (!selectKnownBranchById(state, branchId)) {
     storeApi.dispatch(branchInfoRequested(branchId));
   }

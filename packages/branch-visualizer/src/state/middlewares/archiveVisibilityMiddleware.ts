@@ -1,6 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
+import { LoreBranchLocation } from "@lore-vcs/sdk/types/enums";
+
+import { isLocalOnlyMode } from "./localOnlyBranchInfo";
 import { isEmptyArchivedBranch } from "../../utils/isEmptyArchivedBranch";
 import { archivedBranchesVisibilityChanged } from "../actions/archiveVisibility";
 import { revisionHistoryRequested } from "../actions/revisionHistory";
@@ -57,11 +60,14 @@ export const createArchiveVisibilityMiddleware =
       for (const branchId of shown) {
         const meta = archivedBranches[branchId];
         if (!meta || isEmptyArchivedBranch(meta)) continue;
+        const walkLocal =
+          isLocalOnlyMode(storeApi.getState()) &&
+          meta.location === LoreBranchLocation.LOCAL;
         storeApi.dispatch(
           revisionHistoryRequested({
             branchId,
             revisionId: meta.latest,
-            onlyRemote: true,
+            ...(walkLocal ? { onlyLocal: true } : { onlyRemote: true }),
           })
         );
       }

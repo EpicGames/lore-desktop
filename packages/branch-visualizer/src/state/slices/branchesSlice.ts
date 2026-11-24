@@ -168,6 +168,35 @@ const branchesSlice = createSlice({
       state.list.local = state.list.local.filter((b) => b.id !== branchId);
       state.list.remote = state.list.remote.filter((b) => b.id !== branchId);
     },
+    branchCopyConfirmed: (
+      state,
+      action: PayloadAction<{
+        entry: LoreBranchListEntryEventData;
+        loaded: boolean;
+      }>
+    ) => {
+      const entry = {
+        ...action.payload.entry,
+        stack: action.payload.entry.stack ?? [],
+      };
+      const location =
+        entry.location === LoreBranchLocation.LOCAL ? "local" : "remote";
+      const existingIndex = state.list[location].findIndex(
+        (b) => b.id === entry.id
+      );
+      if (existingIndex >= 0) {
+        state.list[location][existingIndex] = entry;
+      } else {
+        state.list[location].push(entry);
+      }
+      if (
+        (location === "remote" || isPersonal(entry)) &&
+        state.pendingVisibleArchivedBranchIds.includes(entry.id)
+      ) {
+        state.pendingVisibleArchivedBranchIds =
+          state.pendingVisibleArchivedBranchIds.filter((id) => id !== entry.id);
+      }
+    },
     archivedBranchInfoReceived: (
       state,
       action: PayloadAction<LoreBranchListEntryEventData>
@@ -284,6 +313,7 @@ export const {
   setCurrentBranchId,
   loreBranchInfo,
   deleteBranch,
+  branchCopyConfirmed,
   archivedBranchInfoReceived,
   archivedBranchCleared,
   hiddenArchivedParentRegistered,

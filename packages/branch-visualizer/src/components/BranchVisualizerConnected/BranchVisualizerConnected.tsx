@@ -67,6 +67,7 @@ export interface IBranchVisualizerProps {
   telemetryEnabled?: boolean;
   // Sizes the initial per-branch revision-history fetch; omitted keeps library defaults.
   revisionBatchSize?: number;
+  remoteBranchesEnabled?: boolean | "pending";
   // Lane compaction: branches whose extents do not overlap share a lane, and
   // every child branch sits below its parent. Off keeps one lane per branch.
   reuseLanes?: boolean;
@@ -141,9 +142,29 @@ export const BranchVisualizerConnected = ({
   menuBoundingElement,
   telemetryEnabled = false,
   revisionBatchSize,
+  remoteBranchesEnabled = true,
   reuseLanes = false,
 }: IBranchVisualizerProps = {}) => {
   const dispatch = useAppDispatch();
+  const latchedRemoteBranchesEnabled = useRef<boolean | null>(null);
+  const warnedIgnoredModeChange = useRef(false);
+  if (
+    latchedRemoteBranchesEnabled.current === null &&
+    remoteBranchesEnabled !== "pending"
+  ) {
+    latchedRemoteBranchesEnabled.current = remoteBranchesEnabled;
+  } else if (
+    latchedRemoteBranchesEnabled.current !== null &&
+    remoteBranchesEnabled !== "pending" &&
+    remoteBranchesEnabled !== latchedRemoteBranchesEnabled.current &&
+    !warnedIgnoredModeChange.current
+  ) {
+    warnedIgnoredModeChange.current = true;
+    console.warn(
+      `[BranchVisualizer] remoteBranchesEnabled changed to ${remoteBranchesEnabled} after the first value ${latchedRemoteBranchesEnabled.current} was latched; the change is ignored for the life of the component.`
+    );
+  }
+  const listMode = latchedRemoteBranchesEnabled.current;
   const store = useAppStore();
   const missingRevisionIdsMap = useAppSelector(selectMissingRevisions);
   const allRevisionsLoaded = useAppSelector(selectAllBranchRevisionsLoaded);
@@ -214,14 +235,19 @@ export const BranchVisualizerConnected = ({
     startConsoleCapture();
     dispatch(initStore());
     dispatch(currentUserInfoRequested());
-    dispatch(
-      revisionBatchSize === undefined
-        ? branchListRequested()
-        : branchListRequested({ revisionBatchSize })
-    );
     dispatch(revisionInfoRequested({ isCurrentRevision: true }));
     return () => stopConsoleCapture();
-  }, [dispatch, revisionBatchSize]);
+  }, [dispatch]);
+
+  useEffect(() => {
+    if (listMode === null) return;
+    dispatch(
+      branchListRequested({
+        ...(revisionBatchSize === undefined ? {} : { revisionBatchSize }),
+        remoteBranchesEnabled: listMode,
+      })
+    );
+  }, [dispatch, listMode, revisionBatchSize]);
 
   // These effect commits are the transitions we time: reveal (current branch in,
   // graph shown) then load complete (every branch in). The telemetry module is
