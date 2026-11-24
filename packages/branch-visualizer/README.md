@@ -5,7 +5,7 @@ React component fed by a host-supplied `IIpcProvider` adapter.
 
 ## Install
 
-The package lives in the Lore Desktop repository under `packages/branch-visualizer` and is consumed as a workspace dependency (`"@lore-vcs/branch-visualizer": "workspace:*"`). It is not published to npm yet.
+The package lives in the Lore Desktop repository under `packages/branch-visualizer` and is consumed as a workspace dependency (`"@lore-vcs/branch-visualizer": "workspace:*"`). It is not published to a public registry.
 
 Peer dependencies:
 

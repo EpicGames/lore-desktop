@@ -4,6 +4,8 @@ All notable changes to `@lore-vcs/branch-visualizer`. The format follows [Keep a
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-11-24
+
 ### Changed
 
 - **Breaking:** Renamed the package from `@ucs/branch-visualizer` to `@lore-vcs/branch-visualizer`; hosts change the dependency name and every import specifier.
