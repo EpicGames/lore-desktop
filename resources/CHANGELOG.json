@@ -1,5 +1,47 @@
 [
   {
+    "version": "0.14.1",
+    "date": "2026-11-23",
+    "items": [
+      "Show a warning banner while Lore waits on a repository lock held by another process",
+      "Show Lore progress for long-running operations",
+      "Keep the archive icon in place when revealing or hiding from it",
+      "Record editor events, actions and in-flight commands in the debug dump",
+      "Keep the branch dropdown's last items above the console panel",
+      "Return focus to the search field after clearing it",
+      "Redact credentials older builds wrote to the app log",
+      "Refuse to delete a registered repository whose path no longer names the admitted folder",
+      "Drop inline script and plugin frames from the renderer CSP",
+      "Run the main window and console view sandboxed",
+      "Set Electron fuses on packaged builds",
+      "Keep missing local clones listed with locate, re-clone and remove actions",
+      "Vertically center the view switcher chevron with the tab label",
+      "Let users leave mid-commit without a misleading prompt",
+      "Bind command ids, cancellation and clone owners to the calling view",
+      "Keep clone and create targets inside a folder the user chose",
+      "Activate a repository root only with main's own authority",
+      "Refuse repository metadata paths in the generic file handlers",
+      "Give each repository load its own private temp root",
+      "Confirm repository deletion in main and move it to the Trash",
+      "Take the Lore API key from LORE_DESKTOP_TOKEN, not the command line",
+      "Cap rendered Markdown and code-block highlighting by size",
+      "Approve drops and replacements in main, bound to the extracted zip",
+      "Bound uasset and image previews by bytes and declared pixels",
+      "Blank the identity token in auth events sent to the renderer",
+      "Remove dotenv and keep code-execution variables out of child processes",
+      "Do not follow a dangling symlink when saving a repository file",
+      "Refuse to write the ignore file through a symlink",
+      "Render only absolute http(s) images in the markdown preview",
+      "Redact credentials from Lore call arguments in the error log",
+      "Read the repository's real default branch instead of assuming \"main\"",
+      "Remove the duplicate bar below the revisions and branches lists, keeping only the toast",
+      "Show the archived_ prefix on the permanent label of a revealed archived branch",
+      "Keep empty menus rendered so they open on the first click",
+      "Use per-repository request cursor",
+      "Keep the root branch label after its branch info refreshes"
+    ]
+  },
+  {
     "version": "0.14.0",
     "date": "2026-11-12",
     "items": [
@@ -128,7 +170,7 @@
     "version": "0.10.101",
     "date": "2026-10-19",
     "items": [
-      "Install plugins from a zip file, and enable, disable or uninstall them from the Plugins screen \u2014 no restart needed for the plugin's main process side",
+      "Install plugins from a zip file, and enable, disable or uninstall them from the Plugins screen — no restart needed for the plugin's main process side",
       "The Branch Visualizer no longer hangs on large histories: the first load fetches recent branches and fills in older lanes afterwards",
       "The Branch Visualizer shows the user who merged a change request as the author of its merge revision",
       "Restore archived branches from the Branch Explorer graph",
@@ -139,7 +181,7 @@
       "Creating a repository right after a fresh install now resolves your personal namespace correctly",
       "Add to Ignore is no longer offered for the .lore metadata folder",
       "Plugin authors: the plugin SDK now ships the `lore-plugin` command to scaffold, build and pack plugins",
-      "Plugin authors: user-installed plugins are now discovered from the app data folder (lore-desktop/plugins) instead of ~/.urc/plugins; nothing is migrated \u2014 reinstall or copy plugins into the new folder. pnpm build:plugins no longer scans the user folder; use lore-plugin build instead."
+      "Plugin authors: user-installed plugins are now discovered from the app data folder (lore-desktop/plugins) instead of ~/.urc/plugins; nothing is migrated — reinstall or copy plugins into the new folder. pnpm build:plugins no longer scans the user folder; use lore-plugin build instead."
     ]
   },
   {
@@ -160,7 +202,7 @@
     "date": "2026-09-23",
     "items": [
       "The Branch Visualizer plugin has more features, and ships as the `@lore-vcs/branch-visualizer` package so it installs like any other plugin",
-      "Signing in again now takes effect everywhere \u2014 a new login no longer leaves background operations using the previous session",
+      "Signing in again now takes effect everywhere — a new login no longer leaves background operations using the previous session",
       "Listing a remote's repositories now recovers when a credential is refused, instead of leaving the list stuck",
       "Plugin authors: the plugin SDK is now published as `@lore-vcs/desktop-plugins-sdk`, with both ESM and CommonJS builds",
       "Plugin authors: the plugin SDK build no longer fails on Windows"
@@ -192,7 +234,7 @@
     "version": "0.9.1",
     "date": "2026-09-01",
     "items": [
-      "Staging a large change set no longer freezes the app \u2014 \"Stage all\", deselect-all and folder toggles now apply in a single step",
+      "Staging a large change set no longer freezes the app — \"Stage all\", deselect-all and folder toggles now apply in a single step",
       "Typing a commit message no longer re-renders the whole file list, so the message box stays responsive in large change sets",
       "Folder checkbox state and change detection are much faster in large repositories, and the file watcher no longer fires status reads that race a running commit, sync or merge",
       "Reopening a file you have already viewed is served from cache instead of refetching its contents and diff",
@@ -216,7 +258,7 @@
     "version": "0.8.603",
     "date": "2026-08-17",
     "items": [
-      "Branch Explorer now runs natively in the app \u2014 faster to open, with the full page shell, sidebar, toolbar and New Branch modal",
+      "Branch Explorer now runs natively in the app — faster to open, with the full page shell, sidebar, toolbar and New Branch modal",
       "The local repository list now shows when each repo was last updated"
     ]
   },
