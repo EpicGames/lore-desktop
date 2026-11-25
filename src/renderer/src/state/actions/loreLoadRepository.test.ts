@@ -696,7 +696,7 @@ describe("browser login on an expired token", () => {
   } as unknown as LoreEvent;
   const NOT_AUTHENTICATED_COMPLETE = {
     tag: LoreEventTag.COMPLETE,
-    data: { status: 12 },
+    data: { status: 16 },
   } as unknown as LoreEvent;
 
   // Status stays "not authenticated" until a login runs, forcing the reauth pass.
@@ -1059,7 +1059,7 @@ describe("signed-in identity on an authed server", () => {
             if (reply === "notAuthenticated") {
               options.onEvent?.({
                 tag: LoreEventTag.COMPLETE,
-                data: { status: 12 },
+                data: { status: 16 },
               } as unknown as LoreEvent);
               break;
             }

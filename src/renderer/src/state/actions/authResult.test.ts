@@ -86,11 +86,11 @@ describe("interpretAuthEvents", () => {
     });
   });
 
-  it("flags authless on complete status 18 (operation not supported: no auth endpoint)", () => {
+  it("flags authless on complete status 9 (operation not supported: no auth endpoint)", () => {
     const result = interpretAuthEvents([
       grpcLog("gRPC connecting: lores://someserver.example.net/"),
       grpcLog("gRPC connected in 100ms"),
-      complete(18),
+      complete(9),
       end(),
     ]);
     expect(result.isAuthless).toBe(true);
@@ -98,11 +98,29 @@ describe("interpretAuthEvents", () => {
     expect(needsReauth(result)).toBe(false);
   });
 
-  it("flags not-authenticated (needs login) on complete status 12", () => {
+  // 18 means token not found now; must not count as "no login needed".
+  it("does not flag authless on complete status 18 (token not found, unrelated)", () => {
     const result = interpretAuthEvents([
       grpcLog("gRPC connecting: lores://someserver.example.net/"),
       grpcLog("gRPC connected in 100ms"),
-      complete(12),
+      complete(18),
+      end(),
+    ]);
+    expect(result.isAuthless).toBe(false);
+  });
+
+  // Status 18 used to be misread as authless (no auth endpoint), which skipped
+  // the login prompt; a no-token server must still trigger one.
+  it("needs reauth on complete status 18 (no saved login)", () => {
+    const result = interpretAuthEvents([complete(18), end()]);
+    expect(needsReauth(result)).toBe(true);
+  });
+
+  it("flags not-authenticated (needs login) on complete status 16", () => {
+    const result = interpretAuthEvents([
+      grpcLog("gRPC connecting: lores://someserver.example.net/"),
+      grpcLog("gRPC connected in 100ms"),
+      complete(16),
       end(),
     ]);
     expect(result.isAuthless).toBe(false);
@@ -111,7 +129,14 @@ describe("interpretAuthEvents", () => {
     expect(needsReauth(result)).toBe(true);
   });
 
-  it("flags not-authorized (wrong account) on complete status 7", () => {
+  // The old, wrong value this check used to compare against, before Lore's
+  // 2026-08-28 error code renumbering (status 18, TokenNotFound, now sits here).
+  it("does not flag not-authenticated on complete status 12 (unrelated)", () => {
+    const result = interpretAuthEvents([complete(12), end()]);
+    expect(result.notAuthenticated).toBe(false);
+  });
+
+  it("flags not-authorized (wrong account) on complete status 17", () => {
     // Logged in with the wrong account (e.g. service vs personal): the token is
     // valid, the server just denies it.
     const token = tokenEvent(60 * 60 * 1000);
@@ -119,7 +144,7 @@ describe("interpretAuthEvents", () => {
       grpcLog("gRPC connecting: lores://someserver.example.net/"),
       grpcLog("gRPC connected in 100ms"),
       token,
-      complete(7),
+      complete(17),
       end(),
     ]);
     expect(result.notAuthorized).toBe(true);
@@ -131,10 +156,16 @@ describe("interpretAuthEvents", () => {
     expect(needsReauth(result)).toBe(true);
   });
 
-  it("keeps authless winning over status 7", () => {
+  // The old, wrong value this check used to compare against.
+  it("does not flag not-authorized on complete status 7 (unrelated)", () => {
+    const result = interpretAuthEvents([complete(7), end()]);
+    expect(result.notAuthorized).toBe(false);
+  });
+
+  it("keeps authless winning over status 17", () => {
     const result = interpretAuthEvents([
       errorEvent("No authentication configured on server"),
-      complete(7),
+      complete(17),
       end(),
     ]);
     expect(result.isAuthless).toBe(true);
@@ -231,9 +262,9 @@ describe("interpretAuthEvents", () => {
     expect(needsReauth(result)).toBe(false);
   });
 
-  it("keeps authless winning over status 12 when the COMPLETE message says so", () => {
+  it("keeps authless winning over status 16 when the COMPLETE message says so", () => {
     const result = interpretAuthEvents([
-      completeWithError(12, "No authentication configured on server"),
+      completeWithError(16, "No authentication configured on server"),
       end(),
     ]);
     expect(result.isAuthless).toBe(true);
@@ -328,25 +359,25 @@ describe("needsReauth", () => {
     expect(needsReauth(result)).toBe(false);
   });
 
-  it("returns true on complete status 12 (not authenticated)", () => {
-    const result = interpretAuthEvents([complete(12), end()]);
+  it("returns true on complete status 16 (not authenticated)", () => {
+    const result = interpretAuthEvents([complete(16), end()]);
     expect(needsReauth(result)).toBe(true);
   });
 
-  it("returns true on complete status 7 (not authorized) even with a fresh token", () => {
-    // The token is valid and nowhere near expiry, so only the status-7 branch
+  it("returns true on complete status 17 (not authorized) even with a fresh token", () => {
+    // The token is valid and nowhere near expiry, so only the status-17 branch
     // can force the re-login that lets the user switch accounts.
     const result = interpretAuthEvents([
       grpcLog("gRPC connecting"),
       tokenEvent(60 * 60 * 1000),
-      complete(7),
+      complete(17),
       end(),
     ]);
     expect(needsReauth(result)).toBe(true);
   });
 
-  it("returns false on complete status 18 (authless server)", () => {
-    const result = interpretAuthEvents([complete(18), end()]);
+  it("returns false on complete status 9 (authless server)", () => {
+    const result = interpretAuthEvents([complete(9), end()]);
     expect(needsReauth(result)).toBe(false);
   });
 });

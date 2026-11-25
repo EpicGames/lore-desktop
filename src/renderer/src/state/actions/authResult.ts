@@ -17,9 +17,9 @@ import type {
 const REAUTH_THRESHOLD_MS = 10 * 60 * 1000; // 10 minutes
 
 // Numeric `status` on the terminal COMPLETE event (not the LoreErrorCode enum).
-const COMPLETE_STATUS_NOT_AUTHORIZED = 7; // valid token, denied by the server
-const COMPLETE_STATUS_NOT_AUTHENTICATED = 12; // has auth, no valid token
-const COMPLETE_STATUS_OPERATION_NOT_SUPPORTED = 18; // no auth endpoint => authless
+const COMPLETE_STATUS_OPERATION_NOT_SUPPORTED = 9; // no auth endpoint => authless
+const COMPLETE_STATUS_NOT_AUTHENTICATED = 16; // has auth, no valid token
+const COMPLETE_STATUS_NOT_AUTHORIZED = 17; // valid token, denied by the server
 
 // Authless reported only as text, in ERROR.errorInner or COMPLETE
 // error.message, with a generic status: the SDK has no error code for it

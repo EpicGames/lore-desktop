@@ -163,8 +163,8 @@ const signedIn = (username: unknown) =>
 // What the real SDK returns: the lookup keys the token store by the lores://
 // URL, login stores under the auth service URL, so it finds nothing either way.
 const noTokenFound = lookup(0, [complete(0)]);
-const notAuthenticated = lookup(12, [complete(12)]);
-const notAuthorized = lookup(7, [token("svc.account"), complete(7)]);
+const notAuthenticated = lookup(16, [complete(16)]);
+const notAuthorized = lookup(17, [token("svc.account"), complete(17)]);
 const authless = lookup(1, [
   {
     tag: LoreEventTag.ERROR,
@@ -310,7 +310,7 @@ describe("resolveCreateRepositoryUrl", () => {
     expect(invokeEndListeners.size).toBe(0);
   });
 
-  // Status 12 is not what this call returns when signed out (see noTokenFound),
+  // Status 16 is not what this call returns when signed out (see noTokenFound),
   // but an explicit not-authenticated must still lead to a login.
   it("logs in when the lookup reports not authenticated", async () => {
     mockServer([notAuthenticated]);
