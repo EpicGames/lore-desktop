@@ -50,13 +50,21 @@ describe("classifyRepositoryListFailure", () => {
   // Narrowing the login retry must not drop the auth statuses lore reports:
   // missing one leaves a signed-out user at a dead end, not a login prompt.
   it("treats a not-authenticated status as needing login", () => {
-    expect(classifyRepositoryListFailure(12, "request failed").kind).toBe(
+    expect(classifyRepositoryListFailure(16, "request failed").kind).toBe(
       "needsLogin"
     );
   });
 
-  it("treats a not-authorized status as needing login", () => {
-    expect(classifyRepositoryListFailure(7, "request failed").kind).toBe(
+  // The old, wrong values these checks used to compare against, before Lore's
+  // 2026-08-28 error code renumbering (12 -> 16, 7 -> 17).
+  it("does not offer login for the old, stale not-authenticated value (12)", () => {
+    expect(classifyRepositoryListFailure(12, "request failed").kind).not.toBe(
+      "needsLogin"
+    );
+  });
+
+  it("does not offer login for the old, stale not-authorized value (7)", () => {
+    expect(classifyRepositoryListFailure(7, "request failed").kind).not.toBe(
       "needsLogin"
     );
   });

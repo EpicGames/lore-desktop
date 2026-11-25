@@ -12,7 +12,7 @@ export interface RepositoryListFailure {
 
 // Numeric COMPLETE status (not the LoreErrorCode enum), measured against SDK
 // 0.14.0. Only a fast path: this is the failure path, where COMPLETE often never
-// arrives — an unauthenticated list throws (returnCode 12) without emitting one,
+// arrives — an unauthenticated list throws (returnCode 16) without emitting one,
 // and awaitLoreInvoke rejects on the invoke reply rather than waiting. The
 // caller's resolveOnComplete defers only the SUCCESS path, so it does not make
 // status reliable here. Every branch below also fingerprints the message —
@@ -22,15 +22,15 @@ const COMPLETE_STATUS_DISCONNECTED = 28;
 // Measured: DNS failure, refused connection and connect timeout all report this.
 const UNREACHABLE_FINGERPRINT = "disconnected from server";
 
-// Named in authResult.ts too: 7 is a token the server rejected (wrong account),
-// 12 is auth required with no valid token, 17 a credential refused at connect —
-// usually an expired one, which every realm reaches on a timer. 18 (no auth
-// endpoint) is deliberately absent: nothing to sign in to.
+// Per Lore's error registry: 16 is auth required with no valid token, 17 a
+// credential refused at connect — usually an expired one, which every realm
+// reaches on a timer. 18 (no auth endpoint) is deliberately absent: nothing to
+// sign in to.
 // 17 also covers genuinely lacking access, indistinguishable locally (the token
 // store is keyed by auth URL, and only the server URL is known here). Retrying
 // behind a login costs one dismissable prompt; not retrying strands everyone
 // whose token expired.
-const COMPLETE_STATUS_LOGIN_FIXABLE = [7, 12, 17];
+const COMPLETE_STATUS_LOGIN_FIXABLE = [16, 17];
 
 // Wordings vary by lore version (loreLoadRepository keys on "not authenticated").
 // Erring generous: a false match costs a dismissable prompt, a miss leaves a
