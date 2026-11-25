@@ -112,6 +112,29 @@ describe("AttributeContextMenu", () => {
     });
   });
 
+  it("keeps the menu above the console strip below #root", () => {
+    const root = document.createElement("div");
+    root.id = "root";
+    document.body.appendChild(root);
+    const rectSpy = vi.mocked(HTMLElement.prototype.getBoundingClientRect);
+    const defaultRect = rectSpy.getMockImplementation()!;
+    rectSpy.mockImplementation(function (this: HTMLElement) {
+      return this.id === "root"
+        ? new DOMRect(0, 0, 1000, 770)
+        : defaultRect.call(this);
+    });
+    renderMenu();
+
+    // Fits the 800px window, but runs 20px past #root's bottom at 770.
+    fireContextMenu(screen.getByText("row label"), 100, 640);
+
+    expect(menuPosition()).toEqual({
+      top: `${640 - MENU_HEIGHT}px`,
+      left: "100px",
+    });
+    root.remove();
+  });
+
   it("re-places the menu when reopened at a different position", () => {
     renderMenu();
     const row = screen.getByText("row label");

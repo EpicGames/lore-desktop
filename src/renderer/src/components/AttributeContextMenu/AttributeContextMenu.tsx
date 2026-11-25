@@ -49,6 +49,15 @@ const cursorAnchor = (event: MouseEvent): MenuAnchor => ({
   right: event.clientX,
 });
 
+// The console is a native view over the window's bottom strip, so no z-index
+// lifts the menu above it; #root ends where the console begins.
+const visibleViewport = () => ({
+  width: window.innerWidth,
+  height:
+    document.getElementById("root")?.getBoundingClientRect().bottom ??
+    window.innerHeight,
+});
+
 const containerStyle: React.CSSProperties = { display: "contents" };
 
 type IAttributeContextMenuProps = {
@@ -151,7 +160,7 @@ export const AttributeContextMenu = ({
     const { x, y } = fitMenuToViewport(
       menuState.anchor,
       { width, height },
-      { width: window.innerWidth, height: window.innerHeight }
+      visibleViewport()
     );
     setMenuState((prev) =>
       prev === menuState ? { ...prev, placed: true, x, y } : prev
