@@ -96,7 +96,9 @@ async function fetchRepositoryList(serverUrl: string): Promise<FetchOutcome> {
 }
 
 function listFailure(failure: RepositoryListFailure): Error {
-  return new Error(failure.message || LIST_FAILED_MESSAGE);
+  return Object.assign(new Error(failure.message || LIST_FAILED_MESSAGE), {
+    code: failure.kind,
+  });
 }
 
 async function loginInteractive(serverUrl: string) {

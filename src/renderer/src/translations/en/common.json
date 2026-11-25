@@ -491,6 +491,11 @@
   "modifyRemoteServer.error.nameTaken": "A server with this name already exists",
 
   "remoteRepositories.loading": "Loading repositories...",
+  "remoteRepositories.unreachable.title": "Can't connect to {{name}}",
+  "remoteRepositories.unreachable.hint": "Check your network or VPN connection, and that the server address is correct.",
+  "remoteRepositories.signedOut.title": "You're signed out of {{name}}",
+  "remoteRepositories.signedOut.signIn": "Sign in",
+  "remoteRepositories.retry": "Retry",
   "remoteRepositories.empty": "No repositories found on this server",
   "remoteRepositories.noServer.title": "No remotes yet - add a new remote to get started.",
   "remoteRepositories.noServer.button": "New remote",

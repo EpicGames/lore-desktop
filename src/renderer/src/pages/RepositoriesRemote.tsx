@@ -12,6 +12,7 @@ import { RepositoriesSidebar } from "@renderer/components/RepositoriesSidebar";
 import { CenteredContentLayout } from "@renderer/layouts/CenteredContentLayout";
 import { loreRepositoryList } from "@renderer/state/actions/loreRepositoryList";
 import { loreResolveRemoteRepositoryCreators } from "@renderer/state/actions/loreResolveRemoteRepositoryCreators";
+import { getListFailureKind } from "@renderer/state/actions/repositoryListFailure";
 import { useAppDispatch, useAppSelector } from "@renderer/state/hooks";
 import { selectCurrentUserOrgName } from "@renderer/state/selectors/currentUserOrgNameSelector";
 import { selectCloningRepositoryUrls } from "@renderer/state/selectors/inFlightClonesSelector";
@@ -38,12 +39,18 @@ import {
 
 import type { LoreRepositoryStatusRevisionEventData } from "@lore-vcs/sdk/types/events";
 import type { RemoteRepositoryEntry } from "@renderer/state/actions/loreRepositoryList";
+import type { RepositoryListFailureKind } from "@renderer/state/actions/repositoryListFailure";
 import type { SliceRepository } from "@renderer/state/slices/repositoriesSlice";
 
 // Stub to satisfy SliceRepository's statusRevision type — only branchName is
 // referenced in RepositoryRowContent (for the link path).
 const emptyStatusRevision =
   {} as unknown as LoreRepositoryStatusRevisionEventData;
+
+interface ListError {
+  message?: string;
+  kind?: RepositoryListFailureKind;
+}
 
 function toSliceRepo(
   entry: RemoteRepositoryEntry,
@@ -79,10 +86,10 @@ export function RepositoriesRemote() {
     : undefined;
 
   const [isLoading, setIsLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<ListError | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
 
-  const handleCreated = useCallback(() => setRefreshKey((k) => k + 1), []);
+  const refetch = useCallback(() => setRefreshKey((k) => k + 1), []);
 
   const servers = useAppSelector(selectRemoteServers);
   const currentUserOrgName = useAppSelector(selectCurrentUserOrgName);
@@ -205,8 +212,12 @@ export function RepositoriesRemote() {
       .then((result) => {
         dispatch(cacheRepositories({ serverUrl, repos: result }));
       })
-      .catch((err: Error) => {
-        if (!cancelled) setError(err.message);
+      .catch((err: { message?: string }) => {
+        if (cancelled) return;
+        setError({
+          message: err.message,
+          kind: getListFailureKind(err),
+        });
       })
       .finally(() => {
         if (!cancelled) setIsLoading(false);
@@ -262,10 +273,49 @@ export function RepositoriesRemote() {
     );
   }
 
+  if (error?.kind === "unreachable") {
+    return (
+      <CenteredContentLayout rootCss={layoutStyle}>
+        <Text variant="headingMD">
+          {t("remoteRepositories.unreachable.title", {
+            name: decodedRemoteName,
+          })}
+        </Text>
+        <Text variant="uiMD" color="secondary">
+          {serverUrl}
+        </Text>
+        <Text variant="paragraphMD">
+          {t("remoteRepositories.unreachable.hint")}
+        </Text>
+        <Button onClick={refetch}>{t("remoteRepositories.retry")}</Button>
+      </CenteredContentLayout>
+    );
+  }
+
+  // Only reached after the login the thunk opened was cancelled or failed.
+  if (error?.kind === "needsLogin") {
+    return (
+      <CenteredContentLayout rootCss={layoutStyle}>
+        <Text variant="headingMD">
+          {t("remoteRepositories.signedOut.title", {
+            name: decodedRemoteName,
+          })}
+        </Text>
+        <Text variant="uiMD" color="secondary">
+          {serverUrl}
+        </Text>
+        <Button onClick={refetch}>
+          {t("remoteRepositories.signedOut.signIn")}
+        </Button>
+      </CenteredContentLayout>
+    );
+  }
+
   if (error) {
     return (
       <CenteredContentLayout rootCss={layoutStyle}>
-        <Text variant="paragraphMD">{error}</Text>
+        <Text variant="paragraphMD">{error.message || t("global.error")}</Text>
+        <Button onClick={refetch}>{t("remoteRepositories.retry")}</Button>
       </CenteredContentLayout>
     );
   }
@@ -287,7 +337,7 @@ export function RepositoriesRemote() {
           filteredRepos={searchedRepos}
           isLoading={isLoading}
           serverUrl={serverUrl}
-          onCreated={handleCreated}
+          onCreated={refetch}
           emptyTitle={emptyTitle}
           searchValue={searchValue}
           onSearchChange={handleSearchChange}

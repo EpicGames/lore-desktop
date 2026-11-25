@@ -3,16 +3,28 @@
 
 import { describe, expect, it } from "vitest";
 
-import { classifyRepositoryListFailure } from "./repositoryListFailure";
+import {
+  classifyRepositoryListFailure,
+  getListFailureKind,
+} from "./repositoryListFailure";
 
 describe("classifyRepositoryListFailure", () => {
+  // Verbatim from SDK 0.14.0 for a DNS failure; a refused connection and a
+  // connect timeout differ only in the host.
   it("classifies a transport failure as unreachable", () => {
     const result = classifyRepositoryListFailure(
-      6,
-      "Disconnected from server\n  at /Users/ci-user/work/Lore/lore-transport/src/grpc/mod.rs:588:24"
+      28,
+      "Lore error 28: Disconnected from server\n    at lore-transport/src/grpc/mod.rs:701:36\n    at lore-transport/src/grpc/mod.rs:704:17 (gRPC connection to http://nonexistent.invalid:41337/ failed: transport error)\n    at lore-revision/src/repository/list.rs:32:6 (Failed to connect to remote repository lore://nonexistent.invalid)"
     );
 
-    expect(result.kind).toBe("unreachable");
+    expect(result).toEqual({
+      kind: "unreachable",
+      message: "Lore error 28: Disconnected from server",
+    });
+  });
+
+  it("classifies an unreachable server from the status alone", () => {
+    expect(classifyRepositoryListFailure(28, "").kind).toBe("unreachable");
   });
 
   // The status is raced and may never arrive, so classification has to stand up
@@ -96,7 +108,7 @@ describe("classifyRepositoryListFailure", () => {
   it("prefers unreachable over login when both fingerprints are present", () => {
     expect(
       classifyRepositoryListFailure(
-        6,
+        28,
         "Disconnected from server: Not authorized to access repository"
       ).kind
     ).toBe("unreachable");
@@ -118,4 +130,20 @@ describe("classifyRepositoryListFailure", () => {
       "Failed to connect to remote repository lores://example.com/: code: 'Internal error', message: \"protocol error: received message with invalid compression flag: 60\""
     );
   });
+});
+
+describe("getListFailureKind", () => {
+  it.each(["unreachable", "needsLogin", "other"] as const)(
+    "reads %s from a serialized thunk rejection",
+    (kind) => {
+      expect(getListFailureKind({ message: "x", code: kind })).toBe(kind);
+    }
+  );
+
+  it.each([undefined, null, "boom", { message: "x" }, { code: "bogus" }])(
+    "returns undefined for %j",
+    (error) => {
+      expect(getListFailureKind(error)).toBeUndefined();
+    }
+  );
 });

@@ -1,23 +1,25 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
-export type RepositoryListFailureKind = "unreachable" | "needsLogin" | "other";
+const FAILURE_KINDS = ["unreachable", "needsLogin", "other"] as const;
+
+export type RepositoryListFailureKind = (typeof FAILURE_KINDS)[number];
 
 export interface RepositoryListFailure {
   kind: RepositoryListFailureKind;
   message: string;
 }
 
-// Numeric COMPLETE status (not the LoreErrorCode enum), measured against the
-// SDK. Only a fast path: this is the failure path, where COMPLETE often never
+// Numeric COMPLETE status (not the LoreErrorCode enum), measured against SDK
+// 0.14.0. Only a fast path: this is the failure path, where COMPLETE often never
 // arrives — an unauthenticated list throws (returnCode 12) without emitting one,
 // and awaitLoreInvoke rejects on the invoke reply rather than waiting. The
 // caller's resolveOnComplete defers only the SUCCESS path, so it does not make
 // status reliable here. Every branch below also fingerprints the message —
 // without that, classification would vary run to run.
-const COMPLETE_STATUS_DISCONNECTED = 6;
+const COMPLETE_STATUS_DISCONNECTED = 28;
 
-// Measured: DNS failure and refused connection both report this.
+// Measured: DNS failure, refused connection and connect timeout all report this.
 const UNREACHABLE_FINGERPRINT = "disconnected from server";
 
 // Named in authResult.ts too: 7 is a token the server rejected (wrong account),
@@ -70,4 +72,15 @@ export function classifyRepositoryListFailure(
     return { kind: "needsLogin", message };
   }
   return { kind: "other", message };
+}
+
+// The kind rides on Error.code because createAsyncThunk's serialized rejection
+// keeps only name/message/stack/code — rejectWithValue would change what every
+// other caller's unwrap() rejects with.
+export function getListFailureKind(
+  error: unknown
+): RepositoryListFailureKind | undefined {
+  if (typeof error !== "object" || error === null) return undefined;
+  const { code } = error as { code?: unknown };
+  return FAILURE_KINDS.find((kind) => kind === code);
 }

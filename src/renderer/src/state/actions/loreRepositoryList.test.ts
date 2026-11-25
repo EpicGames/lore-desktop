@@ -11,7 +11,7 @@ import type { AwaitLoreInvokeOptions } from "@renderer/utils/awaitLoreInvoke";
 
 const SERVER_URL = "lores://example.net";
 
-// Measured: a transport failure emits COMPLETE status 6. Whether it reaches
+// Measured on SDK 0.14.0: a transport failure emits COMPLETE status 28. Whether it reaches
 // onEvent before the reject is a race — covered separately below.
 const complete = (status: number): LoreEvent =>
   ({
@@ -116,7 +116,7 @@ describe("loreRepositoryList", () => {
   });
 
   it("does not open interactive login when the server is unreachable", async () => {
-    failListWith(6, "Disconnected from server");
+    failListWith(28, "Lore error 28: Disconnected from server");
 
     const action = await run();
 
@@ -135,6 +135,26 @@ describe("loreRepositoryList", () => {
 
     expect(invokedCalls()).toEqual(["repositoryList"]);
     expect(loreRepositoryList.rejected.match(action)).toBe(true);
+  });
+
+  it("tags an unreachable failure so the page can tell it from other errors", async () => {
+    failListWith(28, "Lore error 28: Disconnected from server");
+
+    const action = await run();
+
+    expect(loreRepositoryList.rejected.match(action)).toBe(true);
+    expect(action.error.code).toBe("unreachable");
+    expect(action.error.message).toBe(
+      "Lore error 28: Disconnected from server"
+    );
+  });
+
+  it("tags a failure that is neither network nor auth as other", async () => {
+    failListWith(-1, "Internal error");
+
+    const action = await run();
+
+    expect(action.error.code).toBe("other");
   });
 
   it("still opens interactive login when the credential is missing", async () => {
@@ -217,7 +237,7 @@ describe("loreRepositoryList", () => {
           invokedCalls().filter((call) => call === "repositoryList").length > 1;
         // First attempt: no cached credential, so the login retry is taken.
         // Retry: the server has since gone unreachable, trail and all.
-        options.onEvent?.(complete(isRetry ? 6 : -1));
+        options.onEvent?.(complete(isRetry ? 28 : -1));
         return Promise.reject(
           new Error(isRetry ? rustTrail : "Failed to connect: No token stored")
         );
