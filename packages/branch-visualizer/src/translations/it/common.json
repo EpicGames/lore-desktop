@@ -2,15 +2,19 @@
   "error.title": "Errore",
   "error.reload": "Ricarica",
   "loading.fetchingBranches": "Recupero dei rami...",
+  "loading.branchesProgress": "Caricamento di rami {{current}} / {{total}}",
+  "loading.branchesUpdating": "Aggiornamento di rami {{current}} / {{total}}",
   "loading.parentsResolving": "Risoluzione della cronologia... {{done}}/{{total}}",
   "loading.ariaLabel": "Caricamento",
+  "graph.noRevisions": "No revisions yet. Check-in your changes and create your first revision.",
   "graph.unknownBranch": "Ramo sconosciuto",
   "graph.unknownUser": "Utente sconosciuto",
-  "zoomControls.zoomIn": "Zoom in",
+  "zoomControls.zoomIn": "Zoom avanti",
   "zoomControls.zoomInDisabled": "Zoom massimo raggiunto",
-  "zoomControls.zoomOut": "Zoom out",
+  "zoomControls.zoomOut": "Zoom indietro",
   "zoomControls.zoomOutDisabled": "Zoom minimo raggiunto",
   "zoomControls.graphFitsInView": "L'intero grafico è già contenuto nella vista",
-  "zoomControls.focusRevision": "Focus on revision",
-  "dateAxis.weekOf": "Week of {{date}}"
+  "zoomControls.focusRevision": "Focus sulla revisione",
+  "archive.displayName": "archiviato_{{name}}",
+  "dateAxis.weekOf": "Settimana: {{date}}"
 }

@@ -2,15 +2,19 @@
   "error.title": "Fehler",
   "error.reload": "Erneut laden",
   "loading.fetchingBranches": "Branches werden abgerufen ...",
+  "loading.branchesProgress": "Branches {{current}} / {{total}} werden geladen",
+  "loading.branchesUpdating": "Branches {{current}} / {{total}} werden aktualisiert",
   "loading.parentsResolving": "Verlauf wird aufgelöst ... {{done}}/{{total}}",
   "loading.ariaLabel": "Wird geladen",
+  "graph.noRevisions": "No revisions yet. Check-in your changes and create your first revision.",
   "graph.unknownBranch": "Unbekannte Verzweigung",
   "graph.unknownUser": "Unbekannter Nutzer",
-  "zoomControls.zoomIn": "Zoom in",
+  "zoomControls.zoomIn": "Heranzoomen",
   "zoomControls.zoomInDisabled": "Maximale Zoomstufe erreicht",
-  "zoomControls.zoomOut": "Zoom out",
+  "zoomControls.zoomOut": "Herauszoomen",
   "zoomControls.zoomOutDisabled": "Minimale Zoomstufe erreicht",
   "zoomControls.graphFitsInView": "Das gesamte Diagramm passt bereits in die Ansicht",
-  "zoomControls.focusRevision": "Focus on revision",
-  "dateAxis.weekOf": "Week of {{date}}"
+  "zoomControls.focusRevision": "Auf Revision fokussieren",
+  "archive.displayName": "archiviert_{{name}}",
+  "dateAxis.weekOf": "Woche: {{date}}"
 }

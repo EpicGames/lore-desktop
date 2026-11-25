@@ -2,15 +2,19 @@
   "error.title": "Błąd",
   "error.reload": "Załaduj ponownie",
   "loading.fetchingBranches": "Pobieranie gałęzi...",
+  "loading.branchesProgress": "Wczytywanie gałęzi {{current}} / {{total}}",
+  "loading.branchesUpdating": "Aktualizowanie gałęzi {{current}} / {{total}}",
   "loading.parentsResolving": "Rozwiązywanie historii... {{done}}/{{total}}",
   "loading.ariaLabel": "Ładowanie",
+  "graph.noRevisions": "No revisions yet. Check-in your changes and create your first revision.",
   "graph.unknownBranch": "Nieznana gałąź",
   "graph.unknownUser": "Nieznany użytkownik",
-  "zoomControls.zoomIn": "Zoom in",
+  "zoomControls.zoomIn": "Przybliżenie",
   "zoomControls.zoomInDisabled": "Osiągnięto maksymalne powiększenie",
-  "zoomControls.zoomOut": "Zoom out",
+  "zoomControls.zoomOut": "Oddalenie",
   "zoomControls.zoomOutDisabled": "Osiągnięto minimalne powiększenie",
   "zoomControls.graphFitsInView": "Cały graf mieści się już w widoku",
-  "zoomControls.focusRevision": "Focus on revision",
-  "dateAxis.weekOf": "Week of {{date}}"
+  "zoomControls.focusRevision": "Fokus na wersji",
+  "archive.displayName": "zarchiwizowane_{{name}}",
+  "dateAxis.weekOf": "{{date}} i reszta tygodnia"
 }

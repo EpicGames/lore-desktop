@@ -2,15 +2,19 @@
   "error.title": "خطأ",
   "error.reload": "إعادة التحميل",
   "loading.fetchingBranches": "جارٍ جلب الفروع...",
+  "loading.branchesProgress": "جارٍ تحميل الفروع {{current}} / {{total}}",
+  "loading.branchesUpdating": "جارٍ تحديث الفروع {{current}} / {{total}}",
   "loading.parentsResolving": "جارٍ تحليل السجل... {{done}}/{{total}}",
   "loading.ariaLabel": "جارٍ التحميل",
+  "graph.noRevisions": "No revisions yet. Check-in your changes and create your first revision.",
   "graph.unknownBranch": "فرع غير معروف",
   "graph.unknownUser": "مستخدم غير معروف",
-  "zoomControls.zoomIn": "Zoom in",
+  "zoomControls.zoomIn": "تكبير",
   "zoomControls.zoomInDisabled": "أقصى تكبير/تصغير تمّ الوصول إليه",
-  "zoomControls.zoomOut": "Zoom out",
+  "zoomControls.zoomOut": "تصغير",
   "zoomControls.zoomOutDisabled": "أدنى تكبير/تصغير تمّ الوصول إليه",
   "zoomControls.graphFitsInView": "الرسم البياني بأكمله يظهر بالفعل ضمن العرض",
-  "zoomControls.focusRevision": "Focus on revision",
-  "dateAxis.weekOf": "Week of {{date}}"
+  "zoomControls.focusRevision": "التركيز على المراجعة",
+  "archive.displayName": "مؤرشف_{{name}}",
+  "dateAxis.weekOf": "أسبوع {{date}}"
 }

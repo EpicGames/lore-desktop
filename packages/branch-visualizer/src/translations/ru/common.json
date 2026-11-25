@@ -2,15 +2,19 @@
   "error.title": "Ошибка",
   "error.reload": "Перезагрузка",
   "loading.fetchingBranches": "Получение веток…",
+  "loading.branchesProgress": "Загрузка веток: {{current}} / {{total}}",
+  "loading.branchesUpdating": "Обновление веток: {{current}} / {{total}}",
   "loading.parentsResolving": "Разрешение истории… {{done}}/{{total}}",
   "loading.ariaLabel": "Идёт загрузка",
+  "graph.noRevisions": "No revisions yet. Check-in your changes and create your first revision.",
   "graph.unknownBranch": "Неизвестная ветка",
   "graph.unknownUser": "Неизвестный пользователь",
-  "zoomControls.zoomIn": "Zoom in",
+  "zoomControls.zoomIn": "Приблизить",
   "zoomControls.zoomInDisabled": "Достигнуто максимальное масштабирование",
-  "zoomControls.zoomOut": "Zoom out",
+  "zoomControls.zoomOut": "Отдалить",
   "zoomControls.zoomOutDisabled": "Достигнуто минимальное масштабирование",
   "zoomControls.graphFitsInView": "Весь граф уже помещается в области просмотра",
-  "zoomControls.focusRevision": "Focus on revision",
-  "dateAxis.weekOf": "Week of {{date}}"
+  "zoomControls.focusRevision": "Фокусировка на версии",
+  "archive.displayName": "архив_{{name}}",
+  "dateAxis.weekOf": "Неделя с {{date}}"
 }

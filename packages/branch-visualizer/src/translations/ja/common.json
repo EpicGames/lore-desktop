@@ -2,15 +2,19 @@
   "error.title": "エラー",
   "error.reload": "リロード",
   "loading.fetchingBranches": "ブランチを取得中...",
+  "loading.branchesProgress": "{{current}} / {{total}} ブランチをロード中",
+  "loading.branchesUpdating": "{{current}} / {{total}} ブランチを更新中",
   "loading.parentsResolving": "履歴を解決中... {{done}}/{{total}}",
   "loading.ariaLabel": "ロード中",
+  "graph.noRevisions": "No revisions yet. Check-in your changes and create your first revision.",
   "graph.unknownBranch": "不明なブランチ",
   "graph.unknownUser": "不明なユーザー",
-  "zoomControls.zoomIn": "Zoom in",
+  "zoomControls.zoomIn": "ズームイン",
   "zoomControls.zoomInDisabled": "最大ズームに達しました",
-  "zoomControls.zoomOut": "Zoom out",
+  "zoomControls.zoomOut": "ズームアウト",
   "zoomControls.zoomOutDisabled": "最低ズームに達しました",
   "zoomControls.graphFitsInView": "グラフ全体がすでに表示範囲に収まっています",
-  "zoomControls.focusRevision": "Focus on revision",
-  "dateAxis.weekOf": "Week of {{date}}"
+  "zoomControls.focusRevision": "リビジョンにフォーカス",
+  "archive.displayName": "アーカイブ済み_{{name}}",
+  "dateAxis.weekOf": "{{date}} 週"
 }

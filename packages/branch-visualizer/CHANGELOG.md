@@ -4,6 +4,12 @@ All notable changes to `@lore-vcs/branch-visualizer`. The format follows [Keep a
 
 ## [Unreleased]
 
+## [2.0.1] - 2026-11-25
+
+### Fixed
+
+- Fixed the zoom tooltips, the branch loading and updating progress text, the archived-branch name prefix and the time-axis "Week of" label rendering in English in every locale; all 12 locales now carry the localization team's translations. The new empty-state message keeps its English text in the other locales until its own translation request comes back.
+
 ## [2.0.0] - 2026-11-24
 
 ### Changed

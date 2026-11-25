@@ -2,15 +2,19 @@
   "error.title": "오류",
   "error.reload": "다시 불러오기",
   "loading.fetchingBranches": "브랜치 가져오는 중...",
+  "loading.branchesProgress": "분기 로드 중 {{current}} / {{total}}",
+  "loading.branchesUpdating": "분기 업데이트 중 {{current}} / {{total}}",
   "loading.parentsResolving": "히스토리 확인 중... {{done}}/{{total}}",
   "loading.ariaLabel": "불러오는 중",
+  "graph.noRevisions": "No revisions yet. Check-in your changes and create your first revision.",
   "graph.unknownBranch": "알 수 없는 브랜치",
   "graph.unknownUser": "알 수 없는 사용자",
-  "zoomControls.zoomIn": "Zoom in",
+  "zoomControls.zoomIn": "줌 인",
   "zoomControls.zoomInDisabled": "최대 줌 도달",
-  "zoomControls.zoomOut": "Zoom out",
+  "zoomControls.zoomOut": "줌 아웃",
   "zoomControls.zoomOutDisabled": "최소 줌 도달",
   "zoomControls.graphFitsInView": "전체 그래프가 이미 화면에 맞게 표시됩니다",
-  "zoomControls.focusRevision": "Focus on revision",
-  "dateAxis.weekOf": "Week of {{date}}"
+  "zoomControls.focusRevision": "리비전에 포커스",
+  "archive.displayName": "보관됨_{{name}}",
+  "dateAxis.weekOf": "{{date}} 주간"
 }
