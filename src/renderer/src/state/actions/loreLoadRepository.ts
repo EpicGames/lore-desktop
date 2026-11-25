@@ -447,6 +447,9 @@ export const loreLoadRepository = createAsyncThunk<
       const authEvents: LoreEvent[] = [];
       try {
         await awaitLoreInvoke<LoreAuthLocalUserInfoArgs>({
+          // The reply can beat the streamed events; resolving on it would drop
+          // the token and force a needless browser login.
+          resolveOnComplete: true,
           args: {
             commandId: ulid(),
             loreLibCall: "authLocalUserInfo",
@@ -682,6 +685,9 @@ export const loreLoadRepository = createAsyncThunk<
         let userTokenEvent: LoreAuthUserTokenEvent | null = null;
 
         await awaitLoreInvoke<LoreAuthLocalUserInfoArgs>({
+          // The reply can beat the token event; resolving on it would report
+          // nobody signed in.
+          resolveOnComplete: true,
           args: {
             commandId: ulid(),
             loreLibCall: "authLocalUserInfo",

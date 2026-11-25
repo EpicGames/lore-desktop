@@ -1019,12 +1019,16 @@ describe("signed-in identity on an authed server", () => {
     currentUserOrgName = null,
     userInfo = ["alice"],
     localOnly,
+    replyBeforeEvents,
   }: {
     forceCheckAuth?: boolean;
     existing?: Record<string, unknown>;
     currentUserOrgName?: string | null;
     userInfo?: UserInfoReply[];
     localOnly?: boolean;
+    // The lookup's reply settles before its events land, unless the caller
+    // asked to resolve on COMPLETE (as awaitLoreInvoke would honour).
+    replyBeforeEvents?: boolean;
   }) => {
     const replies = [...userInfo];
     const { loreLoadRepository } = await import("./loreLoadRepository");
@@ -1059,9 +1063,16 @@ describe("signed-in identity on an authed server", () => {
               } as unknown as LoreEvent);
               break;
             }
-            if (reply === "alice") options.onEvent?.(tokenEvent);
-            if (reply === "bob") options.onEvent?.(bobToken);
-            options.onEvent?.(okComplete);
+            const emit = () => {
+              if (reply === "alice") options.onEvent?.(tokenEvent);
+              if (reply === "bob") options.onEvent?.(bobToken);
+              options.onEvent?.(okComplete);
+            };
+            if (replyBeforeEvents && !options.resolveOnComplete) {
+              setTimeout(emit, 0);
+              break;
+            }
+            emit();
             break;
           }
           case "repositoryStatus":
@@ -1156,6 +1167,12 @@ describe("signed-in identity on an authed server", () => {
       id: "user-bob",
       name: "Bob Jones",
     });
+  });
+
+  it("captures the user when the lookup's reply arrives before its token", async () => {
+    const result = await load({ replyBeforeEvents: true });
+
+    expect(currentUserOf(result)).toEqual(ALICE);
   });
 
   it("reports nobody when the lookup completes without a signed-in identity", async () => {

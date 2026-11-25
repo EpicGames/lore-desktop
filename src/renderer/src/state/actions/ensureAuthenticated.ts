@@ -1,32 +1,26 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
-import { LoreEventTag } from "@lore-vcs/sdk/types/enums";
 import { awaitLoreInvoke } from "@renderer/utils/awaitLoreInvoke";
-import { isGrpcTransportLog } from "@shared/loreLogRelevance";
 import { ulid } from "ulid";
 
-import {
-  interpretAuthEvents,
-  isAuthlessError,
-  needsReauth as computeNeedsReauth,
-} from "./authResult";
-import { clearAuthIdentity } from "./clearAuthIdentity";
+import { isAuthlessError } from "./authResult";
 
-import type {
-  LoreAuthLocalUserInfoArgs,
-  LoreAuthLoginInteractiveArgs,
-} from "@lore-vcs/sdk/types/args";
-import type { LoreEvent } from "@lore-vcs/sdk/types/events";
+import type { LoreAuthLoginInteractiveArgs } from "@lore-vcs/sdk/types/args";
 
 // Shared by any thunk that calls a remote `loreLibCall` directly
-// (repositoryClone, the bare-clone bootstrap): checks the cached identity
-// against the server and, if it's missing, expired, or rejected, runs the
-// interactive login flow before the caller's real invoke.
+// (repositoryClone, the bare-clone bootstrap) so the caller's real invoke runs
+// with a usable login.
 //
-// No signal param: authLocalUserInfo/authLoginInteractive never run in a
-// worker (@shared/loreWorker), so nothing here is actually cancellable —
-// the caller checks signal.aborted once this resolves instead.
+// reuseSession makes lore return the stored login while its session is valid
+// and open the browser only otherwise. A local authLocalUserInfo check can't
+// stand in for it: before a clone there is no repository to resolve the auth
+// service from, and the server URL is not the auth URL the identity is stored
+// under, so that check never finds the token.
+//
+// No signal param: authLoginInteractive never runs in a worker
+// (@shared/loreWorker), so nothing here is actually cancellable — the caller
+// checks signal.aborted once this resolves instead.
 
 // Concurrent callers (e.g. the clone dialog's repo read, then Clone) share one
 // check per server, or each opens its own browser login page.
@@ -43,53 +37,17 @@ export function ensureAuthenticated(serverUrl: string): Promise<void> {
 }
 
 async function authenticate(serverUrl: string): Promise<void> {
-  const authEvents: LoreEvent[] = [];
-  try {
-    await awaitLoreInvoke<LoreAuthLocalUserInfoArgs>({
-      args: {
-        commandId: ulid(),
-        loreLibCall: "authLocalUserInfo",
-        repositoryPath: "",
-        loreLibArgs: { withIdentityToken: true, authEndpoint: serverUrl },
-      },
-      onEvent: (event) => {
-        // Bound the buffer to events interpretAuthEvents consumes: COMPLETE
-        // (status), AUTH_USER_TOKEN (token), ERROR (no-auth-endpoint), and the
-        // gRPC LOG for the silent authless case.
-        if (
-          event.tag === LoreEventTag.COMPLETE ||
-          event.tag === LoreEventTag.AUTH_USER_TOKEN ||
-          event.tag === LoreEventTag.ERROR ||
-          isGrpcTransportLog(event)
-        ) {
-          authEvents.push(event);
-        }
-      },
-    });
-  } catch {
-    // authLocalUserInfo returns non-zero status for explicit authless
-    // servers; events are still collected above, so interpret them rather
-    // than forcing reauth on the thrown status.
-  }
-  const authResult = interpretAuthEvents(authEvents);
-
-  if (!computeNeedsReauth(authResult)) return;
-
-  // The browser flow reuses the rejected token, repeating the denial.
-  if (authResult.notAuthorized) {
-    await clearAuthIdentity({
-      repositoryPath: "",
-      authUrl: serverUrl,
-      userId: authResult.tokenEvent?.data.id,
-    });
-  }
   try {
     await awaitLoreInvoke<LoreAuthLoginInteractiveArgs>({
       args: {
         commandId: ulid(),
         loreLibCall: "authLoginInteractive",
         repositoryPath: "",
-        loreLibArgs: { noBrowser: false, remoteUrl: serverUrl },
+        loreLibArgs: {
+          noBrowser: false,
+          remoteUrl: serverUrl,
+          reuseSession: true,
+        },
       },
     });
   } catch (loginErr) {
