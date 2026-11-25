@@ -9,6 +9,8 @@ export type ResultBlockRange = {
   blockIndex: number;
   startLine: number; // 1-based
   endLine: number; // 1-based
+  // The block shows a placeholder empty line that must never reach disk.
+  isPlaceholder?: true;
 };
 
 export function buildMergedResult(params: {
@@ -17,6 +19,8 @@ export function buildMergedResult(params: {
   baseContent: string;
 }): {
   content: string;
+  // `content` without placeholder lines: what is written to the working file.
+  diskContent: string;
   isFullyResolved: boolean;
   resultBlockRanges: ResultBlockRange[];
   // Per-line base correspondence. null entry = line has no base equivalent (insertion).
@@ -29,6 +33,7 @@ export function buildMergedResult(params: {
   if (conflictBlocks.length === 0) {
     return {
       content: baseContent,
+      diskContent: baseContent,
       isFullyResolved: true,
       resultBlockRanges: [],
       baseLineForResult: Array.from(
@@ -41,6 +46,7 @@ export function buildMergedResult(params: {
   const resultLines: string[] = [];
   const baseLineForResult: (number | null)[] = [];
   const resultBlockRanges: ResultBlockRange[] = [];
+  const placeholderLines: Record<number, true> = {};
   let allResolved = true;
   let baseCursor = 0;
 
@@ -74,12 +80,14 @@ export function buildMergedResult(params: {
       resultLines.push(...block.theirsLines);
     } else {
       const baseRegionLines = getBaseRegionLines(block, baseSplitLines);
-      // When the base region is empty (both sides added new content), insert a
-      // single placeholder so the block has a trackable line in the editor.
-      // The placeholder is excluded from saved content by the Monaco editor.
-      resultLines.push(
-        ...(baseRegionLines.length > 0 ? baseRegionLines : [""])
-      );
+      // Empty base region (both sides added content): a placeholder line gives
+      // the block a trackable line in the editor; disk writes drop it.
+      if (baseRegionLines.length > 0) {
+        resultLines.push(...baseRegionLines);
+      } else {
+        placeholderLines[resultLines.length] = true;
+        resultLines.push("");
+      }
       if (choice !== BlockResolutionChoice.IGNORE) {
         allResolved = false;
       }
@@ -102,6 +110,7 @@ export function buildMergedResult(params: {
       blockIndex: block.blockIndex,
       startLine: blockStartLine + 1,
       endLine: blockEndLine + 1,
+      ...(placeholderLines[blockStartLine] && { isPlaceholder: true }),
     });
 
     baseCursor = mapContextToBase(
@@ -113,8 +122,12 @@ export function buildMergedResult(params: {
     );
   }
 
+  const content = resultLines.join("\n");
   return {
-    content: resultLines.join("\n"),
+    content,
+    diskContent: resultBlockRanges.some((r) => r.isPlaceholder)
+      ? resultLines.filter((_, i) => !placeholderLines[i]).join("\n")
+      : content,
     isFullyResolved: allResolved,
     resultBlockRanges,
     baseLineForResult,

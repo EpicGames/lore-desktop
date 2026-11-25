@@ -200,6 +200,34 @@ describe("applyBlockResolutionEdits", () => {
     expect(executeEdits).toHaveBeenCalledTimes(1);
   });
 
+  it("does not pass the CRLF line endings' trailing CR into the edit text", () => {
+    const { editor, monacoInstance, executeEdits } = createFakeEditor({
+      "dec-0": new FakeRange(1, 1, 2, 1),
+    });
+
+    applyBlockResolutionEdits({
+      editor,
+      monacoInstance,
+      trackedRanges: [{ blockIndex: 0, rangeId: "dec-0" }],
+      conflictBlocks: [
+        {
+          blockIndex: 0,
+          oursLines: ["ours 1\r", "ours 2\r"],
+          theirsLines: ["theirs 1\r"],
+          baseLines: ["base 1\r"],
+          contextBefore: [],
+          contextAfter: ["after\r", ""],
+        },
+      ],
+      prevResolutions: {},
+      blockResolutions: { 0: BlockResolutionChoice.ACCEPT_CURRENT },
+      manuallyEditedBlocks: {},
+    });
+
+    // A trailing "\r" here becomes an extra empty line under the block in Monaco.
+    expect(executeEdits.mock.calls[0][1][0].text).toBe("ours 1\nours 2");
+  });
+
   it("would throw if all changed blocks were batched into a single executeEdits call (pre-fix behavior)", () => {
     const { editor, executeEdits } = createFakeEditor({});
 

@@ -9,10 +9,12 @@ import { memo, useCallback, useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 
 import { applyBlockResolutionEdits } from "./applyBlockResolutionEdits";
+import { blockLinesToEditText } from "./blockLinesToEditText";
 import { buildBlockDecorations } from "./conflictDecorations";
 import { createTrackedRanges } from "./conflictTrackedRanges";
 import { applyViewZones } from "./conflictViewZones";
 import { containerStyle } from "./containerStyle";
+import { findPlaceholderLineNumbers } from "./findPlaceholderLineNumbers";
 import {
   EDITOR_OPTIONS,
   SAVE_DEBOUNCE_MS,
@@ -23,6 +25,7 @@ import {
   decorationClassNames,
   getConflictResultTheme,
 } from "./monacoTheme";
+import { needsCrlf } from "./needsCrlf";
 import { handleContentChange } from "./onContentChange";
 
 import type { BlockLineData } from "./conflictDecorations";
@@ -37,6 +40,8 @@ export interface ConflictResultMonacoEditorProps {
   conflictBlocks: ConflictBlock[];
   blockResolutions: BlockResolutions | null;
   manuallyEditedBlocks: Record<number, true>;
+  // Blocks currently showing a placeholder line that must not be saved.
+  placeholderBlocks: Record<number, true>;
   nonConflictInsertLines: number[];
   nonConflictDeletedLines: number[];
   onBlockManuallyEdited: (blockIndex: number) => void;
@@ -64,6 +69,7 @@ export const ConflictResultMonacoEditor = memo(
     conflictBlocks,
     blockResolutions,
     manuallyEditedBlocks,
+    placeholderBlocks,
     nonConflictInsertLines,
     nonConflictDeletedLines,
     onBlockManuallyEdited,
@@ -108,6 +114,8 @@ export const ConflictResultMonacoEditor = memo(
     blockResolutionsRef.current = blockResolutions;
     const manuallyEditedBlocksRef = useRef(manuallyEditedBlocks);
     manuallyEditedBlocksRef.current = manuallyEditedBlocks;
+    const placeholderBlocksRef = useRef(placeholderBlocks);
+    placeholderBlocksRef.current = placeholderBlocks;
     const onBlockManuallyEditedRef = useRef(onBlockManuallyEdited);
     onBlockManuallyEditedRef.current = onBlockManuallyEdited;
     const onContentEditedRef = useRef(onContentEdited);
@@ -124,13 +132,20 @@ export const ConflictResultMonacoEditor = memo(
     // The editor content includes deleted lines for display purposes,
     // but they must not be persisted.
     const getContentForSave = useCallback(
-      (editor: monaco.editor.IStandaloneCodeEditor): string => {
+      (
+        editor: monaco.editor.IStandaloneCodeEditor,
+        extraDropLines: number[] = []
+      ): string => {
         const model = editor.getModel();
-        if (!model || nonConflictDeletedIdsRef.current.length === 0) {
+        if (
+          !model ||
+          (nonConflictDeletedIdsRef.current.length === 0 &&
+            extraDropLines.length === 0)
+        ) {
           return editor.getValue();
         }
 
-        const deletedPositions = new Set<number>();
+        const deletedPositions = new Set<number>(extraDropLines);
         for (const id of nonConflictDeletedIdsRef.current) {
           const range = model.getDecorationRange(id);
           if (range) deletedPositions.add(range.startLineNumber);
@@ -152,6 +167,20 @@ export const ConflictResultMonacoEditor = memo(
         const model = editor.getModel();
         const savePath = filePathRef.current.replace(/^\//, "");
         const savedContent = getContentForSave(editor);
+        // Placeholders are dropped only from the disk copy so saved block ranges
+        // still match the editor copy on remount.
+        const placeholderLines = model
+          ? findPlaceholderLineNumbers(
+              model,
+              trackedRangesRef.current,
+              placeholderBlocksRef.current,
+              manuallyEditedBlocksRef.current
+            )
+          : [];
+        const diskContent =
+          placeholderLines.length > 0
+            ? getContentForSave(editor, placeholderLines)
+            : savedContent;
 
         // Compute block ranges in the saved content's coordinate space.
         // The Monaco tracked ranges reflect positions in the augmented content
@@ -187,7 +216,7 @@ export const ConflictResultMonacoEditor = memo(
         }
 
         const savePromise = window.api
-          .saveRepositoryFile(savePath, savedContent)
+          .saveRepositoryFile(savePath, diskContent)
           .then((size) => {
             onContentSavedRef.current?.(
               savedContent,
@@ -400,7 +429,7 @@ export const ConflictResultMonacoEditor = memo(
                 range.endLineNumber,
                 model.getLineMaxColumn(range.endLineNumber)
               ),
-              text: block.baseLines.join("\n"),
+              text: blockLinesToEditText(block.baseLines),
             },
           ]);
         } finally {
@@ -430,6 +459,9 @@ export const ConflictResultMonacoEditor = memo(
         const model = editor.getModel();
         if (model) {
           model.setValue(content);
+          if (needsCrlf(content, conflictBlocksRef.current)) {
+            model.setEOL(monacoInstance.editor.EndOfLineSequence.CRLF);
+          }
         }
 
         // Create tracked ranges
@@ -607,6 +639,9 @@ export const ConflictResultMonacoEditor = memo(
           const model = editor.getModel();
           if (model) {
             model.setValue(content);
+            if (needsCrlf(content, conflictBlocksRef.current)) {
+              model.setEOL(monacoInstance.editor.EndOfLineSequence.CRLF);
+            }
           }
         } finally {
           isProgrammaticEditRef.current = false;

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
+import { blockLinesToEditText } from "./blockLinesToEditText";
 import { getBlockLines } from "./monacoEditorConfig";
 
 import type { BlockResolutions, ConflictBlock } from "@shared/conflicts";
@@ -71,7 +72,7 @@ export function applyBlockResolutionEdits({
           range.endLineNumber,
           model.getLineMaxColumn(range.endLineNumber)
         ),
-        text: newLines.join("\n"),
+        text: blockLinesToEditText(newLines),
       },
     ]);
     didEdit = true;

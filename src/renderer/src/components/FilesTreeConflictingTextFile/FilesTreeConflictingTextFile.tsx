@@ -818,6 +818,14 @@ export const FilesTreeConflictingTextFile = ({
     filePath,
   ]);
 
+  const placeholderBlocks = useMemo(() => {
+    const blocks: Record<number, true> = {};
+    for (const r of mergedResult?.resultBlockRanges ?? []) {
+      if (r.isPlaceholder) blocks[r.blockIndex] = true;
+    }
+    return blocks;
+  }, [mergedResult]);
+
   const resultContent = useMemo(
     () => (
       <div css={[textFileWrapperStyle]}>
@@ -843,6 +851,7 @@ export const FilesTreeConflictingTextFile = ({
               conflictBlocks={fileConflict.conflictBlocks as ConflictBlock[]}
               blockResolutions={blockResolutions ?? null}
               manuallyEditedBlocks={manuallyEditedBlocks}
+              placeholderBlocks={placeholderBlocks}
               onBlockManuallyEdited={handleBlockManuallyEdited}
               onContentEdited={onContentEdited ?? noop}
               onContentSaved={handleResultContentSaved}
@@ -870,6 +879,7 @@ export const FilesTreeConflictingTextFile = ({
       mergedResult,
       blockResolutions,
       manuallyEditedBlocks,
+      placeholderBlocks,
       handleBlockManuallyEdited,
       onContentEdited,
       handleResultContentSaved,

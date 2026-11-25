@@ -25,6 +25,7 @@ export type ConflictMergedResult = {
   rows: RowItem[];
   rowsCount: number;
   content: string;
+  diskContent: string;
   isFullyResolved: boolean;
   resultBlockRanges: ResultBlockRange[];
 };
@@ -65,6 +66,7 @@ export const selectedFileConflictMergedResultSelector = createSelector(
     const isDeleteModifyResult = isCurrentFileDeleted || isIncomingFileDeleted;
 
     let content: string;
+    let diskContent: string;
     let isFullyResolved: boolean;
     let resultBlockRanges: ResultBlockRange[];
     let baseLineForResult: (number | null)[];
@@ -74,16 +76,22 @@ export const selectedFileConflictMergedResultSelector = createSelector(
         wholeFileResolution === ConflictResolutionSide.THEIRS
           ? theirs.content
           : ours.content;
+      diskContent = content;
       isFullyResolved = true;
       resultBlockRanges = [];
       baseLineForResult = [];
     } else {
-      ({ content, isFullyResolved, resultBlockRanges, baseLineForResult } =
-        buildMergedResult({
-          conflictBlocks,
-          blockResolutions: resolutions,
-          baseContent: base.content,
-        }));
+      ({
+        content,
+        diskContent,
+        isFullyResolved,
+        resultBlockRanges,
+        baseLineForResult,
+      } = buildMergedResult({
+        conflictBlocks,
+        blockResolutions: resolutions,
+        baseContent: base.content,
+      }));
     }
 
     // Diff handles character-level highlights (inline green/red spans)
@@ -156,6 +164,7 @@ export const selectedFileConflictMergedResultSelector = createSelector(
     return {
       ...resultRows,
       content,
+      diskContent,
       isFullyResolved,
       resultBlockRanges,
     };

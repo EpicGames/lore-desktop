@@ -153,7 +153,7 @@ export const conflictFileWriteMiddleware: Middleware = (
       // On success, record the written byte size so the result file
       // size can be read from state without re-encoding.
       window.api
-        .saveRepositoryFile(filePath, mergedResult.content)
+        .saveRepositoryFile(filePath, mergedResult.diskContent)
         .then((size) => {
           if (!repositoryId) return;
           storeApi.dispatch(

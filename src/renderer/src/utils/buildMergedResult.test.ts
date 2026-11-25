@@ -454,4 +454,54 @@ describe("buildMergedResult", () => {
       { blockIndex: 1, startLine: 5, endLine: 6 },
     ]);
   });
+
+  describe("purely-additive block (empty base region)", () => {
+    const additiveBlocks: ConflictBlock[] = [
+      {
+        blockIndex: 0,
+        oursLines: ["ours\r"],
+        theirsLines: ["theirs\r"],
+        baseLines: [],
+        contextBefore: ["header\r"],
+        contextAfter: ["footer\r", ""],
+      },
+    ];
+    const additiveBase = "header\r\nfooter\r\n";
+
+    it("keeps a placeholder line in content but leaves it out of diskContent while unresolved", () => {
+      const result = buildMergedResult({
+        conflictBlocks: additiveBlocks,
+        blockResolutions: {},
+        baseContent: additiveBase,
+      });
+
+      expect(result.content).toBe("header\r\n\nfooter\r\n");
+      expect(result.diskContent).toBe("header\r\nfooter\r\n");
+      expect(result.resultBlockRanges).toEqual([
+        { blockIndex: 0, startLine: 2, endLine: 2, isPlaceholder: true },
+      ]);
+    });
+
+    it("leaves the placeholder out of diskContent when the block is ignored", () => {
+      const result = buildMergedResult({
+        conflictBlocks: additiveBlocks,
+        blockResolutions: { 0: BlockResolutionChoice.IGNORE },
+        baseContent: additiveBase,
+      });
+
+      expect(result.diskContent).toBe("header\r\nfooter\r\n");
+    });
+
+    it("writes the accepted side and no placeholder once resolved", () => {
+      const result = buildMergedResult({
+        conflictBlocks: additiveBlocks,
+        blockResolutions: { 0: BlockResolutionChoice.ACCEPT_CURRENT },
+        baseContent: additiveBase,
+      });
+
+      expect(result.diskContent).toBe("header\r\nours\r\nfooter\r\n");
+      expect(result.diskContent).toBe(result.content);
+      expect(result.resultBlockRanges[0].isPlaceholder).toBeUndefined();
+    });
+  });
 });
