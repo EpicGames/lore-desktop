@@ -4,6 +4,12 @@ All notable changes to `@lore-vcs/branch-visualizer`. The format follows [Keep a
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-11-26
+
+### Added
+
+- Added a `nodeMenuTrigger` prop. With `"hover"`, resting the cursor on a revision node for 0.5 s opens the node menu centred above the node and leaving the node closes it, so the host can render a read-only preview; a click then only selects the revision. The default `"click"` keeps the menu opening on a left click.
+
 ## [2.0.1] - 2026-11-25
 
 ### Fixed

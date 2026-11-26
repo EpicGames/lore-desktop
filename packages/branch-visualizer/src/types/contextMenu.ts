@@ -70,6 +70,8 @@ export type ClickContext =
   | EdgeClickContext
   | BranchLabelClickContext;
 
+export type NodeMenuTrigger = "click" | "hover";
+
 export type MenuRenderFunction = (
   context: ClickContext,
   onClose: () => void

@@ -84,6 +84,7 @@ import type {
   BranchLabelClickHandler,
   ClickContext,
   MenuRenderFunction,
+  NodeMenuTrigger,
   MenuState,
   SwitchBranchRequestHandler,
   RevisionSelectedHandler,
@@ -122,7 +123,11 @@ export interface IRevisionsGraphConnectedProps {
   onRevisionSelected?: RevisionSelectedHandler;
   onBranchLabelClick?: BranchLabelClickHandler;
   onMenuStateChange: (state: MenuState | null) => void;
+  menuOpen?: boolean;
+  nodeMenuTrigger?: NodeMenuTrigger;
 }
+
+const NODE_PREVIEW_DELAY_MS = 500;
 
 export const RevisionsGraphConnected = ({
   viewportDimensions,
@@ -134,6 +139,8 @@ export const RevisionsGraphConnected = ({
   onRevisionSelected,
   onBranchLabelClick,
   onMenuStateChange,
+  menuOpen,
+  nodeMenuTrigger = "click",
 }: IRevisionsGraphConnectedProps) => {
   const dispatch = useAppDispatch();
   const branches = useAppSelector(selectBranches);
@@ -614,9 +621,30 @@ export const RevisionsGraphConnected = ({
     [branches, currentUser]
   );
 
+  const hoverPreviewTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null
+  );
+  const hoverPreviewNodeIdRef = useRef<string | null>(null);
+  const menuOpenRef = useRef(false);
+  menuOpenRef.current = !!menuOpen;
+
+  useEffect(() => {
+    if (!menuOpen) hoverPreviewNodeIdRef.current = null;
+  }, [menuOpen]);
+
+  useEffect(
+    () => () => {
+      if (hoverPreviewTimerRef.current !== null) {
+        clearTimeout(hoverPreviewTimerRef.current);
+      }
+    },
+    []
+  );
+
   const triggerMenu = useCallback(
     (context: ClickContext, anchor: Omit<MenuState, "context" | "content">) => {
       if (!onMenuTrigger) return;
+      hoverPreviewNodeIdRef.current = null;
       try {
         const content = onMenuTrigger(context, () => onMenuStateChange(null));
         if (content) onMenuStateChange({ ...anchor, context, content });
@@ -751,9 +779,59 @@ export const RevisionsGraphConnected = ({
       if (isOtherUsersPersonalBranch(node.branchId)) return;
       if (event.button !== 0) return;
       selectRevision(event, node.branchId, node.id);
-      triggerMenu(buildNodeContext(node), event);
+      if (nodeMenuTrigger === "click") {
+        triggerMenu(buildNodeContext(node), event);
+      }
     },
-    [isOtherUsersPersonalBranch, selectRevision, triggerMenu, buildNodeContext]
+    [
+      isOtherUsersPersonalBranch,
+      selectRevision,
+      nodeMenuTrigger,
+      triggerMenu,
+      buildNodeContext,
+    ]
+  );
+
+  const handleNodeMouseEnter = useCallback(
+    (node: IRevisionNode, event: React.MouseEvent<SVGGElement>) => {
+      if (hoverPreviewTimerRef.current !== null) {
+        clearTimeout(hoverPreviewTimerRef.current);
+        hoverPreviewTimerRef.current = null;
+      }
+      if (nodeMenuTrigger !== "hover") return;
+      if (isOtherUsersPersonalBranch(node.branchId)) return;
+      if (menuOpenRef.current && hoverPreviewNodeIdRef.current === null) return;
+      const element = event.currentTarget;
+      hoverPreviewTimerRef.current = setTimeout(() => {
+        hoverPreviewTimerRef.current = null;
+        if (!element.isConnected) return;
+        if (menuOpenRef.current && hoverPreviewNodeIdRef.current === null)
+          return;
+        const rect = element.getBoundingClientRect();
+        triggerMenu(buildNodeContext(node), {
+          clientX: rect.left + rect.width / 2,
+          clientY: rect.top,
+          anchorRect: rect,
+        });
+        hoverPreviewNodeIdRef.current = node.id;
+      }, NODE_PREVIEW_DELAY_MS);
+    },
+    [nodeMenuTrigger, isOtherUsersPersonalBranch, triggerMenu, buildNodeContext]
+  );
+
+  const handleNodeMouseLeave = useCallback(
+    (node: IRevisionNode) => {
+      if (hoverPreviewTimerRef.current !== null) {
+        clearTimeout(hoverPreviewTimerRef.current);
+        hoverPreviewTimerRef.current = null;
+      }
+      if (hoverPreviewNodeIdRef.current === node.id) {
+        hoverPreviewNodeIdRef.current = null;
+        onMenuStateChange(null);
+        menuOpenRef.current = false;
+      }
+    },
+    [onMenuStateChange]
   );
 
   const handleArchiveIconClick = useCallback(
@@ -989,6 +1067,8 @@ export const RevisionsGraphConnected = ({
           key={node.id}
           className={NODE_INTERACTIVE_CLASS}
           onClick={(e) => handleNodeClick(node, e)}
+          onMouseEnter={(e) => handleNodeMouseEnter(node, e)}
+          onMouseLeave={() => handleNodeMouseLeave(node)}
           style={{ cursor: "pointer" }}
         >
           {graphNode}

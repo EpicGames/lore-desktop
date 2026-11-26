@@ -26,6 +26,7 @@ export type {
   BranchLabelClickContext,
   ClickContext,
   MenuRenderFunction,
+  NodeMenuTrigger,
   SwitchBranchRequestHandler,
   BranchLabelClickHandler,
   RevisionSelectedHandler,

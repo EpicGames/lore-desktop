@@ -49,6 +49,7 @@ import { NoRevisionsMessage } from "../NoRevisionsMessage";
 import type {
   BranchLabelClickHandler,
   MenuRenderFunction,
+  NodeMenuTrigger,
   MenuState,
   SwitchBranchRequestHandler,
   RevisionSelectedHandler,
@@ -58,6 +59,7 @@ import type { IUseViewportCallbacks } from "../../utils/hooks/useViewport";
 export interface IBranchVisualizerProps {
   onMenuTrigger?: MenuRenderFunction;
   onSwitchBranchRequest?: SwitchBranchRequestHandler;
+  nodeMenuTrigger?: NodeMenuTrigger;
   onRevisionSelected?: RevisionSelectedHandler;
   onBranchLabelClick?: BranchLabelClickHandler;
   menuBoundingElement?: HTMLElement;
@@ -137,6 +139,7 @@ const DevStatsBadge = memo(function DevStatsBadge() {
 export const BranchVisualizerConnected = ({
   onMenuTrigger,
   onSwitchBranchRequest,
+  nodeMenuTrigger,
   onRevisionSelected,
   onBranchLabelClick,
   menuBoundingElement,
@@ -277,6 +280,7 @@ export const BranchVisualizerConnected = ({
           <GraphViewport
             onMenuTrigger={onMenuTrigger}
             onSwitchBranchRequest={onSwitchBranchRequest}
+            nodeMenuTrigger={nodeMenuTrigger}
             onRevisionSelected={onRevisionSelected}
             onBranchLabelClick={onBranchLabelClick}
             onMenuStateChange={setMenuState}

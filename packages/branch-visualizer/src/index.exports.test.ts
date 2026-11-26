@@ -76,6 +76,7 @@ describe("index exports", () => {
     expectTypeOf<keyof IBranchVisualizerProps>().toEqualTypeOf<
       | "onMenuTrigger"
       | "onSwitchBranchRequest"
+      | "nodeMenuTrigger"
       | "onRevisionSelected"
       | "onBranchLabelClick"
       | "menuBoundingElement"

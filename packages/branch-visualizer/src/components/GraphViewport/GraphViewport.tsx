@@ -23,6 +23,7 @@ import { RevisionsGraphConnected } from "../RevisionsGraphConnected/RevisionsGra
 import type {
   BranchLabelClickHandler,
   MenuRenderFunction,
+  NodeMenuTrigger,
   MenuState,
   SwitchBranchRequestHandler,
   RevisionSelectedHandler,
@@ -53,6 +54,7 @@ const svgCss = css({
 export interface IGraphViewportProps {
   onMenuTrigger?: MenuRenderFunction;
   onSwitchBranchRequest?: SwitchBranchRequestHandler;
+  nodeMenuTrigger?: NodeMenuTrigger;
   onRevisionSelected?: RevisionSelectedHandler;
   onBranchLabelClick?: BranchLabelClickHandler;
   onMenuStateChange: (state: MenuState | null) => void;
@@ -67,6 +69,7 @@ export interface IGraphViewportProps {
 export const GraphViewport = memo(function GraphViewport({
   onMenuTrigger,
   onSwitchBranchRequest,
+  nodeMenuTrigger,
   onRevisionSelected,
   onBranchLabelClick,
   onMenuStateChange,
@@ -171,6 +174,8 @@ export const GraphViewport = memo(function GraphViewport({
             transform={`translate(${viewport.x}, ${viewport.y}) scale(${viewport.scale})`}
           >
             <RevisionsGraphConnected
+              menuOpen={menuOpen}
+              nodeMenuTrigger={nodeMenuTrigger}
               viewportDimensions={dimensions}
               viewport={viewport}
               fitNodesInViewport={fitNodesInViewport}

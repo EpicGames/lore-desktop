@@ -155,6 +155,7 @@ const AppRoot = () => {
           onSwitchBranchRequest={switchToBranch}
           onRevisionSelected={logRevisionSelected}
           onMenuTrigger={renderDevMenu}
+          nodeMenuTrigger="hover"
         />
       </ErrorBoundary>
     </div>
