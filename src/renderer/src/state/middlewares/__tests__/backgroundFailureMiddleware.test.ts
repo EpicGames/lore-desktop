@@ -11,9 +11,14 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NOT_AUTHENTICATED_ERROR_NAME } from "../../actions/authResult";
 import { lastLoadedRepositorySelector } from "../../selectors/lastLoadedRepositorySelector";
 import {
+  addAlertBanner,
+  removeAlertBanner,
+} from "../../slices/alertBannersSlice";
+import {
   BACKGROUND_FAILURE_ALERT_ID,
   backgroundFailureMiddleware,
 } from "../backgroundFailureMiddleware";
+import { REPOSITORY_METADATA_MISSING_ALERT_ID } from "../repositoryMetadataMissingAlertMiddleware";
 import { SIGNED_OUT_ALERT_ID } from "../signedOutAlertMiddleware";
 
 import type { SliceRepository } from "../../slices/repositoriesSlice";
@@ -227,6 +232,22 @@ describe("backgroundFailureMiddleware", () => {
     invoke(rejected("lore/revisionHistory", true));
 
     expect(addedAlertIds(dispatch)).toEqual([]);
+  });
+
+  it("drops a showing warning when the metadata-missing banner appears", () => {
+    const { dispatch, invoke } = setup([{ id: BACKGROUND_FAILURE_ALERT_ID }]);
+
+    invoke(
+      addAlertBanner({
+        id: REPOSITORY_METADATA_MISSING_ALERT_ID,
+        status: "critical",
+        message: "missing",
+      })
+    );
+
+    expect(dispatch).toHaveBeenCalledWith(
+      removeAlertBanner(BACKGROUND_FAILURE_ALERT_ID)
+    );
   });
 
   it("clears the warning once a background refresh succeeds", () => {

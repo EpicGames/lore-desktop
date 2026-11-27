@@ -225,7 +225,12 @@ export function watchRepo(
   };
 
   return {
-    close: () => watcher.close(),
+    close: () => {
+      // A pending flush would report this repo's state after a switch.
+      debouncedFlush.cancel();
+      debouncedMetaFlush?.cancel();
+      watcher.close();
+    },
     setExcludedPaths,
   };
 }

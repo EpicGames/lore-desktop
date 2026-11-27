@@ -520,6 +520,19 @@ describe("RepositoriesLocalActionsConnected — opening a repository", () => {
     });
   });
 
+  it("explains a missing .lore folder instead of the raw error", async () => {
+    await openRepoRejectingWith({
+      name: "Error",
+      message: `Error invoking remote method 'lore:invoke': Error: authLoginInteractive: not a repository: ${REPO.repositoryPath}`,
+    });
+
+    expect(banners()[0].payload).toMatchObject({
+      id: `open-repository-failed-${REPO.repositoryPath}`,
+      status: "critical",
+      message: "repositories.openFailedMetadataMissing",
+    });
+  });
+
   it("shows no banner when the load was superseded", async () => {
     await openRepoRejectingWith("superseded");
 

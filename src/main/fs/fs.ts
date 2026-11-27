@@ -29,6 +29,7 @@ import {
 import { shutdownUassetPreviewWorker } from "./uasset/uassetPreview";
 import { watchRepo, type WatchRepoHandle } from "./watchRepo";
 import { broadCastEventToViews } from "../utils/broadcastEventToViews";
+import { hasRepositoryMarker } from "../utils/repositoryMarker";
 import { resolveRepositoryContentPath } from "../utils/repositoryMetadataPath";
 import {
   clearRealpathRootCache,
@@ -257,7 +258,13 @@ export function initFsIPC(
       broadcast(ipcEvent.REPOSITORY_FS_CHANGE, changes);
     },
     () => {
-      broadcast(ipcEvent.REPOSITORY_META_CHANGE, null);
+      // Deleting .lore/.urc lands here too; without one every Lore call fails.
+      broadcast(
+        hasRepositoryMarker(repositoryPath)
+          ? ipcEvent.REPOSITORY_META_CHANGE
+          : ipcEvent.REPOSITORY_METADATA_MISSING,
+        null
+      );
     }
   );
 

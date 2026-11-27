@@ -83,6 +83,9 @@ export interface Api {
     cb: (event: IpcRendererEvent, fsChangeSet: FsChangeSet) => void
   ): IpcUnsubscribe;
   onRepositoryMetaChange(cb: (event: IpcRendererEvent) => void): IpcUnsubscribe;
+  onRepositoryMetadataMissing(
+    cb: (event: IpcRendererEvent) => void
+  ): IpcUnsubscribe;
   setRepositoryExcludedPaths(paths: readonly string[]): Promise<void>;
   addRepositoryToIgnore(
     relativePath: string,
@@ -283,6 +286,11 @@ const api: Api = {
     ipcRenderer.on(ipcEvent.REPOSITORY_META_CHANGE, cb);
     return () =>
       ipcRenderer.removeListener(ipcEvent.REPOSITORY_META_CHANGE, cb);
+  },
+  onRepositoryMetadataMissing: (cb) => {
+    ipcRenderer.on(ipcEvent.REPOSITORY_METADATA_MISSING, cb);
+    return () =>
+      ipcRenderer.removeListener(ipcEvent.REPOSITORY_METADATA_MISSING, cb);
   },
   setRepositoryExcludedPaths: (paths) =>
     ipcRenderer.invoke(ipcEvent.SET_REPOSITORY_EXCLUDED_PATHS, paths),

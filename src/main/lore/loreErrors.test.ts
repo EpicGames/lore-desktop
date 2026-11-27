@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import {
+  isMissingRepositoryMetadataError,
   isTransientConnectionError,
   stripLocationSuffix,
   stripVariantSuffix,
@@ -63,5 +64,20 @@ describe("isTransientConnectionError", () => {
 
   it("handles an undefined message", () => {
     expect(isTransientConnectionError(undefined)).toBe(false);
+  });
+});
+
+describe("isMissingRepositoryMetadataError", () => {
+  it("matches main's refusal for a path without .lore/.urc", () => {
+    expect(
+      isMissingRepositoryMetadataError(
+        "Error invoking remote method 'lore:invoke': Error: authLoginInteractive: not a repository: /repo"
+      )
+    ).toBe(true);
+  });
+
+  it("ignores other errors", () => {
+    expect(isMissingRepositoryMetadataError("Branch has diverged")).toBe(false);
+    expect(isMissingRepositoryMetadataError(undefined)).toBe(false);
   });
 });

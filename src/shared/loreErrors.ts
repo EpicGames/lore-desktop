@@ -50,6 +50,15 @@ export function isUefnUnsupportedError(message: string | undefined): boolean {
   );
 }
 
+// Main's refusal for a path without .lore/.urc; shared so the check can't drift.
+export const NOT_A_REPOSITORY_ERROR = "not a repository";
+
+export function isMissingRepositoryMetadataError(
+  message: string | undefined
+): boolean {
+  return Boolean(message?.includes(`: ${NOT_A_REPOSITORY_ERROR}: `));
+}
+
 // The revision-history walk completes with "Not found" when a revision in a
 // branch's lineage isn't resolvable locally or on the relay (e.g. opening a
 // branch from the Branch Explorer whose history isn't fully present). The

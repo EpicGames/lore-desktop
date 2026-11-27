@@ -17,6 +17,8 @@ export enum ipcEvent {
   DOWNLOAD_REPOSITORY_ASSET = "repository:download-asset",
   REPOSITORY_FS_CHANGE = "repository:change",
   REPOSITORY_META_CHANGE = "repository:meta-change",
+  // Sent instead of META_CHANGE once neither .lore nor .urc is left.
+  REPOSITORY_METADATA_MISSING = "repository:metadata-missing",
   OPEN_LOGS = "repository:logs",
   LOAD_REPOSITORY = "repository:load",
   UNLOAD_REPOSITORY = "repository:unload",

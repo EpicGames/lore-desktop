@@ -5,6 +5,10 @@ import { type Middleware, type MiddlewareAPI } from "@reduxjs/toolkit";
 import i18nInstance from "@renderer/utils/i18n";
 
 import { createBackgroundFailureTracker } from "./backgroundFailureTracker";
+import {
+  isMetadataMissingAlertShowing,
+  REPOSITORY_METADATA_MISSING_ALERT_ID,
+} from "./repositoryMetadataMissingAlertMiddleware";
 import { isSignedOutAlertShowing } from "./signedOutAlertMiddleware";
 import { NOT_AUTHENTICATED_ERROR_NAME } from "../actions/authResult";
 import { lastLoadedRepositorySelector } from "../selectors/lastLoadedRepositorySelector";
@@ -68,6 +72,16 @@ export const backgroundFailureMiddleware: Middleware = (
   return (next) => (action) => {
     const result = next(action);
 
+    // Removed here, not by that middleware, to keep the import one-way.
+    if (
+      addAlertBanner.match(action) &&
+      action.payload.id === REPOSITORY_METADATA_MISSING_ALERT_ID &&
+      isWarningShowing(storeApi.getState())
+    ) {
+      storeApi.dispatch(removeAlertBanner(BACKGROUND_FAILURE_ALERT_ID));
+      return result;
+    }
+
     if (!isBackgroundLoreAction(action)) return result;
 
     const isFulfilled = action.type.endsWith("/fulfilled");
@@ -127,10 +141,12 @@ export const backgroundFailureMiddleware: Middleware = (
       return result;
     }
 
-    // Every remote read fails while signed out; that banner already says why.
+    // Signed out or missing .lore: those banners already say why.
+    const state = storeApi.getState();
     if (
       tracker.recordFailure(Date.now()) &&
-      !isSignedOutAlertShowing(storeApi.getState())
+      !isSignedOutAlertShowing(state) &&
+      !isMetadataMissingAlertShowing(state)
     ) {
       storeApi.dispatch(
         addAlertBanner({

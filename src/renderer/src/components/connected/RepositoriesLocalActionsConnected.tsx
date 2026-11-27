@@ -58,7 +58,11 @@ import {
   runWithRepositoryAdmission,
 } from "@renderer/utils/runWithRepositoryAdmission";
 import config from "@shared/config";
-import { getErrorMessage, isUefnUnsupportedError } from "@shared/loreErrors";
+import {
+  getErrorMessage,
+  isMissingRepositoryMetadataError,
+  isUefnUnsupportedError,
+} from "@shared/loreErrors";
 import { use, useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { generatePath } from "react-router-dom";
@@ -241,14 +245,18 @@ export function RepositoriesLocalActionsConnected({
           addAlertBanner({
             id: `open-repository-failed-${repo.repositoryPath}`,
             status: "critical",
-            message: message
-              ? t("repositories.openFailed", {
+            message: isMissingRepositoryMetadataError(message)
+              ? t("repositories.openFailedMetadataMissing", {
                   name: repo.repositoryName,
-                  error: message,
                 })
-              : t("repositories.openFailedUnknown", {
-                  name: repo.repositoryName,
-                }),
+              : message
+                ? t("repositories.openFailed", {
+                    name: repo.repositoryName,
+                    error: message,
+                  })
+                : t("repositories.openFailedUnknown", {
+                    name: repo.repositoryName,
+                  }),
           })
         );
       }

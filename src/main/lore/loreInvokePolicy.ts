@@ -23,6 +23,7 @@
 import path from "path";
 
 import { UNTRUSTED_GLOBAL_ARGS, type InvokeArguments } from "@shared/invoke";
+import { NOT_A_REPOSITORY_ERROR } from "@shared/loreErrors";
 import { isSafePathSegment } from "@shared/pathSegment";
 import { isLoreTransportUrl } from "@shared/remoteServer";
 import log from "electron-log";
@@ -123,7 +124,7 @@ function callerRepositoryRoot(loreLibCall: string, raw: unknown): string {
     throw new Error(`${loreLibCall}: invalid repository path`);
   }
   if (!hasRepositoryMarker(raw)) {
-    throw new Error(`${loreLibCall}: not a repository: ${raw}`);
+    throw new Error(`${loreLibCall}: ${NOT_A_REPOSITORY_ERROR}: ${raw}`);
   }
   return raw;
 }

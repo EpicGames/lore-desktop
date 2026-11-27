@@ -1,11 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
-import { sep as PATH_SEP } from "path";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "fs";
+import { tmpdir } from "os";
+import path, { sep as PATH_SEP } from "path";
 
 import { describe, expect, it } from "vitest";
 
-import { squashByAncestry } from "../watchRepo";
+import { squashByAncestry, watchRepo } from "../watchRepo";
 
 const p = (...segments: string[]) => PATH_SEP + segments.join(PATH_SEP);
 
@@ -79,5 +81,32 @@ describe("squashByAncestry", () => {
     }
     expect(paths).toHaveLength(20_000);
     expect(squashByAncestry(paths)).toHaveLength(20_000);
+  }, 10_000);
+});
+
+describe("watchRepo", () => {
+  // A repo switch closes the watcher; a check still waiting on the debounce
+  // would otherwise report the old repo's state against the new one.
+  it("drops a pending metadata change when closed", async () => {
+    const repo = realpathSync(mkdtempSync(path.join(tmpdir(), "watch-repo-")));
+    mkdirSync(path.join(repo, ".lore"));
+    let metaChanges = 0;
+    const handle = watchRepo(
+      repo,
+      [".lore"],
+      () => {},
+      () => metaChanges++
+    );
+    try {
+      await new Promise((r) => setTimeout(r, 300));
+      rmSync(path.join(repo, ".lore"), { recursive: true });
+      await new Promise((r) => setTimeout(r, 300));
+      handle.close();
+      await new Promise((r) => setTimeout(r, 2000));
+      expect(metaChanges).toBe(0);
+    } finally {
+      handle.close();
+      rmSync(repo, { recursive: true, force: true });
+    }
   }, 10_000);
 });
