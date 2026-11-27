@@ -22,6 +22,11 @@ export interface BranchInfoArgs {
   branch?: string;
 }
 
+export interface BranchListArgs {
+  local?: boolean;
+  remote?: boolean;
+}
+
 // Read a string field from an unknown payload, accepting either
 // PascalCase or camelCase. PascalCase wins — it's upstream's
 // authoritative shape.
@@ -103,6 +108,18 @@ export function translateBranchInfoArgs(payload: unknown): BranchInfoArgs {
   const branch = readStringField(obj, "Branch", "branch");
   if (branch !== undefined) return { branch };
   return {};
+}
+
+export function translateBranchListArgs(payload: unknown): BranchListArgs {
+  const obj = asObject(payload);
+  if (!obj) return {};
+
+  const result: BranchListArgs = {};
+  const local = readBooleanField(obj, "Local", "local");
+  if (local !== undefined) result.local = local;
+  const remote = readBooleanField(obj, "Remote", "remote");
+  if (remote !== undefined) result.remote = remote;
+  return result;
 }
 
 export interface AuthUserInfoArgs {

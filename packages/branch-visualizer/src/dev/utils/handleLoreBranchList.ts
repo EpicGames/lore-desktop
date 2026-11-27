@@ -10,103 +10,107 @@ import { correlationId } from "../../utils/correlationId";
 
 export const handleLoreBranchList = (commandId: string, args = "") => {
   const { branches: mockBranches } = getActiveFixture();
-  const localOnly = !!(JSON.parse(args || "{}") as { Local?: boolean }).Local;
+  const scope = JSON.parse(args || "{}") as {
+    Local?: boolean;
+    Remote?: boolean;
+  };
+  const wantLocal = !scope.Remote || !!scope.Local;
+  const wantRemote = !scope.Local || !!scope.Remote;
   const syncedArchived = Object.values(mockBranches).find(
     (branch) => branch.isArchived && branch.isCurrent
   );
-  // Local branches
-  send(commandId, {
-    tag: LoreEventTag.BRANCH_LIST_BEGIN,
-    tagName: "branchListBegin",
-    data: { location: LoreBranchLocation.LOCAL },
-  });
+  if (wantLocal) {
+    // Local branches
+    send(commandId, {
+      tag: LoreEventTag.BRANCH_LIST_BEGIN,
+      tagName: "branchListBegin",
+      data: { location: LoreBranchLocation.LOCAL },
+    });
 
-  let localCount = 0;
-  for (const branch of Object.values(mockBranches)) {
-    if (branch.isArchived) continue;
-    if (branch.latest) {
-      const entry = {
-        location: LoreBranchLocation.LOCAL,
-        id: branch.id,
-        name: branch.name,
-        category: branch.category,
-        latest: branch.latest,
-        stack: branch.parentId
-          ? [{ branch: branch.parentId, revision: branch.branchPoint }]
-          : [],
-        creator: branch.createdBy.id,
-        created: branch.createdAt,
-        isCurrent: branch.isCurrent,
-        archived: false,
-      };
-      send(commandId, {
-        tag: LoreEventTag.BRANCH_LIST_ENTRY,
-        tagName: "branchListEntry",
-        data: entry,
-      });
-      localCount = localCount + 1;
+    let localCount = 0;
+    for (const branch of Object.values(mockBranches)) {
+      if (branch.isArchived) continue;
+      if (branch.latest) {
+        const entry = {
+          location: LoreBranchLocation.LOCAL,
+          id: branch.id,
+          name: branch.name,
+          category: branch.category,
+          latest: branch.latest,
+          stack: branch.parentId
+            ? [{ branch: branch.parentId, revision: branch.branchPoint }]
+            : [],
+          creator: branch.createdBy.id,
+          created: branch.createdAt,
+          isCurrent: branch.isCurrent,
+          archived: false,
+        };
+        send(commandId, {
+          tag: LoreEventTag.BRANCH_LIST_ENTRY,
+          tagName: "branchListEntry",
+          data: entry,
+        });
+        localCount = localCount + 1;
+      }
     }
+
+    send(commandId, {
+      tag: LoreEventTag.BRANCH_LIST_END,
+      tagName: "branchListEnd",
+      data: { location: LoreBranchLocation.LOCAL, count: localCount },
+    });
+    sendComplete(commandId);
+    sendEnd(commandId);
   }
 
-  send(commandId, {
-    tag: LoreEventTag.BRANCH_LIST_END,
-    tagName: "branchListEnd",
-    data: { location: LoreBranchLocation.LOCAL, count: localCount },
-  });
-  sendComplete(commandId);
-  sendEnd(commandId);
+  if (wantRemote) {
+    // Remote branches
+    send(commandId, {
+      tag: LoreEventTag.BRANCH_LIST_BEGIN,
+      tagName: "branchListBegin",
+      data: { location: LoreBranchLocation.REMOTE },
+    });
 
-  if (localOnly) {
-    sendSyncedArchivedSwitch(syncedArchived);
-    return;
-  }
+    let remoteCount = 0;
+    for (const branch of Object.values(mockBranches)) {
+      if (branch.isArchived) continue;
+      if (branch.isRemoteArchived) continue;
+      if (branch.latestRemote) {
+        const entry = {
+          location: LoreBranchLocation.REMOTE,
+          id: branch.id,
+          name: branch.name,
+          category: branch.category,
+          latestRemote: branch.latestRemote,
+          latest: branch.latestRemote,
+          stack: branch.parentId
+            ? [{ branch: branch.parentId, revision: branch.branchPoint }]
+            : [],
+          creator: branch.createdBy.id,
+          created: branch.createdAt,
+          isCurrent: false,
+          archived: false,
+        };
+        send(commandId, {
+          tag: LoreEventTag.BRANCH_LIST_ENTRY,
+          tagName: "branchListEntry",
+          data: entry,
+        });
 
-  // Remote branches
-  send(commandId, {
-    tag: LoreEventTag.BRANCH_LIST_BEGIN,
-    tagName: "branchListBegin",
-    data: { location: LoreBranchLocation.REMOTE },
-  });
-
-  let remoteCount = 0;
-  for (const branch of Object.values(mockBranches)) {
-    if (branch.isArchived) continue;
-    if (branch.isRemoteArchived) continue;
-    if (branch.latestRemote) {
-      const entry = {
-        location: LoreBranchLocation.REMOTE,
-        id: branch.id,
-        name: branch.name,
-        category: branch.category,
-        latestRemote: branch.latestRemote,
-        latest: branch.latestRemote,
-        stack: branch.parentId
-          ? [{ branch: branch.parentId, revision: branch.branchPoint }]
-          : [],
-        creator: branch.createdBy.id,
-        created: branch.createdAt,
-        isCurrent: false,
-        archived: false,
-      };
-      send(commandId, {
-        tag: LoreEventTag.BRANCH_LIST_ENTRY,
-        tagName: "branchListEntry",
-        data: entry,
-      });
-
-      remoteCount++;
+        remoteCount++;
+      }
     }
+
+    send(commandId, {
+      tag: LoreEventTag.BRANCH_LIST_END,
+      tagName: "branchListEnd",
+      data: { location: LoreBranchLocation.REMOTE, count: remoteCount },
+    });
+    sendComplete(commandId);
+    sendEnd(commandId);
   }
 
-  send(commandId, {
-    tag: LoreEventTag.BRANCH_LIST_END,
-    tagName: "branchListEnd",
-    data: { location: LoreBranchLocation.REMOTE, count: remoteCount },
-  });
-  sendComplete(commandId);
-  sendEnd(commandId);
-
-  sendSyncedArchivedSwitch(syncedArchived);
+  if (wantLocal) sendSyncedArchivedSwitch(syncedArchived);
 };
 
 const sendSyncedArchivedSwitch = (

@@ -63,6 +63,37 @@ describe("shortCircuits", () => {
       expect(entryIds).toEqual(["a", "b", "c"]);
     });
 
+    it.each([
+      ["Local", { Local: true }, ["a"]],
+      ["Remote", { Remote: true }, ["b"]],
+    ])("emits only the %s list for that scope", async (_name, payload, ids) => {
+      const emitted: Array<{ commandId: string; event: UpstreamEvent }> = [];
+      const { handler } = createBranchListHandler({
+        data: {
+          get: vi.fn(async () => [
+            B({ id: "a", location: "local" }),
+            B({ id: "b", location: "remote" }),
+          ]),
+        } as never,
+        emit: (commandId, event) => emitted.push({ commandId, event }),
+      });
+
+      handler("cmd-1", payload);
+      await tick();
+
+      expect(emitted.map((e) => e.event.tagName)).toEqual([
+        "branchListBegin",
+        "branchListEntry",
+        "branchListEnd",
+        "complete",
+      ]);
+      expect(
+        emitted
+          .filter((e) => e.event.tagName === "branchListEntry")
+          .map((e) => (e.event.data as { id: string }).id)
+      ).toEqual(ids);
+    });
+
     it("waits for the first defined branch list, then emits it and unsubscribes", async () => {
       const emitted: Array<{ commandId: string; event: UpstreamEvent }> = [];
       const dataGet = vi.fn(async () => undefined);

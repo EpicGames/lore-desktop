@@ -328,16 +328,24 @@ describe("ipcMiddleware", () => {
 
   describe("action handlers", () => {
     describe("branchListRequested", () => {
-      it("Should send BRANCH_LIST command", () => {
+      it("Should send explicit local and remote BRANCH_LIST commands", () => {
         const middleware =
           createIPCMiddleware(ipcProvider)(storeMock)(nextMock);
 
         void middleware(branchListRequested());
 
         expect(nextMock).toHaveBeenCalledWith(branchListRequested());
-        expect(ipcProvider.sendCalls).toHaveLength(1);
-        expect(ipcProvider.sendCalls[0].commandName).toBe(
-          LoreCommands.BRANCH_LIST
+        expect(ipcProvider.sendCalls).toHaveLength(2);
+        expect(ipcProvider.sendCalls.map((c) => c.commandName)).toEqual([
+          LoreCommands.BRANCH_LIST,
+          LoreCommands.BRANCH_LIST,
+        ]);
+        expect(ipcProvider.sendCalls.map((c) => c.args)).toEqual([
+          { Local: true },
+          { Remote: true },
+        ]);
+        expect(ipcProvider.sendCalls[0].commandId).not.toBe(
+          ipcProvider.sendCalls[1].commandId
         );
       });
     });
@@ -7497,7 +7505,7 @@ describe("local-only list mode", () => {
     };
   };
 
-  it("sends BRANCH_LIST with Local when remote branches are disabled and without args otherwise", () => {
+  it("sends one local BRANCH_LIST when remote branches are disabled and explicit local and remote lists otherwise", () => {
     const middleware = createIPCMiddleware(ipcProvider)(storeMock)(vi.fn());
 
     void middleware(branchListRequested({ remoteBranchesEnabled: false }));
@@ -7506,8 +7514,10 @@ describe("local-only list mode", () => {
 
     expect(ipcProvider.sendCalls.map((c) => c.args)).toEqual([
       { Local: true },
-      undefined,
-      undefined,
+      { Local: true },
+      { Remote: true },
+      { Local: true },
+      { Remote: true },
     ]);
   });
 

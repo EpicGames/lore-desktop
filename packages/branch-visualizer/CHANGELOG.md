@@ -4,6 +4,12 @@ All notable changes to `@lore-vcs/branch-visualizer`. The format follows [Keep a
 
 ## [Unreleased]
 
+## [2.1.1] - 2026-11-26
+
+### Fixed
+
+- Fixed the graph staying on the loading overlay with a Lore that lists only local branches by default. The visualizer now requests the local and the remote branch list as two explicit commands, so a host that answers `lore_branch_list` itself must honour `Local` and `Remote`.
+
 ## [2.1.0] - 2026-11-26
 
 ### Added

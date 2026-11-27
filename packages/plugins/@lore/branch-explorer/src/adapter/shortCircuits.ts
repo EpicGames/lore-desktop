@@ -15,6 +15,7 @@
 
 import {
   translateBranchInfoArgs,
+  translateBranchListArgs,
   translateRevisionHistoryArgs,
   extractBranchIdFromRevisionHistoryPayload,
 } from "./argsTranslation";
@@ -120,7 +121,8 @@ async function getLoadedBranches(
 
 // Project the host's Branch list onto the upstream per-location streaming
 // protocol: BRANCH_LIST_BEGIN, N × BRANCH_LIST_ENTRY, BRANCH_LIST_END for
-// each of local + remote, then a single COMPLETE so the visualizer's
+// each requested location (both when the payload names neither), then a
+// single COMPLETE so the visualizer's
 // per-command bookkeeping clears.
 //
 // A request issued before the host's first complete branch list parks on a
@@ -132,9 +134,9 @@ export function createBranchListHandler(
 ): BranchListHandlerResult {
   const lifecycle: BranchListLifecycle = { disposed: false, waits: new Set() };
 
-  const handler: CommandHandler = (commandId) => {
+  const handler: CommandHandler = (commandId, payload) => {
     if (lifecycle.disposed) return;
-    void shortCircuitBranchList(commandId, deps, lifecycle);
+    void shortCircuitBranchList(commandId, payload, deps, lifecycle);
   };
 
   function dispose(): void {
@@ -151,14 +153,20 @@ export function createBranchListHandler(
 
 async function shortCircuitBranchList(
   commandId: string,
+  payload: unknown,
   deps: BranchListHandlerDeps,
   lifecycle: BranchListLifecycle
 ): Promise<void> {
+  const { local, remote } = translateBranchListArgs(payload);
+  const either = local || remote;
+  const locations = (["local", "remote"] as const).filter(
+    (name) => !either || (name === "local" ? local : remote)
+  );
   const branches = await getLoadedBranches(deps.data, lifecycle);
   // Abandoned by dispose(), or torn down while the read was in flight: the
   // visualizer is gone, so emit nothing — not even COMPLETE.
   if (!branches || lifecycle.disposed) return;
-  for (const locationName of ["local", "remote"] as const) {
+  for (const locationName of locations) {
     const locationCode: LocationCode =
       locationName === "local" ? LOCATION_LOCAL : LOCATION_REMOTE;
     const subset = branches.filter((b) => b.location === locationName);

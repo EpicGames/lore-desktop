@@ -1360,13 +1360,13 @@ export const createIPCMiddleware =
           action.payload?.revisionBatchSize
         );
         resetRevisionFetchTelemetry();
-        const commandId = correlationId();
-        if (action.payload?.remoteBranchesEnabled === false) {
-          ipcProvider.send(commandId, LoreCommands.BRANCH_LIST, {
-            Local: true,
+        ipcProvider.send(correlationId(), LoreCommands.BRANCH_LIST, {
+          Local: true,
+        });
+        if (action.payload?.remoteBranchesEnabled !== false) {
+          ipcProvider.send(correlationId(), LoreCommands.BRANCH_LIST, {
+            Remote: true,
           });
-        } else {
-          ipcProvider.send(commandId, LoreCommands.BRANCH_LIST);
         }
       } else if (branchInfoRequested.match(action)) {
         const branchId = action.payload;

@@ -105,7 +105,7 @@ describe("debug dump event history through the real store", () => {
   });
 
   it("tracks a Lore command as pending until its COMPLETE", () => {
-    store.dispatch(branchListRequested());
+    store.dispatch(branchListRequested({ remoteBranchesEnabled: false }));
     const { commandId } = ipc.sendCalls.find(
       (c) => c.commandName === LoreCommands.BRANCH_LIST
     )!;
