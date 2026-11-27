@@ -14,11 +14,11 @@ import branchesReducer, {
 import repositoriesReducer from "@renderer/state/slices/repositoriesSlice";
 import i18n from "@renderer/utils/i18n";
 import { cancelReads } from "@renderer/utils/loreReadCancellation";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { act } from "react";
 import { I18nextProvider } from "react-i18next";
 import { Provider } from "react-redux";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { BranchSelectorConnected } from "../BranchSelectorConnected";
 
@@ -202,5 +202,49 @@ describe("BranchSelectorConnected menu placement", () => {
     } finally {
       root.remove();
     }
+  });
+});
+
+const remoteBranch = {
+  "branch-remote": {
+    ...branch("branch-remote", "release/2.0"),
+    location: LoreBranchLocation.REMOTE,
+  },
+};
+
+const menuHeight = () =>
+  (screen.getByRole("listbox").parentElement as HTMLElement).style.height;
+
+describe("BranchSelectorConnected menu size", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("sizes the menu to the rows that match the search", async () => {
+    renderSelector({ remote: remoteBranch });
+    const input = screen.getByRole("combobox");
+
+    fireEvent.mouseDown(input);
+    await waitFor(() => expect(menuHeight()).toMatch(/^calc\(4 \* /));
+
+    fireEvent.change(input, { target: { value: "main" } });
+    await waitFor(() => expect(menuHeight()).toMatch(/^calc\(1 \* /));
+  });
+
+  it("drops a search that EDS ended without reporting it", async () => {
+    vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(500);
+    vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(450);
+    renderSelector({ remote: remoteBranch });
+    const input = screen.getByRole("combobox");
+
+    fireEvent.mouseDown(input);
+    fireEvent.change(input, { target: { value: "1.0" } });
+    await waitFor(() => expect(menuHeight()).toMatch(/^calc\(1 \* /));
+
+    fireEvent.click(screen.getByRole("option", { selected: true }));
+    fireEvent.mouseDown(input);
+
+    await waitFor(() => expect(menuHeight()).toMatch(/^calc\(4 \* /));
+    expect(document.querySelector("mark")).toBeNull();
   });
 });
