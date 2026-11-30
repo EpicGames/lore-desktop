@@ -26,7 +26,15 @@ type RevisionEntry = LoreRevisionHistoryEntryEventData & {
   metadata: RevisionHistoryMetadata;
 };
 
-// Dedup by revision hash and sort by revisionNumber DESC with timestamp tiebreak.
+// Descending by revisionNumber (monotonic along a branch's lineage), newest
+// first. Timestamp only breaks ties on equal revisionNumber.
+const newestFirst = (a: RevisionEntry, b: RevisionEntry) => {
+  const numberDelta = b.revisionNumber - a.revisionNumber;
+  if (numberDelta !== 0) return numberDelta;
+  return Number(b.metadata.timestamp) - Number(a.metadata.timestamp);
+};
+
+// Dedup by revision hash and sort newest first.
 // Shared by the host's selected-branch selector and the per-branch factory below.
 export function dedupAndSortRevisions(
   branchRevisions: Record<string, RevisionEntry> | undefined
@@ -39,16 +47,77 @@ export function dedupAndSortRevisions(
     byHash[rev.revision] = rev;
   }
   const revisions = Object.values(byHash);
-
-  // Global descending sort by revisionNumber (monotonic along a branch's
-  // lineage), newest first. Timestamp only breaks ties on equal revisionNumber.
-  revisions.sort((a, b) => {
-    const numberDelta = b.revisionNumber - a.revisionNumber;
-    if (numberDelta !== 0) return numberDelta;
-    return Number(b.metadata.timestamp) - Number(a.metadata.timestamp);
-  });
-
+  revisions.sort(newestFirst);
   return revisions;
+}
+
+// Scrolling back appends a page of older revisions to the bucket. When every
+// previously sorted entry is still there unchanged and the new ones all sort
+// after the last of them, append the sorted page instead of re-sorting
+// everything loaded so far. Anything else falls back to the full sort.
+export function createIncrementalRevisionSort(): (
+  branchRevisions: Record<string, RevisionEntry> | undefined
+) => RevisionEntry[] {
+  let previousSorted: RevisionEntry[] = [];
+  let previousEntries: Record<string, RevisionEntry> | undefined;
+
+  return (branchRevisions) => {
+    const sorted = sortIncrementally(
+      branchRevisions,
+      previousEntries,
+      previousSorted
+    );
+    previousEntries = branchRevisions;
+    previousSorted = sorted;
+    return sorted;
+  };
+}
+
+function sortIncrementally(
+  branchRevisions: Record<string, RevisionEntry> | undefined,
+  previousEntries: Record<string, RevisionEntry> | undefined,
+  previousSorted: RevisionEntry[]
+): RevisionEntry[] {
+  if (!branchRevisions || !previousEntries || previousSorted.length === 0) {
+    return dedupAndSortRevisions(branchRevisions);
+  }
+  // Dedup is by revision hash; a bucket keyed by anything else needs the full path.
+  const added: RevisionEntry[] = [];
+  // A page re-streams its anchor, replacing that entry; one whose sort key is
+  // unchanged keeps its position.
+  const replaced: Record<string, RevisionEntry> = Object.create(null);
+  let hasReplaced = false;
+  let kept = 0;
+  for (const key in branchRevisions) {
+    const entry = branchRevisions[key];
+    const previous = previousEntries[key];
+    if (entry.revision !== key) return dedupAndSortRevisions(branchRevisions);
+    if (previous === undefined) {
+      added.push(entry);
+      continue;
+    }
+    if (previous !== entry) {
+      if (newestFirst(previous, entry) !== 0) {
+        return dedupAndSortRevisions(branchRevisions);
+      }
+      replaced[key] = entry;
+      hasReplaced = true;
+    }
+    kept++;
+  }
+  if (kept !== previousSorted.length) {
+    return dedupAndSortRevisions(branchRevisions);
+  }
+  if (added.length === 0 && !hasReplaced) return previousSorted;
+  const base = hasReplaced
+    ? previousSorted.map((entry) => replaced[entry.revision] ?? entry)
+    : previousSorted;
+  if (added.length === 0) return base;
+  added.sort(newestFirst);
+  if (newestFirst(base[base.length - 1], added[0]) > 0) {
+    return dedupAndSortRevisions(branchRevisions);
+  }
+  return base.concat(added);
 }
 
 // Per-branch selector factory. Caches one selector instance per branchId so
@@ -99,8 +168,22 @@ const selectedBranchRevisionsSelector = createSelector(
 // branch's revision map reference changes.
 const sortedRevisionsSelector = createSelector(
   [selectedBranchRevisionsSelector],
-  dedupAndSortRevisions
+  createIncrementalRevisionSort()
 );
+
+type ResolvedRevision = RevisionEntry & {
+  metadata: RevisionHistoryMetadataResolved;
+};
+
+// Rows keep their object while their entry and its four user names are the
+// same, so RevisionHistoryItem's memo holds and only changed rows re-render.
+const resolvedRowCache = new WeakMap<
+  RevisionEntry,
+  { names: (string | undefined)[]; row: ResolvedRevision }
+>();
+
+const sameNames = (a: (string | undefined)[], b: (string | undefined)[]) =>
+  a.length === b.length && a.every((name, i) => name === b[i]);
 
 // Enrich with usernames. Cheap recompute when users change; skips the sort.
 export const lastLoadedRepositoryRevisionsSelector = createSelector(
@@ -117,6 +200,15 @@ export const lastLoadedRepositoryRevisionsSelector = createSelector(
     const repositoryUsers = users[repositoryId] || {};
 
     return revisions.map((revision) => {
+      const names = [
+        repositoryUsers[revision.metadata["committed-by"]]?.name,
+        repositoryUsers[revision.metadata["reviewed-by"]]?.name,
+        repositoryUsers[revision.metadata["created-by"]]?.name,
+        repositoryUsers[revision.metadata["merged-by"]]?.name,
+      ];
+      const cached = resolvedRowCache.get(revision);
+      if (cached && sameNames(cached.names, names)) return cached.row;
+
       const {
         title,
         content,
@@ -135,7 +227,7 @@ export const lastLoadedRepositoryRevisionsSelector = createSelector(
       const committedByUsername = repositoryUsers[committedById]?.name;
       const createdByUsername = repositoryUsers[createdById]?.name;
 
-      return {
+      const row: ResolvedRevision = {
         ...revision,
         metadata: {
           ...revision.metadata,
@@ -156,6 +248,8 @@ export const lastLoadedRepositoryRevisionsSelector = createSelector(
           timestamp: Number(revision.metadata["timestamp"]),
         } as RevisionHistoryMetadataResolved,
       };
+      resolvedRowCache.set(revision, { names, row });
+      return row;
     });
   }
 );
