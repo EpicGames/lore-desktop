@@ -39,6 +39,7 @@ import { repositoryImportAlertMiddleware } from "./middlewares/repositoryImportA
 import { repositoryLockAlertMiddleware } from "./middlewares/repositoryLockAlertMiddleware";
 import { repositoryMetadataMissingAlertMiddleware } from "./middlewares/repositoryMetadataMissingAlertMiddleware";
 import { repositoryMetaMiddleware } from "./middlewares/repositoryMetaMiddleware";
+import { repositoryStatePruneMiddleware } from "./middlewares/repositoryStatePruneMiddleware";
 import { repoSwitchMiddleware } from "./middlewares/repoSwitchMiddleware";
 import { revisionsNavigationMiddleware } from "./middlewares/revisionsNavigationMiddleware";
 import { scanRepositoryMiddleware } from "./middlewares/scanRepositoryMiddleware";
@@ -226,6 +227,7 @@ export const store = configureStore({
         branchMergeAlertMiddleware,
         repositoryImportAlertMiddleware,
         repoLastUpdatedMiddleware,
+        repositoryStatePruneMiddleware,
         branchSwitchMiddleware,
         backgroundProcessesMiddleware,
         backgroundFailureMiddleware,

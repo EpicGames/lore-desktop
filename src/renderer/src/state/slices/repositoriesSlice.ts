@@ -383,6 +383,7 @@ const repositoriesSlice = createSlice({
     },
     removeRepository: (state, action: PayloadAction<string>) => {
       delete state.list[action.payload];
+      delete state.repoLastUpdated[action.payload];
       if (state.lastLoadedRepositoryHash === action.payload) {
         state.lastLoadedRepositoryHash = "";
       }

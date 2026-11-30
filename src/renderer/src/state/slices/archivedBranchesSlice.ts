@@ -5,6 +5,7 @@ import { createSlice } from "@reduxjs/toolkit";
 
 import { loreBranchCreate } from "../actions/loreBranchCreate";
 import { loreBranchListArchived } from "../actions/loreBranchListArchived";
+import { repositoryStateRemoved } from "../actions/repositoryState";
 
 import type { LoreBranchListEntryEventData } from "@lore-vcs/sdk/types/events";
 
@@ -22,6 +23,9 @@ const archivedBranchesSlice = createSlice({
   initialState,
   reducers: {},
   extraReducers(builder) {
+    builder.addCase(repositoryStateRemoved, (state, action) => {
+      delete state.list[action.payload.repositoryId];
+    });
     builder.addMatcher(
       loreBranchListArchived.fulfilled.match,
       (state, action) => {

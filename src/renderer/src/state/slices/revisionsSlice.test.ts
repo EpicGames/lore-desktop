@@ -16,6 +16,10 @@ import { loreBranchSwitch } from "../actions/loreBranchSwitch";
 import { loreLoadRepository } from "../actions/loreLoadRepository";
 import { loreRevisionCommit } from "../actions/loreRevisionCommit";
 import { loreRevisionSync } from "../actions/loreRevisionSync";
+import {
+  repositoryStateRemoved,
+  revisionBucketsPruned,
+} from "../actions/repositoryState";
 import { revisionHistoryGapDropped } from "../actions/revisionHistoryGapDropped";
 
 import type { IInitialStateType } from "./revisionsSlice";
@@ -351,6 +355,35 @@ describe("revisionsSlice", () => {
       clearBranchRevisions({ repositoryId: "nope", branchId: "nope" })
     );
     expect(state).toEqual(initialState);
+  });
+
+  it("drops a removed repository's histories and stale markers only", () => {
+    const entry = {} as IInitialStateType["list"][string][string][string];
+    const state = reducer(
+      {
+        ...initialState,
+        list: {
+          "repo-1": { main: { a: entry } },
+          "repo-2": { main: { b: entry } },
+        },
+        staleBranches: { "repo-1:main": {}, "repo-2:main": {} },
+      },
+      repositoryStateRemoved({ repositoryId: "repo-1" })
+    );
+    expect(Object.keys(state.list)).toEqual(["repo-2"]);
+    expect(Object.keys(state.staleBranches)).toEqual(["repo-2:main"]);
+  });
+
+  it("prunes histories of branches outside the keep list", () => {
+    const entry = {} as IInitialStateType["list"][string][string][string];
+    const state = reducer(
+      {
+        ...initialState,
+        list: { "repo-1": { live: { a: entry }, gone: { b: entry } } },
+      },
+      revisionBucketsPruned({ repositoryId: "repo-1", keepBranchIds: ["live"] })
+    );
+    expect(Object.keys(state.list["repo-1"])).toEqual(["live"]);
   });
 
   it("revisionHistoryGapDropped removes only the given hashes from one branch", () => {

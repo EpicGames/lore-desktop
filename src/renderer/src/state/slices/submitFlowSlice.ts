@@ -12,6 +12,7 @@ import { loreBranchSwitch } from "../actions/loreBranchSwitch";
 import { loreFileReset } from "../actions/loreFileReset";
 import { loreLoadRepository } from "../actions/loreLoadRepository";
 import { loreRevisionCommit } from "../actions/loreRevisionCommit";
+import { repositoryStateRemoved } from "../actions/repositoryState";
 
 import type { PayloadAction } from "@reduxjs/toolkit";
 import type {
@@ -437,6 +438,19 @@ const submitFlowSlice = createSlice({
     },
   },
   extraReducers(builder) {
+    builder.addCase(repositoryStateRemoved, (state, action) => {
+      const { repositoryId } = action.payload;
+      delete state.commitDraft[repositoryId];
+      delete state.conflictResolutions[repositoryId];
+      delete state.blockConflictResolutions[repositoryId];
+      delete state.conflictOriginalContents[repositoryId];
+      delete state.conflictInitialized[repositoryId];
+      delete state.optimisticStaging[repositoryId];
+      delete state.manuallyEditedBlocks[repositoryId];
+      delete state.conflictEditedContents[repositoryId];
+      delete state.conflictResultFileSizes[repositoryId];
+      delete state.commitDraftClearedEpoch[repositoryId];
+    });
     builder.addMatcher(loreRevisionCommit.fulfilled.match, (state, action) => {
       clearRepositoryConflictState(state, action.meta.arg.repositoryId);
     });

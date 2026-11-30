@@ -8,6 +8,10 @@ import { loreLoadRepository } from "../actions/loreLoadRepository";
 import { loreRevisionCommit } from "../actions/loreRevisionCommit";
 import { loreRevisionHistory } from "../actions/loreRevisionHistory";
 import { loreRevisionSync } from "../actions/loreRevisionSync";
+import {
+  repositoryStateRemoved,
+  revisionBucketsPruned,
+} from "../actions/repositoryState";
 import { revisionHistoryGapDropped } from "../actions/revisionHistoryGapDropped";
 
 import type { RevisionHistoryMetadata } from "../actions/loreRevisionHistory";
@@ -143,6 +147,22 @@ const revisionsSlice = createSlice({
     },
   },
   extraReducers(builder) {
+    builder.addCase(repositoryStateRemoved, (state, action) => {
+      const { repositoryId } = action.payload;
+      delete state.list[repositoryId];
+      for (const key of Object.keys(state.staleBranches)) {
+        if (key.startsWith(`${repositoryId}:`)) delete state.staleBranches[key];
+      }
+    });
+    builder.addCase(revisionBucketsPruned, (state, action) => {
+      const { repositoryId, keepBranchIds } = action.payload;
+      const buckets = state.list[repositoryId];
+      if (!buckets) return;
+      const keep = new Set(keepBranchIds);
+      for (const branchId of Object.keys(buckets)) {
+        if (!keep.has(branchId)) delete buckets[branchId];
+      }
+    });
     builder.addCase(revisionHistoryGapDropped, (state, action) => {
       const { repositoryId, branchId, hashes } = action.payload;
       const branchMap = state.list[repositoryId]?.[branchId];

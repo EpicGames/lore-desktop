@@ -1,7 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
-import { enqueueLoreCall, isSoleAwaiter } from "./loreQueue";
+import {
+  enqueueLoreCall,
+  isSoleAwaiter,
+  MAX_CACHED_RESULTS,
+} from "./loreQueue";
 
 // Each test uses a UNIQUE key. loreQueue keeps module-level state (queue,
 // inFlightByKey, lastResultByKey) with no reset hook, so unique keys isolate
@@ -344,5 +348,37 @@ describe("isSoleAwaiter", () => {
 
   it("is true for a key with nothing in flight", () => {
     expect(isSoleAwaiter(uniqueKey("idle"))).toBe(true);
+  });
+});
+
+describe("enqueueLoreCall result cache", () => {
+  it("evicts the oldest cached result once the cache is full", async () => {
+    const first = uniqueKey("cache-first");
+    const fn = vi.fn(() => Promise.resolve("value"));
+    await enqueueLoreCall(first, fn, { minIntervalMs: 60_000 });
+    for (let i = 0; i < MAX_CACHED_RESULTS; i++) {
+      await enqueueLoreCall(uniqueKey("cache-fill"), () => Promise.resolve(i), {
+        minIntervalMs: 60_000,
+      });
+    }
+
+    await enqueueLoreCall(first, fn, { minIntervalMs: 60_000 });
+
+    expect(fn).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps a recently used result while the cache fills", async () => {
+    const key = uniqueKey("cache-kept");
+    const fn = vi.fn(() => Promise.resolve("value"));
+    await enqueueLoreCall(key, fn, { minIntervalMs: 60_000 });
+    for (let i = 0; i < MAX_CACHED_RESULTS - 1; i++) {
+      await enqueueLoreCall(uniqueKey("cache-fill"), () => Promise.resolve(i), {
+        minIntervalMs: 60_000,
+      });
+    }
+
+    await enqueueLoreCall(key, fn, { minIntervalMs: 60_000 });
+
+    expect(fn).toHaveBeenCalledTimes(1);
   });
 });

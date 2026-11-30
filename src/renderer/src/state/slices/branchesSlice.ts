@@ -20,6 +20,7 @@ import { loreBranchPush } from "../actions/loreBranchPush";
 import { loreBranchSwitch } from "../actions/loreBranchSwitch";
 import { loreLoadRepository } from "../actions/loreLoadRepository";
 import { loreRevisionCommit } from "../actions/loreRevisionCommit";
+import { repositoryStateRemoved } from "../actions/repositoryState";
 
 import type { BranchListMetadata } from "../actions/loreBranchList";
 import type { LoreEventTag } from "@lore-vcs/sdk/types/enums";
@@ -375,6 +376,10 @@ const branchesSlice = createSlice({
     },
   },
   extraReducers(builder) {
+    builder.addCase(repositoryStateRemoved, (state, action) => {
+      delete state.list[action.payload.repositoryId];
+      delete state.archivingBranches?.[action.payload.repositoryId];
+    });
     builder.addMatcher(loreBranchList.pending.match, (state, action) => {
       const { repositoryId } = action.meta.arg;
       state.list[repositoryId] ??= {

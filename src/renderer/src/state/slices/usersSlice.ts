@@ -3,6 +3,8 @@
 
 import { createSlice } from "@reduxjs/toolkit";
 
+import { repositoryStateRemoved } from "../actions/repositoryState";
+
 import type { UserInfoMetadata } from "../actions/loreUserInfo";
 import type { LoreEventTag } from "@lore-vcs/sdk/types/enums";
 import type { LoreEventTagLoreEventMap } from "@lore-vcs/sdk/types/events";
@@ -47,6 +49,11 @@ const usersSlice = createSlice({
         name: event.data.name,
       };
     },
+  },
+  extraReducers(builder) {
+    builder.addCase(repositoryStateRemoved, (state, action) => {
+      delete state.list[action.payload.repositoryId];
+    });
   },
 });
 

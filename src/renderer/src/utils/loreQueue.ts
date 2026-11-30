@@ -37,8 +37,20 @@ const queue: QueueItem[] = [];
 const inFlightByKey: Record<string, Promise<unknown> | undefined> =
   Object.create(null);
 
-const lastResultByKey: Record<string, LastResult | undefined> =
-  Object.create(null);
+// A Map for its insertion order: the oldest result is evicted once the cache
+// is full. Keys include history pages and branch ids, so a session would
+// otherwise keep one entry per page ever read.
+const lastResultByKey = new Map<string, LastResult>();
+export const MAX_CACHED_RESULTS = 500;
+
+function cacheResult(key: string, value: unknown) {
+  lastResultByKey.delete(key);
+  lastResultByKey.set(key, { value, timestamp: Date.now() });
+  if (lastResultByKey.size > MAX_CACHED_RESULTS) {
+    const oldest = lastResultByKey.keys().next().value;
+    if (oldest !== undefined) lastResultByKey.delete(oldest);
+  }
+}
 
 // Callers handed an in-flight run's promise instead of starting their own.
 const joinersByKey: Record<string, number | undefined> = Object.create(null);
@@ -109,7 +121,7 @@ function processQueue() {
         // mint a fresh key per path set — storing those would grow unbounded
         // over a session for entries nothing can ever read.
         if (minIntervalMs > 0) {
-          lastResultByKey[key] = { value: result, timestamp: Date.now() };
+          cacheResult(key, result);
         }
         resolve(result);
         // Coalesce same-tick same-key dupes that piled up behind this run:
@@ -160,7 +172,7 @@ export function enqueueLoreCall<T>(
   }
 
   // Serve a result cached within minIntervalMs unless force bypasses it.
-  const last = lastResultByKey[key];
+  const last = lastResultByKey.get(key);
   if (last && !force && Date.now() - last.timestamp < minIntervalMs) {
     return Promise.resolve(last.value as T);
   }
