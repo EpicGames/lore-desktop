@@ -18,6 +18,8 @@ import { act } from "react";
 import { Provider } from "react-redux";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { AUTO_EXPAND_MAX_FILES } from "../../../FilesTree/constants";
+
 import type { SliceRepository } from "@renderer/state/slices/repositoriesSlice";
 
 const captured: Array<Record<string, unknown>> = [];
@@ -35,7 +37,7 @@ const { ConflictsFlowFilesTreeConnected } =
 const REPO_PATH = "/repos/conflicts-identity";
 const REPO_ID = "repo-conflicts-identity";
 
-const makeConflictFile = (path: string) =>
+const makeConflictFile = (path: string, flagConflictUnresolved = 1) =>
   ({
     path,
     size: 1,
@@ -44,7 +46,7 @@ const makeConflictFile = (path: string) =>
     flagStaged: 1,
     flagMerged: 0,
     flagConflict: 1,
-    flagConflictUnresolved: 1,
+    flagConflictUnresolved,
     flagConflictAutomerged: 0,
     flagConflictMine: 0,
     flagConflictTheirs: 0,
@@ -150,5 +152,42 @@ describe("ConflictsFlowFilesTreeConnected callback identity", () => {
     expect(last.onFileClick).toBe(first.onFileClick);
     expect(last.onDirectoryClick).toBe(first.onDirectoryClick);
     expect(last.onFileMultiSelect).toBe(first.onFileMultiSelect);
+  });
+});
+
+describe("ConflictsFlowFilesTreeConnected auto-expand", () => {
+  beforeEach(() => {
+    captured.length = 0;
+  });
+
+  const renderWith = (statusFiles: SliceRepository["statusFiles"]) => {
+    const store = makeStore();
+    act(() => {
+      store.dispatch(statusRead(statusFiles));
+    });
+    render(
+      <Provider store={store}>
+        <ConflictsFlowFilesTreeConnected
+          selectedFilePaths={EMPTY_SELECTION}
+          onSelectionChange={noop}
+        />
+      </Provider>
+    );
+    return captured[captured.length - 1];
+  };
+
+  it("opens expanded at the file limit", () => {
+    const atLimit = Array.from({ length: AUTO_EXPAND_MAX_FILES }, (_, i) =>
+      makeConflictFile(`src/f${i}.ts`)
+    );
+    expect(renderWith(atLimit).expandedByDefault).toBe(true);
+  });
+
+  it("opens collapsed above the file limit", () => {
+    const overLimit = Array.from(
+      { length: AUTO_EXPAND_MAX_FILES + 1 },
+      (_, i) => makeConflictFile(`src/f${i}.ts`, i % 2)
+    );
+    expect(renderWith(overLimit).expandedByDefault).toBe(false);
   });
 });
