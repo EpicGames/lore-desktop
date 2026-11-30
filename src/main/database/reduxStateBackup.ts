@@ -78,5 +78,39 @@ export const backupReduxState = (
   const file = path.join(directory, `redux_state.backup-${stamp}.json`);
   // "wx": never overwrite an earlier backup.
   fs.writeFileSync(file, withoutAuth(row.state), { flag: "wx", mode: 0o600 });
+  pruneReduxStateBackups(directory, now.getTime());
   return file;
+};
+
+// Each failed restore writes a full copy of the saved state. A run of failed
+// starts writes near-default copies, so the count alone would push out the one
+// with the user's real state: a backup must also be old to be removed.
+export const MAX_REDUX_STATE_BACKUPS = 5;
+export const REDUX_STATE_BACKUP_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+
+const BACKUP_NAME = /^redux_state\.backup-.+\.json$/;
+
+export const pruneReduxStateBackups = (
+  directory: string,
+  now = Date.now()
+): void => {
+  let names: string[];
+  try {
+    names = fs.readdirSync(directory).filter((name) => BACKUP_NAME.test(name));
+  } catch {
+    return;
+  }
+  // The ISO timestamp in the name sorts in time order.
+  names.sort();
+  for (const name of names.slice(0, -MAX_REDUX_STATE_BACKUPS)) {
+    const file = path.join(directory, name);
+    try {
+      if (now - fs.statSync(file).mtimeMs < REDUX_STATE_BACKUP_MAX_AGE_MS) {
+        continue;
+      }
+      fs.unlinkSync(file);
+    } catch {
+      // Best effort: a backup that cannot be removed is left.
+    }
+  }
 };

@@ -1,16 +1,26 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
-import { existsSync, statSync, writeFileSync } from "fs";
+import { spawnSync } from "child_process";
+import {
+  existsSync,
+  mkdirSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from "fs";
 import os from "os";
 import path from "path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
+  TMP_FILES_DIR_PREFIX,
   createTmpFilesDir,
   getTmpFilesDir,
   removeTmpFilesDir,
+  sweepStaleTmpFilesDirs,
 } from "./tmpFilesDir";
 
 afterEach(() => {
@@ -26,7 +36,9 @@ describe("tmpFilesDir", () => {
     const dir = createTmpFilesDir("/repos/game");
 
     expect(path.dirname(dir)).toBe(path.resolve(os.tmpdir()));
-    expect(path.basename(dir)).toMatch(/^lore-desktop-game-/);
+    expect(path.basename(dir)).toMatch(
+      new RegExp(`^lore-desktop-files-${process.pid}-game-`)
+    );
     expect(getTmpFilesDir()).toBe(dir);
     if (process.platform !== "win32") {
       expect(statSync(dir).mode & 0o777).toBe(0o700);
@@ -62,6 +74,45 @@ describe("tmpFilesDir", () => {
   it("keeps an odd repository name out of the directory name", () => {
     const dir = createTmpFilesDir("/repos/we ird$name");
 
-    expect(path.basename(dir)).toMatch(/^lore-desktop-we_ird_name-/);
+    expect(path.basename(dir)).toMatch(
+      new RegExp(`^lore-desktop-files-${process.pid}-we_ird_name-`)
+    );
+  });
+});
+
+describe("sweepStaleTmpFilesDirs", () => {
+  const MONTH_AGO_MS = 30 * 24 * 60 * 60 * 1000;
+  const made: string[] = [];
+  const makeDir = (name: string) => {
+    const dir = path.join(os.tmpdir(), name);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(dir, "out.bin"), "x");
+    const when = (Date.now() - MONTH_AGO_MS) / 1000;
+    utimesSync(dir, when, when);
+    made.push(dir);
+    return dir;
+  };
+
+  afterEach(() => {
+    for (const dir of made.splice(0)) {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("removes a folder whose process is gone and keeps a live one, however old", () => {
+    const deadPid = spawnSync(process.execPath, ["-e", ""]).pid;
+    const tag = `${process.pid}-${Date.now()}`;
+    const crashed = makeDir(`${TMP_FILES_DIR_PREFIX}${deadPid}-game-${tag}`);
+    const live = makeDir(`${TMP_FILES_DIR_PREFIX}${process.pid}-game-${tag}`);
+    writeFileSync(path.join(live, "out.bin"), "written just now");
+    const noPid = makeDir(`${TMP_FILES_DIR_PREFIX}game-${tag}`);
+    const otherFeature = makeDir(`lore-desktop-view-files-${deadPid}-${tag}`);
+
+    sweepStaleTmpFilesDirs();
+
+    expect(existsSync(crashed)).toBe(false);
+    expect(existsSync(live)).toBe(true);
+    expect(existsSync(noPid)).toBe(true);
+    expect(existsSync(otherFeature)).toBe(true);
   });
 });

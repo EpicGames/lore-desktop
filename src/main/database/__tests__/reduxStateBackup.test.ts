@@ -7,7 +7,12 @@ import path from "path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { backupReduxState, type BackupDb } from "../reduxStateBackup";
+import {
+  MAX_REDUX_STATE_BACKUPS,
+  REDUX_STATE_BACKUP_MAX_AGE_MS,
+  backupReduxState,
+  type BackupDb,
+} from "../reduxStateBackup";
 
 const NOW = new Date("2026-11-16T09:30:15.123Z");
 const BACKUP_NAME = "redux_state.backup-2026-11-16T09-30-15-123Z.json";
@@ -106,5 +111,53 @@ describe("backupReduxState", () => {
     expect(fs.readFileSync(path.join(directory, BACKUP_NAME), "utf8")).toBe(
       '{"first":1}'
     );
+  });
+});
+
+describe("backupReduxState pruning", () => {
+  const { db } = fakeDb({ state: "{}" });
+  const backupNames = () =>
+    fs
+      .readdirSync(directory)
+      .filter((name) => name.startsWith("redux_state.backup-"))
+      .sort();
+  const writeBackups = (count: number, ageMs: number) => {
+    for (let i = 0; i < count; i++) {
+      const file = backupReduxState(
+        db,
+        directory,
+        new Date(NOW.getTime() + i * 1000)
+      )!;
+      const when = (NOW.getTime() - ageMs) / 1000;
+      fs.utimesSync(file, when, when);
+    }
+  };
+  const nameAt = (offsetSeconds: number) =>
+    `redux_state.backup-${new Date(NOW.getTime() + offsetSeconds * 1000)
+      .toISOString()
+      .replace(/[:.]/g, "-")}.json`;
+
+  it("removes backups that are both outside the newest and old", () => {
+    const total = MAX_REDUX_STATE_BACKUPS + 3;
+    writeBackups(total, REDUX_STATE_BACKUP_MAX_AGE_MS + 60_000);
+    fs.writeFileSync(path.join(directory, "unrelated.json"), "{}");
+
+    backupReduxState(db, directory, new Date(NOW.getTime() + total * 1000));
+
+    const backups = backupNames();
+    expect(backups).toHaveLength(MAX_REDUX_STATE_BACKUPS);
+    expect(backups.at(-1)).toBe(nameAt(total));
+    expect(fs.existsSync(path.join(directory, "unrelated.json"))).toBe(true);
+  });
+
+  it("keeps a recent backup however many newer ones a run of failed starts wrote", () => {
+    const total = MAX_REDUX_STATE_BACKUPS + 3;
+    writeBackups(total, 0);
+
+    backupReduxState(db, directory, new Date(NOW.getTime() + total * 1000));
+
+    const backups = backupNames();
+    expect(backups).toHaveLength(total + 1);
+    expect(backups[0]).toBe(nameAt(0));
   });
 });
