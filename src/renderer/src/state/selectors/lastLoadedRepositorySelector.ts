@@ -201,6 +201,11 @@ export const currentRepositoryScanScopePathSelector = createSelector(
   (repository) => repository?.scanScopePath
 );
 
+export const currentRepositoryUnscannedChangesSelector = createSelector(
+  [lastLoadedRepositorySelector],
+  (repository) => repository?.unscannedChanges
+);
+
 // Durable "this repo has been scanned" signal; survives app restart.
 export const currentRepositoryLastScannedAtSelector = createSelector(
   [lastLoadedRepositorySelector],

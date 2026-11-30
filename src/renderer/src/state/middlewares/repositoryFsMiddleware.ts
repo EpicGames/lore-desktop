@@ -1,12 +1,15 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
+import { commonFolder } from "@renderer/utils/commonFolder";
 import i18nInstance from "@renderer/utils/i18n";
 import { isIgnoreRuleFile } from "@renderer/utils/isIgnoreRuleFile";
 import { startAfterRunningScans } from "@renderer/utils/runningScans";
 import { toRepositoryRelativePathOrNull } from "@renderer/utils/toRepositoryRelativePaths";
 import { safeDecode } from "@renderer/utils/urlHelpers";
 import { ConflictResolutionSide } from "@shared/conflicts";
+import { MAX_PENDING_PATHS } from "@shared/fs";
+import { SCAN_AUTO_THRESHOLD } from "@shared/scan";
 
 import { filesTreeListDirectories } from "../actions/filesTreeListDirectories";
 import { filesTreeLoadFile } from "../actions/filesTreeLoadFile";
@@ -20,9 +23,12 @@ import { fileTreeSelectedPathSelector } from "../selectors/fileTreeSelectedPathS
 import { lastLoadedRepositorySelector } from "../selectors/lastLoadedRepositorySelector";
 import { addAlertBanner } from "../slices/alertBannersSlice";
 import { invalidateFiles } from "../slices/filesTreeSlice";
+import { addUnscannedChanges } from "../slices/repositoriesSlice";
 
+import type { LoreRepositoryScanRequest } from "../actions/loreRepositoryScan";
 import type { AppDispatch, RootState } from "../store";
 import type { Middleware, MiddlewareAPI } from "@reduxjs/toolkit";
+import type { FsNode } from "@shared/fs";
 
 // Parent dir taking into account posix/windows paths
 const parentDir = (p: string): string => {
@@ -55,6 +61,48 @@ const relativeToRepo = (repoPath: string, fullPath: string): string => {
 // reconciliation is invisible background work that can run for a while on a
 // large repo, so a global flag would hold back an unrelated repository's
 // watcher for that whole time if the user switched away mid-reconciliation.
+// Leading-slash paths of the directories whose children the tree has loaded
+// at or under `scope`: the only listings an overflowed burst can have staled.
+const loadedDirectoriesUnder = (nodes: FsNode[], scope: string): string[] => {
+  const dirs: string[] = scope === "/" ? ["/"] : [];
+  const prefix = scope === "/" ? "/" : `${scope}/`;
+  const walk = (list: FsNode[]) => {
+    for (const node of list) {
+      if (node.type !== "directory" || !node.children) continue;
+      const path = `/${node.relativePath}`;
+      if (path === scope || path.startsWith(prefix)) dirs.push(path);
+      walk(node.children);
+    }
+  };
+  walk(nodes);
+  return dirs;
+};
+
+const isUnder = (path: string, scope: string): boolean =>
+  scope === "/" || path === scope || path.startsWith(`${scope}/`);
+
+// The open conflict file renders from the variants + backup, not the working
+// copy. A current-deleted conflict has no backed-up content, only the
+// initialised flag, so check both.
+const isConflictFileInResolution = (
+  state: RootState,
+  repositoryId: string,
+  selectedFilePath: string
+): boolean => {
+  const unslashed = selectedFilePath.startsWith("/")
+    ? selectedFilePath.slice(1)
+    : selectedFilePath;
+  return (
+    !!state.submitFlow.conflictOriginalContents?.[repositoryId]?.[unslashed] ||
+    !!state.submitFlow.conflictInitialized?.[repositoryId]?.[unslashed]
+  );
+};
+
+// An unknown count (still counting, or the count failed) counts as large.
+const isOverAutoScanLimit = (repository: { fileCount?: number }): boolean =>
+  repository.fileCount === undefined ||
+  repository.fileCount > SCAN_AUTO_THRESHOLD;
+
 const areOpsInFlight = (state: RootState): boolean =>
   state.branches.isSwitchingBranch ||
   state.branches.isMergingBranch ||
@@ -71,6 +119,9 @@ export const repositoryFsMiddleware: Middleware =
     let suppressedFsBatch: {
       repositoryPath: string;
       paths: Set<string>;
+      // An overflowed burst's folder, absolute; widened to the repository
+      // when a second, different one arrives before the flush.
+      overflowFolder?: string;
     } | null = null;
 
     // False = the paths are not flagged; the caller must skip its checkDirty
@@ -97,6 +148,34 @@ export const repositoryFsMiddleware: Middleware =
       }
     };
 
+    const bufferOverflow = (repositoryPath: string, folder: string): void => {
+      if (suppressedFsBatch?.repositoryPath !== repositoryPath) {
+        suppressedFsBatch = { repositoryPath, paths: new Set() };
+      }
+      const previous = suppressedFsBatch.overflowFolder;
+      suppressedFsBatch.overflowFolder =
+        previous === undefined || previous === folder ? folder : repositoryPath;
+    };
+
+    // A slow burst never overflows the watcher, but its batches pile up here
+    // during an operation; past the watcher's limit, take its overflow route.
+    // Ignore-file edits stay: they need the full rescan, not a folder scan.
+    const foldBufferedPathsIntoOverflow = (repositoryPath: string): void => {
+      if (!suppressedFsBatch) return;
+      const paths = suppressedFsBatch.paths;
+      let folder: string | undefined;
+      for (const p of paths) {
+        const dir = parentDir(p);
+        folder = folder === undefined ? dir : commonFolder(folder, dir);
+      }
+      suppressedFsBatch.paths = new Set([...paths].filter(isIgnoreRuleFile));
+      if (folder === undefined) return;
+      bufferOverflow(
+        repositoryPath,
+        relativeToRepo(repositoryPath, folder) === "/" ? repositoryPath : folder
+      );
+    };
+
     const flushSuppressedBatch = async (): Promise<void> => {
       const buffered = suppressedFsBatch;
       if (!buffered) return;
@@ -110,6 +189,25 @@ export const repositoryFsMiddleware: Middleware =
       ) {
         return;
       }
+      if (buffered.paths.size > 0) await flushBufferedPaths(buffered);
+      if (buffered.overflowFolder === undefined) return;
+      const postFlushState = storeApi.getState();
+      if (
+        lastLoadedRepositorySelector(postFlushState)?.repositoryPath !==
+        buffered.repositoryPath
+      ) {
+        return;
+      }
+      if (areOpsInFlight(postFlushState)) {
+        bufferOverflow(buffered.repositoryPath, buffered.overflowFolder);
+        return;
+      }
+      rescanOverflow(buffered.repositoryPath, buffered.overflowFolder);
+    };
+
+    const flushBufferedPaths = async (
+      buffered: NonNullable<typeof suppressedFsBatch>
+    ): Promise<void> => {
       if (
         !(await markDirtyOrWarn(buffered.repositoryPath, [...buffered.paths]))
       ) {
@@ -126,7 +224,9 @@ export const repositoryFsMiddleware: Middleware =
       ) {
         return;
       }
-      storeApi.dispatch(
+      // Awaited: a read still running when the overflow scan settles would
+      // land after it and overwrite the scan's results with older status.
+      await storeApi.dispatch(
         loreLoadRepository({
           path: buffered.repositoryPath,
           statusArgs: { staged: true, checkDirty: true },
@@ -137,42 +237,66 @@ export const repositoryFsMiddleware: Middleware =
       rescanForIgnoreEdits(buffered.paths, repository);
     };
 
-    // A running walk may have passed the edited paths: wait for any running
-    // scan, then rescan once. Edits arriving meanwhile coalesce (last wins).
-    let ignoreRescanInFlight = false;
+    // Scans the watcher starts (ignore-file edits, overflowed bursts) share one
+    // gate: one in flight, at most one pending. A scan joining the lore queue
+    // mid-walk may miss paths the walk already passed, and a long burst would
+    // otherwise queue one scan per watcher window. The pending scan widens to
+    // cover every request it absorbs.
+    type GatedScan = Pick<
+      LoreRepositoryScanRequest,
+      | "reason"
+      | "repositoryPath"
+      | "repositoryId"
+      | "folderPath"
+      | "folderRelativePath"
+    >;
+    let gatedScanInFlight = false;
     const isLoadedRepository = (repositoryPath: string) =>
       lastLoadedRepositorySelector(storeApi.getState())?.repositoryPath ===
       repositoryPath;
-    let ignoreRescanPending: {
-      repositoryPath: string;
-      repositoryId: string;
-    } | null = null;
+    let gatedScanPending: GatedScan | null = null;
 
-    const dispatchIgnoreRescan = (args: {
-      repositoryPath: string;
-      repositoryId: string;
-    }) => {
-      if (ignoreRescanInFlight) {
-        ignoreRescanPending = args;
+    const mergeGatedScans = (a: GatedScan, b: GatedScan): GatedScan => {
+      if (a.repositoryPath !== b.repositoryPath) return b;
+      const full = {
+        reason: b.reason,
+        repositoryPath: b.repositoryPath,
+        repositoryId: b.repositoryId,
+      };
+      if (!a.folderPath || !a.folderRelativePath) return full;
+      if (!b.folderPath || !b.folderRelativePath) return full;
+      const folderRelativePath = commonFolder(
+        a.folderRelativePath,
+        b.folderRelativePath
+      );
+      if (!folderRelativePath) return full;
+      return {
+        ...full,
+        folderPath: commonFolder(a.folderPath, b.folderPath),
+        folderRelativePath,
+      };
+    };
+
+    const dispatchGatedScan = (args: GatedScan) => {
+      if (gatedScanInFlight) {
+        gatedScanPending = gatedScanPending
+          ? mergeGatedScans(gatedScanPending, args)
+          : args;
         return;
       }
-      ignoreRescanInFlight = true;
+      gatedScanInFlight = true;
       void startAfterRunningScans(args.repositoryPath, () => {
         if (!isLoadedRepository(args.repositoryPath)) return;
         // Promise.resolve: thunk dispatch returns a promise in production,
         // but keep .finally safe if a mock/plain action slips through.
-        return Promise.resolve(
-          storeApi.dispatch(
-            loreRepositoryScan({ reason: "ignore-change", ...args })
-          )
-        );
+        return Promise.resolve(storeApi.dispatch(loreRepositoryScan(args)));
       }).finally(() => {
-        ignoreRescanInFlight = false;
-        const pending = ignoreRescanPending;
-        ignoreRescanPending = null;
+        gatedScanInFlight = false;
+        const pending = gatedScanPending;
+        gatedScanPending = null;
         // Replay only if the repo is still the loaded one.
         if (pending && isLoadedRepository(pending.repositoryPath)) {
-          dispatchIgnoreRescan(pending);
+          dispatchGatedScan(pending);
         }
       });
     };
@@ -200,12 +324,151 @@ export const repositoryFsMiddleware: Middleware =
         (file) => file.flagConflict
       );
       if (!hasConflict && repository.lastScannedAt !== undefined) {
-        dispatchIgnoreRescan({
+        dispatchGatedScan({
+          reason: "ignore-change",
           repositoryPath: repository.repositoryPath,
           repositoryId: repository.id,
         });
       }
     };
+
+    // Overflowed folders held while a conflict is open: a scan strips
+    // flagConflict. Scanned once a status read shows no conflict.
+    let conflictDeferredOverflow: {
+      repositoryPath: string;
+      folder: string;
+    } | null = null;
+
+    const scanOverflowedFolder = (
+      repository: NonNullable<ReturnType<typeof lastLoadedRepositorySelector>>,
+      folder: string
+    ): void => {
+      const { repositoryPath } = repository;
+      if (repository.statusFiles.some((file) => file.flagConflict)) {
+        conflictDeferredOverflow =
+          conflictDeferredOverflow?.repositoryPath === repositoryPath
+            ? {
+                repositoryPath,
+                folder: commonFolder(conflictDeferredOverflow.folder, folder),
+              }
+            : { repositoryPath, folder };
+        // The read still picks up burst files that were already dirty.
+        storeApi.dispatch(
+          loreLoadRepository({
+            path: repositoryPath,
+            statusArgs: { staged: true, checkDirty: true },
+          })
+        );
+        return;
+      }
+      const scope = relativeToRepo(repositoryPath, folder);
+      const folderRelativePath = scope.slice(1);
+      // Same gate as the automatic scan on open: a large repository gets a
+      // banner and a user-started scan instead of a surprise walk.
+      if (isOverAutoScanLimit(repository)) {
+        storeApi.dispatch(
+          addUnscannedChanges({
+            repositoryPath,
+            folderPath: folderRelativePath ? folder : repositoryPath,
+            folderRelativePath,
+          })
+        );
+        return;
+      }
+      dispatchGatedScan({
+        reason: "watcher-overflow",
+        repositoryPath,
+        repositoryId: repository.id,
+        ...(folderRelativePath
+          ? { folderPath: folder, folderRelativePath }
+          : {}),
+      });
+    };
+
+    const scanConflictDeferredOverflow = (): void => {
+      const deferred = conflictDeferredOverflow;
+      if (!deferred) return;
+      const state = storeApi.getState();
+      const repository = lastLoadedRepositorySelector(state);
+      if (
+        !repository ||
+        repository.repositoryPath !== deferred.repositoryPath ||
+        areOpsInFlight(state) ||
+        repository.statusFiles.some((file) => file.flagConflict)
+      ) {
+        return;
+      }
+      conflictDeferredOverflow = null;
+      scanOverflowedFolder(repository, deferred.folder);
+    };
+
+    // A burst too large for per-path work arrives as one folder: re-list only
+    // what the tree has loaded under it and rescan it once.
+    const rescanOverflow = (repositoryPath: string, folder: string): void => {
+      const state = storeApi.getState();
+      const repository = lastLoadedRepositorySelector(state);
+      const hashId = repository?.statusRevision?.revisionLocal;
+      if (
+        !repository ||
+        !hashId ||
+        repository.repositoryPath !== repositoryPath
+      )
+        return;
+
+      const scope = relativeToRepo(repositoryPath, folder);
+      const loadedDirs = loadedDirectoriesUnder(
+        state.filesTree.list[hashId] ?? [],
+        scope
+      );
+      if (loadedDirs.length > 0) {
+        storeApi.dispatch(
+          filesTreeListDirectories({ hashId, paths: loadedDirs })
+        );
+      }
+
+      const selectedFilePath = fileTreeSelectedPathSelector(state);
+      if (
+        selectedFilePath &&
+        !selectedFilePath.endsWith("/") &&
+        isUnder(selectedFilePath, scope) &&
+        !isConflictFileInResolution(state, repository.id, selectedFilePath)
+      ) {
+        storeApi.dispatch(
+          filesTreeLoadFile({
+            hashId,
+            path: safeDecode(selectedFilePath) ?? "",
+            repositoryPath,
+          })
+        );
+      }
+
+      scanOverflowedFolder(repository, folder);
+    };
+
+    window.api.onRepositoryFsOverflow(async (_ipcEvent, folder) => {
+      const state = storeApi.getState();
+      const repository = lastLoadedRepositorySelector(state);
+      const repositoryPath = repository?.repositoryPath;
+      const hashId = repository?.statusRevision?.revisionLocal;
+      if (!repositoryPath || !hashId) return;
+
+      // Cached file contents under the folder can no longer be trusted. The
+      // cache, not the burst, bounds this walk.
+      const scope = relativeToRepo(repositoryPath, folder);
+      const cached = Object.keys(state.filesTree.files[hashId] ?? {}).filter(
+        (path) => isUnder(path, scope)
+      );
+      if (cached.length > 0) {
+        storeApi.dispatch(invalidateFiles({ hashId, paths: cached }));
+      }
+
+      if (areOpsInFlight(state)) {
+        bufferOverflow(repositoryPath, folder);
+        return;
+      }
+
+      rescanOverflow(repositoryPath, folder);
+    });
 
     window.api.onRepositoryFsChange(
       async (_ipcEvent, { added, deleted, modified }) => {
@@ -217,18 +480,14 @@ export const repositoryFsMiddleware: Middleware =
 
         if (!repositoryPath || !hashId) return;
 
-        // A current-deleted conflict has no backed-up content, only the
-        // initialised flag, so check both.
         const selectedUnslashed = selectedFilePath.startsWith("/")
           ? selectedFilePath.slice(1)
           : selectedFilePath;
-        const isConflictInResolution =
-          !!state.submitFlow.conflictOriginalContents?.[repository.id]?.[
-            selectedUnslashed
-          ] ||
-          !!state.submitFlow.conflictInitialized?.[repository.id]?.[
-            selectedUnslashed
-          ];
+        const isConflictInResolution = isConflictFileInResolution(
+          state,
+          repository.id,
+          selectedFilePath
+        );
 
         const allChanged = [...added, ...modified, ...deleted];
 
@@ -254,6 +513,9 @@ export const repositoryFsMiddleware: Middleware =
             suppressedFsBatch = { repositoryPath, paths: new Set() };
           }
           for (const p of allChanged) suppressedFsBatch.paths.add(p);
+          if (suppressedFsBatch.paths.size > MAX_PENDING_PATHS) {
+            foldBufferedPathsIntoOverflow(repositoryPath);
+          }
           return;
         }
 
@@ -368,6 +630,12 @@ export const repositoryFsMiddleware: Middleware =
 
     return (action) => {
       const result = next(action);
+      if (
+        conflictDeferredOverflow &&
+        loreLoadRepository.fulfilled.match(action)
+      ) {
+        scanConflictDeferredOverflow();
+      }
       if (!suppressedFsBatch) return result;
 
       // Flush once a repo-wide checkDirty read settles — the shape of the

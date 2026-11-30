@@ -106,6 +106,11 @@ export type FsChangeSet = {
 // describes the repository as of up to this long before it arrived.
 export const REPOSITORY_WATCH_DEBOUNCE_MS = 1500;
 
+// A burst above this many paths is reported as one folder to rescan, so the
+// stat, index and IPC work per flush stay bounded however large it grows. The
+// renderer caps the paths it buffers during an operation at the same limit.
+export const MAX_PENDING_PATHS = 10_000;
+
 // Repo-root metadata folders (current and legacy). The SDK never reports them
 // in status or ignoredPaths, so ignore rules targeting them have no effect.
 export const REPOSITORY_METADATA_FOLDER_NAMES: readonly string[] = [

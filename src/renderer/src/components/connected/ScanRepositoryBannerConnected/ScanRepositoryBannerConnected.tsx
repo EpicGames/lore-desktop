@@ -17,6 +17,7 @@ import {
   currentRepositoryScanCommandIdSelector,
   currentRepositoryScanScopePathSelector,
   currentRepositoryScanStateSelector,
+  currentRepositoryUnscannedChangesSelector,
   lastLoadedRepositoryIdSelector,
   lastLoadedRepositoryRepositoryPathSelector,
 } from "@renderer/state/selectors/lastLoadedRepositorySelector";
@@ -90,6 +91,9 @@ export const ScanRepositoryBannerConnected = () => {
   const lastScannedAt = useAppSelector(currentRepositoryLastScannedAtSelector);
   const scanScopePath = useAppSelector(currentRepositoryScanScopePathSelector);
   const scanCommandId = useAppSelector(currentRepositoryScanCommandIdSelector);
+  const unscannedChanges = useAppSelector(
+    currentRepositoryUnscannedChangesSelector
+  );
 
   const handleScan = useCallback(() => {
     if (!repositoryPath || !repositoryId) {
@@ -104,6 +108,20 @@ export const ScanRepositoryBannerConnected = () => {
       })
     );
   }, [dispatch, repositoryPath, repositoryId]);
+
+  const handleScanChanges = useCallback(() => {
+    if (!repositoryPath || !repositoryId || !unscannedChanges) return;
+    const { folderPath, folderRelativePath } = unscannedChanges;
+    void dispatch(
+      loreRepositoryScan({
+        reason: folderRelativePath ? "user-folder" : "user",
+        repositoryPath,
+        repositoryId,
+        ...(folderRelativePath ? { folderPath, folderRelativePath } : {}),
+        showProgress: true,
+      })
+    );
+  }, [dispatch, repositoryPath, repositoryId, unscannedChanges]);
 
   // Cancel by store commandId, not a local thunk handle: the banner unmounts on
   // navigation and scans start elsewhere too. Killing the worker fails the
@@ -163,6 +181,29 @@ export const ScanRepositoryBannerConnected = () => {
           aria-label={folderMessage}
           css={spinnerStyle}
         />
+      </div>
+    );
+  }
+
+  if (unscannedChanges && scanState !== "scanning") {
+    const folderName = folderLeaf(unscannedChanges.folderRelativePath);
+    return (
+      <div css={containerStyle}>
+        <div css={messageStyle}>
+          <div css={iconStyle}>
+            <InfoCircleFilledIcon />
+          </div>
+          <Text variant="paragraphSM" color="primary">
+            {folderName
+              ? t("filesTree.scanBanner.changesDetectedInFolder", {
+                  folder: folderName,
+                })
+              : t("filesTree.scanBanner.changesDetected")}
+          </Text>
+        </div>
+        <Button variant="solid" size="md" onClick={handleScanChanges}>
+          {t("filesTree.scanBanner.scanNow")}
+        </Button>
       </div>
     );
   }

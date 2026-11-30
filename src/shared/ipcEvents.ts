@@ -16,6 +16,9 @@ export enum ipcEvent {
   REMOVE_TEMP_FILE = "repository:remove-temp-file",
   DOWNLOAD_REPOSITORY_ASSET = "repository:download-asset",
   REPOSITORY_FS_CHANGE = "repository:change",
+  // Sent instead of FS_CHANGE for a burst too large to list path by path,
+  // with the absolute folder whose contents need a rescan.
+  REPOSITORY_FS_OVERFLOW = "repository:change-overflow",
   REPOSITORY_META_CHANGE = "repository:meta-change",
   // Sent instead of META_CHANGE once neither .lore nor .urc is left.
   REPOSITORY_METADATA_MISSING = "repository:metadata-missing",

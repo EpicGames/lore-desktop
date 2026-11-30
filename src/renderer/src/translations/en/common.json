@@ -153,6 +153,8 @@
   "filesTree.scanBanner.upToDate": "Repository files are up to date.",
   "filesTree.scanBanner.mayBeOutOfDate": "Files may be out of date.",
   "filesTree.scanBanner.lastScan": "Last scan: {{when}}.",
+  "filesTree.scanBanner.changesDetected": "Many files changed on disk. Scan to see what's changed.",
+  "filesTree.scanBanner.changesDetectedInFolder": "Many files changed on disk in {{folder}}. Scan to see what's changed.",
   "filesTree.contextMenu.scanFolder": "Scan folder",
   "filesTree.contextMenu.addToIgnore": "Add to ignore",
   "filesTree.contextMenu.addToIgnore.error": "Couldn't add to the ignore file. It may be a symlink or not a regular file.",

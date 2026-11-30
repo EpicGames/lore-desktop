@@ -82,6 +82,9 @@ export interface Api {
   onRepositoryFsChange(
     cb: (event: IpcRendererEvent, fsChangeSet: FsChangeSet) => void
   ): IpcUnsubscribe;
+  onRepositoryFsOverflow(
+    cb: (event: IpcRendererEvent, folder: string) => void
+  ): IpcUnsubscribe;
   onRepositoryMetaChange(cb: (event: IpcRendererEvent) => void): IpcUnsubscribe;
   onRepositoryMetadataMissing(
     cb: (event: IpcRendererEvent) => void
@@ -281,6 +284,11 @@ const api: Api = {
   onRepositoryFsChange: (cb) => {
     ipcRenderer.on(ipcEvent.REPOSITORY_FS_CHANGE, cb);
     return () => ipcRenderer.removeListener(ipcEvent.REPOSITORY_FS_CHANGE, cb);
+  },
+  onRepositoryFsOverflow: (cb) => {
+    ipcRenderer.on(ipcEvent.REPOSITORY_FS_OVERFLOW, cb);
+    return () =>
+      ipcRenderer.removeListener(ipcEvent.REPOSITORY_FS_OVERFLOW, cb);
   },
   onRepositoryMetaChange: (cb) => {
     ipcRenderer.on(ipcEvent.REPOSITORY_META_CHANGE, cb);

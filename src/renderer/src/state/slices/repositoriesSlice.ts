@@ -3,6 +3,7 @@
 
 import { LoreFileAction } from "@lore-vcs/sdk/types/enums";
 import { createSlice, type PayloadAction } from "@reduxjs/toolkit";
+import { commonFolder } from "@renderer/utils/commonFolder";
 import { createIsInScope } from "@renderer/utils/createIsInScope";
 import { hashRepositoryPath } from "@renderer/utils/hashRepositoryPath";
 import { isUefnUnsupportedError } from "@shared/loreErrors";
@@ -74,6 +75,11 @@ export interface SliceRepository {
     | "scanned";
   // Repo-relative folder being scanned while scanState === "scanning-folder".
   scanScopePath?: string;
+  // Folder where a watcher burst changed files the app hasn't scanned, because
+  // the repository is over the auto-scan limit. folderRelativePath "" is the
+  // root. Kept apart from scanState, which every load rebuilds from
+  // lastScannedAt.
+  unscannedChanges?: { folderPath: string; folderRelativePath: string };
   // In-flight scan's commandId, so any mount of the banner can stop a scan it
   // didn't start (a local ref dies on remount). Cleared when the scan settles.
   scanCommandId?: string;
@@ -416,6 +422,29 @@ const repositoriesSlice = createSlice({
         state.list[hashRepositoryPath(action.payload.repositoryPath)];
       if (repo) repo.scanState = action.payload.scanState;
     },
+    addUnscannedChanges: (
+      state,
+      action: PayloadAction<{
+        repositoryPath: string;
+        folderPath: string;
+        folderRelativePath: string;
+      }>
+    ) => {
+      const repo =
+        state.list[hashRepositoryPath(action.payload.repositoryPath)];
+      if (!repo) return;
+      const { folderPath, folderRelativePath } = action.payload;
+      const previous = repo.unscannedChanges;
+      repo.unscannedChanges = previous
+        ? {
+            folderPath: commonFolder(previous.folderPath, folderPath),
+            folderRelativePath: commonFolder(
+              previous.folderRelativePath,
+              folderRelativePath
+            ),
+          }
+        : { folderPath, folderRelativePath };
+    },
     // Optimistic ignore add: greys the row without a full rescan. Repo-relative
     // paths (SDK FILTER_EXCLUDE format); reconciled on the next scan.
     addIgnoredPaths: (
@@ -581,6 +610,7 @@ const repositoriesSlice = createSlice({
           scanState: carriedScanState,
           scanCommandId: previous?.scanCommandId,
           scanScopePath: scanInFlight ? previous.scanScopePath : undefined,
+          unscannedChanges: previous?.unscannedChanges,
           // Carried the same way scanCommandId is: an unrelated load settling
           // mid-reconciliation (e.g. a manual stage/commit refresh for this
           // repo) must not wipe this out from under the still-running
@@ -743,6 +773,12 @@ const repositoriesSlice = createSlice({
         );
         repo.scanState = repo.lastScannedAt ? "scanned" : "unscanned";
         repo.scanScopePath = undefined;
+        if (
+          repo.unscannedChanges &&
+          isInScope(repo.unscannedChanges.folderRelativePath)
+        ) {
+          repo.unscannedChanges = undefined;
+        }
       } else {
         repo.statusFiles = preserveReference(
           base.statusFiles,
@@ -762,6 +798,7 @@ const repositoriesSlice = createSlice({
         repo.scanState = "scanned";
         repo.scanScopePath = undefined;
         repo.lastScannedAt = Date.now();
+        repo.unscannedChanges = undefined;
       }
     });
     builder.addMatcher(loreRepositoryScan.rejected.match, (state, action) => {
@@ -818,6 +855,7 @@ export const {
   updateRevisionLocal,
   toggleLocalFavorite,
   setRepositoryScanState,
+  addUnscannedChanges,
   setRepositoryFileCount,
   setRepoLastUpdated,
   addIgnoredPaths,

@@ -12,6 +12,7 @@ import reducer, {
   setRepositoriesMissing,
   setRepositoryFileCount,
   setRepositoryScanState,
+  addUnscannedChanges,
   updateRevisionLocal,
 } from "./repositoriesSlice";
 import { loreLoadRepository } from "../actions/loreLoadRepository";
@@ -1683,6 +1684,93 @@ describe("repositoriesSlice", () => {
           list: { [REPO_KEY]: { ...repo, scanState: "unscanned" } },
         }
       );
+    });
+
+    describe("unscanned watcher changes", () => {
+      const content = {
+        folderPath: `${REPO_PATH}/Content`,
+        folderRelativePath: "Content",
+      };
+      const scannedRepo = {
+        ...repo,
+        outOfViewPaths: [],
+        lastScannedAt: 1_700_000_000_000,
+        scanState: "scanned" as const,
+      };
+      const withChanges = {
+        ...stateWithRepo,
+        list: { [REPO_KEY]: { ...scannedRepo, unscannedChanges: content } },
+      };
+      const scanFulfilled = (folderRelativePath?: string) =>
+        loreRepositoryScan.fulfilled(
+          {
+            repositoryPath: REPO_PATH,
+            repositoryId: "repo-1",
+            statusFiles: [],
+            ignoredPaths: [],
+            outOfViewPaths: [],
+            folderRelativePath,
+          },
+          "req-1",
+          { repositoryPath: REPO_PATH, repositoryId: "repo-1" }
+        );
+      const scanningWithChanges = {
+        ...withChanges,
+        list: {
+          [REPO_KEY]: { ...withChanges.list[REPO_KEY], scanCommandId: "req-1" },
+        },
+      };
+
+      it("keeps them across a status read of a scanned repository", () => {
+        const load = loreLoadRepository.fulfilled(
+          { ...repo, outOfViewPaths: [] },
+          "req-load",
+          { path: REPO_PATH, statusArgs: { staged: true, checkDirty: true } }
+        );
+
+        test(withChanges, load, withChanges);
+      });
+
+      it("widens to the folder holding both bursts", () => {
+        test(
+          withChanges,
+          addUnscannedChanges({
+            repositoryPath: REPO_PATH,
+            folderPath: `${REPO_PATH}/Docs`,
+            folderRelativePath: "Docs",
+          }),
+          {
+            ...withChanges,
+            list: {
+              [REPO_KEY]: {
+                ...scannedRepo,
+                unscannedChanges: {
+                  folderPath: REPO_PATH,
+                  folderRelativePath: "",
+                },
+              },
+            },
+          }
+        );
+      });
+
+      it("clears them once a scan covers the folder", () => {
+        const cleared = reducer(scanningWithChanges, scanFulfilled("Content"));
+        expect(cleared.list[REPO_KEY]?.unscannedChanges).toBeUndefined();
+      });
+
+      it("keeps them after a scan of a folder inside them", () => {
+        const kept = reducer(
+          scanningWithChanges,
+          scanFulfilled("Content/Maps")
+        );
+        expect(kept.list[REPO_KEY]?.unscannedChanges).toEqual(content);
+      });
+
+      it("clears them on a full scan", () => {
+        const cleared = reducer(scanningWithChanges, scanFulfilled());
+        expect(cleared.list[REPO_KEY]?.unscannedChanges).toBeUndefined();
+      });
     });
 
     it("sets scanState to counting via setRepositoryScanState", () => {

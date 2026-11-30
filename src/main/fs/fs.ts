@@ -270,6 +270,9 @@ export function initFsIPC(
           : ipcEvent.REPOSITORY_METADATA_MISSING,
         null
       );
+    },
+    (folder) => {
+      broadcast(ipcEvent.REPOSITORY_FS_OVERFLOW, folder);
     }
   );
 

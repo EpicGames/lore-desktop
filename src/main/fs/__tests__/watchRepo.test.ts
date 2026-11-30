@@ -122,7 +122,8 @@ describe("watchRepo", () => {
       repo,
       [".lore"],
       () => {},
-      () => metaChanges++
+      () => metaChanges++,
+      () => {}
     );
     try {
       await new Promise((r) => setTimeout(r, 300));

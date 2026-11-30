@@ -232,6 +232,19 @@ describe("scanRepositoryMiddleware conflict gate", () => {
     });
   });
 
+  it("known small repo: no full scan for a read settling during a folder scan", async () => {
+    setSelectedRepository({
+      fileCount: 5,
+      scanState: "scanning-folder",
+      scanCommandId: "scan-1",
+    });
+    const { storeApi } = makeStoreApi();
+
+    await run(storeApi, { statusArgs: { staged: true, checkDirty: true } });
+
+    expect(loreRepositoryScan).not.toHaveBeenCalled();
+  });
+
   it("known small repo WITH conflict: does NOT scan", async () => {
     setSelectedRepository({
       fileCount: 5,

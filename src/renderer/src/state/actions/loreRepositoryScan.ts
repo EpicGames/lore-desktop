@@ -29,6 +29,7 @@ export type ScanReason =
   | "view-apply"
   | "view-apply-folder"
   | "ignore-change"
+  | "watcher-overflow"
   | "view-apply-check"
   | "delete-check";
 

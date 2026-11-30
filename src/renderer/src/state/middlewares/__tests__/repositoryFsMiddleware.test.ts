@@ -22,6 +22,7 @@ import { markFileAsResolved } from "../../actions/markFileAsResolved";
 import { fileTreeSelectedPathSelector } from "../../selectors/fileTreeSelectedPathSelector";
 import { lastLoadedRepositorySelector } from "../../selectors/lastLoadedRepositorySelector";
 import { invalidateFiles } from "../../slices/filesTreeSlice";
+import { addUnscannedChanges } from "../../slices/repositoriesSlice";
 import { repositoryFsMiddleware } from "../repositoryFsMiddleware";
 
 import type { AppDispatch, RootState } from "../../store";
@@ -115,6 +116,7 @@ function makeStoreApi(
     isCommitting?: boolean;
     isSyncing?: boolean;
     submitFlow?: Record<string, unknown>;
+    filesTree?: Record<string, unknown>;
   } = {}
 ) {
   const dispatch = vi.fn(() => ({ unwrap: () => Promise.resolve() }));
@@ -131,6 +133,7 @@ function makeStoreApi(
             isSyncing: flags.isSyncing ?? false,
           },
           submitFlow: flags.submitFlow ?? {},
+          filesTree: flags.filesTree ?? { list: {}, files: {} },
         }) as unknown as RootState
     ),
     dispatch,
@@ -143,16 +146,29 @@ type FsChangeCallback = (
   changes: { added: string[]; deleted: string[]; modified: string[] }
 ) => Promise<void> | void;
 
+type FsOverflowCallback = (
+  ipcEvent: unknown,
+  folder: string
+) => Promise<void> | void;
+
 function install(storeApi: MiddlewareAPI<AppDispatch, RootState>) {
   let captured: FsChangeCallback | undefined;
-  (window as unknown as { api: { onRepositoryFsChange: unknown } }).api = {
+  let capturedOverflow: FsOverflowCallback | undefined;
+  (window as unknown as { api: Record<string, unknown> }).api = {
     onRepositoryFsChange: (cb: FsChangeCallback) => {
       captured = cb;
+    },
+    onRepositoryFsOverflow: (cb: FsOverflowCallback) => {
+      capturedOverflow = cb;
     },
   };
   const next = vi.fn((a) => a);
   const handler = repositoryFsMiddleware(storeApi)(next);
-  return { fsCallback: () => captured!, handler };
+  return {
+    fsCallback: () => captured!,
+    overflowCallback: () => capturedOverflow!,
+    handler,
+  };
 }
 
 const aChange = {
@@ -963,6 +979,337 @@ describe("repositoryFsMiddleware", () => {
       await Promise.resolve();
 
       expect(markFileAsResolved).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("overflowed burst", () => {
+    const dir = (relativePath: string, children: unknown[] = []) => ({
+      name: relativePath.split("/").pop(),
+      relativePath,
+      fullPath: `/repo/${relativePath}`,
+      type: "directory",
+      children,
+    });
+    const filesTree = {
+      list: {
+        "hash-1": [
+          dir("Content", [dir("Content/Maps", []), dir("Content/Art")]),
+          dir("Docs", []),
+        ],
+      },
+      files: {
+        "hash-1": {
+          "/Content/Maps/a.umap": {},
+          "/Docs/readme.md": {},
+        },
+      },
+    };
+    const editOutsideFolder = {
+      added: [] as string[],
+      deleted: [] as string[],
+      modified: ["/repo/Config/DefaultGame.ini"],
+    };
+    const repoWideReadSettled = {
+      type: "lore/loadRepository/fulfilled",
+      meta: { arg: { statusArgs: { checkDirty: true } } },
+    };
+
+    it("stales cached files, re-lists loaded folders and scans only the folder", async () => {
+      const { storeApi } = makeStoreApi({ filesTree });
+      const { overflowCallback } = install(storeApi);
+
+      await overflowCallback()(null, "/repo/Content");
+
+      expect(invalidateFiles).toHaveBeenCalledWith({
+        hashId: "hash-1",
+        paths: ["/Content/Maps/a.umap"],
+      });
+      expect(filesTreeListDirectories).toHaveBeenCalledWith({
+        hashId: "hash-1",
+        paths: ["/Content", "/Content/Maps", "/Content/Art"],
+      });
+      expect(loreRepositoryScan).toHaveBeenCalledWith({
+        reason: "watcher-overflow",
+        repositoryPath: "/repo",
+        repositoryId: "repo-1",
+        folderPath: "/repo/Content",
+        folderRelativePath: "Content",
+      });
+      expect(loreMarkDirty).not.toHaveBeenCalled();
+    });
+
+    it("scans the whole repository when the folder is its root", async () => {
+      const { storeApi } = makeStoreApi({ filesTree });
+      const { overflowCallback } = install(storeApi);
+
+      await overflowCallback()(null, "/repo");
+
+      expect(loreRepositoryScan).toHaveBeenCalledWith({
+        reason: "watcher-overflow",
+        repositoryPath: "/repo",
+        repositoryId: "repo-1",
+      });
+    });
+
+    it("shows the scan banner instead of a full scan above the size gate", async () => {
+      mockRepository({ fileCount: 2_000_000 });
+      const { storeApi, dispatch } = makeStoreApi({ filesTree });
+      const { overflowCallback } = install(storeApi);
+
+      await overflowCallback()(null, "/repo");
+
+      expect(loreRepositoryScan).not.toHaveBeenCalled();
+      expect(dispatch).toHaveBeenCalledWith(
+        addUnscannedChanges({
+          repositoryPath: "/repo",
+          folderPath: "/repo",
+          folderRelativePath: "",
+        })
+      );
+    });
+
+    it.each([
+      ["above the size gate", 2_000_000],
+      ["of unknown size", undefined],
+    ])(
+      "shows the banner instead of a folder scan on a repository %s",
+      async (_label, fileCount) => {
+        mockRepository({ fileCount });
+        const { storeApi, dispatch } = makeStoreApi({ filesTree });
+        const { overflowCallback } = install(storeApi);
+
+        await overflowCallback()(null, "/repo/Content");
+
+        expect(loreRepositoryScan).not.toHaveBeenCalled();
+        expect(dispatch).toHaveBeenCalledWith(
+          addUnscannedChanges({
+            repositoryPath: "/repo",
+            folderPath: "/repo/Content",
+            folderRelativePath: "Content",
+          })
+        );
+      }
+    );
+
+    it("runs one overflow scan at a time and folds later ones into one pending scan", async () => {
+      let resolveScan!: () => void;
+      const { storeApi, dispatch } = makeStoreApi({ filesTree });
+      dispatch.mockImplementation(((action: { type?: string }) =>
+        action?.type === "lore/repositoryScan/mock"
+          ? new Promise<void>((r) => {
+              resolveScan = r;
+            })
+          : { unwrap: () => Promise.resolve() }) as never);
+      const { overflowCallback } = install(storeApi);
+
+      await overflowCallback()(null, "/repo/Content/Maps");
+      await overflowCallback()(null, "/repo/Content/Art");
+      await overflowCallback()(null, "/repo/Content/Maps");
+      expect(loreRepositoryScan).toHaveBeenCalledTimes(1);
+
+      resolveScan();
+      await vi.waitFor(() =>
+        expect(loreRepositoryScan).toHaveBeenCalledTimes(2)
+      );
+      expect(loreRepositoryScan).toHaveBeenLastCalledWith({
+        reason: "watcher-overflow",
+        repositoryPath: "/repo",
+        repositoryId: "repo-1",
+        folderPath: "/repo/Content",
+        folderRelativePath: "Content",
+      });
+    });
+
+    it("scans an overflowed folder once a conflict is over", async () => {
+      mockRepository({ statusFiles: [{ path: "a.txt", flagConflict: true }] });
+      const { storeApi } = makeStoreApi({ filesTree });
+      const { overflowCallback, handler } = install(storeApi);
+
+      await overflowCallback()(null, "/repo/Content");
+      expect(loreRepositoryScan).not.toHaveBeenCalled();
+
+      handler(repoWideReadSettled);
+      expect(loreRepositoryScan).not.toHaveBeenCalled();
+
+      mockRepository({ statusFiles: [{ path: "a.txt" }] });
+      handler(repoWideReadSettled);
+      expect(loreRepositoryScan).toHaveBeenCalledTimes(1);
+      expect(loreRepositoryScan).toHaveBeenCalledWith(
+        expect.objectContaining({ folderPath: "/repo/Content" })
+      );
+
+      handler(repoWideReadSettled);
+      expect(loreRepositoryScan).toHaveBeenCalledTimes(1);
+    });
+
+    it("takes the overflow route when buffered paths pass the watcher's limit", async () => {
+      const flags = { filesTree, isSyncing: true };
+      const { storeApi } = makeStoreApi(flags);
+      const { fsCallback, handler } = install(storeApi);
+
+      const batch = (from: number) => ({
+        added: Array.from(
+          { length: 5_000 },
+          (_, i) => `/repo/Content/Art/f${from + i}.png`
+        ),
+        deleted: [] as string[],
+        modified: [] as string[],
+      });
+      await fsCallback()(null, batch(0));
+      await fsCallback()(null, batch(5_000));
+      await fsCallback()(null, {
+        added: ["/repo/Content/Maps/m.umap"],
+        deleted: [],
+        modified: [],
+      });
+
+      flags.isSyncing = false;
+      handler(repoWideReadSettled);
+
+      await vi.waitFor(() =>
+        expect(loreRepositoryScan).toHaveBeenCalledWith({
+          reason: "watcher-overflow",
+          repositoryPath: "/repo",
+          repositoryId: "repo-1",
+          folderPath: "/repo/Content",
+          folderRelativePath: "Content",
+        })
+      );
+      expect(loreMarkDirty).not.toHaveBeenCalled();
+    });
+
+    it("does not reload a conflict file that is being resolved", async () => {
+      vi.mocked(fileTreeSelectedPathSelector).mockReturnValueOnce(
+        "/Content/Maps/a.umap"
+      );
+      const { storeApi } = makeStoreApi({
+        filesTree,
+        submitFlow: {
+          conflictInitialized: { "repo-1": { "Content/Maps/a.umap": true } },
+        },
+      });
+      const { overflowCallback } = install(storeApi);
+
+      await overflowCallback()(null, "/repo/Content");
+
+      expect(filesTreeLoadFile).not.toHaveBeenCalled();
+    });
+
+    it("waits for a running operation, then rescans once", async () => {
+      const { storeApi } = makeStoreApi({ filesTree, isSyncing: true });
+      const { overflowCallback, handler } = install(storeApi);
+
+      await overflowCallback()(null, "/repo/Content");
+      expect(loreRepositoryScan).not.toHaveBeenCalled();
+
+      vi.mocked(storeApi.getState).mockReturnValue({
+        ...storeApi.getState(),
+        revisions: { isCommitting: false, isSyncing: false },
+      } as unknown as RootState);
+      handler({
+        type: "lore/loadRepository/fulfilled",
+        meta: { arg: { statusArgs: { checkDirty: true } } },
+      });
+      await Promise.resolve();
+
+      expect(loreRepositoryScan).toHaveBeenCalledTimes(1);
+      expect(loreRepositoryScan).toHaveBeenCalledWith(
+        expect.objectContaining({ folderPath: "/repo/Content" })
+      );
+    });
+
+    it("does not load a file when none is selected and the folder is the root", async () => {
+      vi.mocked(fileTreeSelectedPathSelector).mockReturnValueOnce("/");
+      const { storeApi } = makeStoreApi({ filesTree });
+      const { overflowCallback } = install(storeApi);
+
+      await overflowCallback()(null, "/repo");
+
+      expect(filesTreeLoadFile).not.toHaveBeenCalled();
+    });
+
+    it("marks an edit outside the overflowed folder dirty before rescanning", async () => {
+      const flags = { filesTree, isSyncing: true };
+      const { storeApi } = makeStoreApi(flags);
+      const { overflowCallback, fsCallback, handler } = install(storeApi);
+
+      await overflowCallback()(null, "/repo/Content");
+      await fsCallback()(null, editOutsideFolder);
+
+      flags.isSyncing = false;
+      handler(repoWideReadSettled);
+
+      await vi.waitFor(() =>
+        expect(loreRepositoryScan).toHaveBeenCalledWith(
+          expect.objectContaining({ folderPath: "/repo/Content" })
+        )
+      );
+      expect(loreMarkDirty).toHaveBeenCalledWith({
+        repositoryPath: "/repo",
+        paths: ["/repo/Config/DefaultGame.ini"],
+      });
+      expect(
+        vi.mocked(loreLoadRepository).mock.invocationCallOrder[0]
+      ).toBeLessThan(vi.mocked(loreRepositoryScan).mock.invocationCallOrder[0]);
+    });
+
+    it("starts the overflow scan only after the flush read settles", async () => {
+      const flags = { filesTree, isSyncing: true };
+      const { storeApi, dispatch } = makeStoreApi(flags);
+      let resolveRead!: () => void;
+      dispatch.mockImplementation(((action: { type?: string }) =>
+        action?.type === "lore/loadRepository/mock"
+          ? new Promise<void>((r) => {
+              resolveRead = r;
+            })
+          : { unwrap: () => Promise.resolve() }) as never);
+      const { overflowCallback, fsCallback, handler } = install(storeApi);
+
+      await overflowCallback()(null, "/repo/Content");
+      await fsCallback()(null, editOutsideFolder);
+      flags.isSyncing = false;
+      handler(repoWideReadSettled);
+
+      await vi.waitFor(() => expect(loreLoadRepository).toHaveBeenCalled());
+      await new Promise((r) => setTimeout(r));
+      expect(loreRepositoryScan).not.toHaveBeenCalled();
+
+      resolveRead();
+      await vi.waitFor(() => expect(loreRepositoryScan).toHaveBeenCalled());
+    });
+
+    it("holds the rescan for an operation that started during the flush markDirty", async () => {
+      const flags = { filesTree, isSyncing: true };
+      const { storeApi, dispatch } = makeStoreApi(flags);
+      let resolveMarkDirty!: () => void;
+      dispatch.mockImplementation(((action: { type?: string }) =>
+        action?.type === "lore/markDirty/mock"
+          ? {
+              unwrap: () =>
+                new Promise<void>((r) => {
+                  resolveMarkDirty = r;
+                }),
+            }
+          : { unwrap: () => Promise.resolve() }) as never);
+      const { overflowCallback, fsCallback, handler } = install(storeApi);
+
+      await overflowCallback()(null, "/repo/Content");
+      await fsCallback()(null, editOutsideFolder);
+
+      flags.isSyncing = false;
+      handler(repoWideReadSettled);
+      await vi.waitFor(() => expect(loreMarkDirty).toHaveBeenCalled());
+
+      flags.isSyncing = true;
+      resolveMarkDirty();
+      await new Promise((r) => setTimeout(r));
+      expect(loreRepositoryScan).not.toHaveBeenCalled();
+
+      flags.isSyncing = false;
+      handler(repoWideReadSettled);
+      expect(loreRepositoryScan).toHaveBeenCalledWith(
+        expect.objectContaining({ folderPath: "/repo/Content" })
+      );
     });
   });
 });

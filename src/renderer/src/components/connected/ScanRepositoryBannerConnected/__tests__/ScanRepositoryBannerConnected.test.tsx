@@ -26,6 +26,7 @@ vi.mock("@renderer/state/selectors/lastLoadedRepositorySelector", () => {
     currentRepositoryScanCommandIdSelector: tag("scanCommandId"),
     currentRepositoryScanScopePathSelector: tag("scanScopePath"),
     currentRepositoryScanStateSelector: tag("scanState"),
+    currentRepositoryUnscannedChangesSelector: tag("unscannedChanges"),
     lastLoadedRepositoryIdSelector: tag("repositoryId"),
     lastLoadedRepositoryRepositoryPathSelector: tag("repositoryPath"),
   };
@@ -105,5 +106,37 @@ describe("ScanRepositoryBannerConnected — Stop", () => {
 
     expect(dispatchMock).toHaveBeenCalledTimes(1);
     expect(loreCancelMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("ScanRepositoryBannerConnected — unscanned watcher changes", () => {
+  it("shows the changes on a scanned repository and scans their folder", () => {
+    setState({
+      scanState: "scanned",
+      scanCommandId: undefined,
+      lastScannedAt: Date.now(),
+      unscannedChanges: {
+        folderPath: "/repo/Content",
+        folderRelativePath: "Content",
+      },
+    });
+    render(<ScanRepositoryBannerConnected />);
+
+    expect(
+      screen.getByText("filesTree.scanBanner.changesDetectedInFolder")
+    ).toBeTruthy();
+    fireEvent.click(screen.getByText("filesTree.scanBanner.scanNow"));
+
+    expect(dispatchMock).toHaveBeenCalledWith({
+      type: "lore/repositoryScan",
+      arg: {
+        reason: "user-folder",
+        repositoryPath: "/repo",
+        repositoryId: "repo-1",
+        folderPath: "/repo/Content",
+        folderRelativePath: "Content",
+        showProgress: true,
+      },
+    });
   });
 });
