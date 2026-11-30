@@ -17,6 +17,7 @@ import {
   getConflictBackupDir,
 } from "./conflictBackupDir";
 import { downloadAsset } from "./downloadAsset";
+import { clampListingDepth } from "./listingDepth";
 import { createActiveViewRulesHandler } from "./readActiveViewRules";
 import { readDirTree } from "./readDirTree";
 import { readFileForRenderer } from "./readFileForRenderer";
@@ -115,7 +116,11 @@ export function initFsIPC(
           })
         : repositoryPath;
 
-      const tree = await readDirTree(root, level, repositoryPath);
+      const tree = await readDirTree(
+        root,
+        clampListingDepth(level),
+        repositoryPath
+      );
       return tree;
     }
   );

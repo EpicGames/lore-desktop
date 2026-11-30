@@ -16,6 +16,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { initFsIPC, shutdownFsIPC } from "../fs";
 
+import type { FsNode } from "@shared/fs";
+
 const { downloadAsset, userData } = vi.hoisted(() => ({
   downloadAsset: vi.fn(),
   userData: { path: "" },
@@ -47,6 +49,8 @@ mkdirSync(path.join(repo, ".lore"));
 writeFileSync(path.join(repo, ".lore", "config"), "secret");
 mkdirSync(path.join(repo, ".git"));
 writeFileSync(path.join(repo, "readme.md"), "hello");
+mkdirSync(path.join(repo, "a", "b"), { recursive: true });
+writeFileSync(path.join(repo, "a", "b", "c.txt"), "deep");
 
 const handlers: Record<string, Handler> = {};
 const ipcMain = {
@@ -122,5 +126,14 @@ describe("generic file IPC and repository metadata", () => {
     await expect(
       call(ipcEvent.ADD_REPOSITORY_TO_IGNORE, ".lore", true)
     ).rejects.toThrow("repository metadata");
+  });
+});
+
+describe("repository listing depth", () => {
+  it("lists one level below the folder however deep the request", async () => {
+    const tree = (await call(ipcEvent.GET_REPOSITORY_FS, 50)) as FsNode[];
+    const a = tree.find((node) => node.name === "a");
+    expect(a?.children?.map((node) => node.name)).toEqual(["b"]);
+    expect(a?.children?.[0].children).toBeUndefined();
   });
 });
