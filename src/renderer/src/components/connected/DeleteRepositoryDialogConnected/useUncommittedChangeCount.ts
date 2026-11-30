@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { LoreEventTag } from "@lore-vcs/sdk/types/enums";
+import { logScanStart } from "@renderer/state/actions/loreRepositoryScan";
 import { awaitLoreInvoke, isAbortError } from "@renderer/utils/awaitLoreInvoke";
 import log from "electron-log";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -54,13 +55,15 @@ export function useUncommittedChangeCount(
       controller.abort();
     }, CHECK_TIMEOUT_MS);
 
+    const commandId = ulid();
+    logScanStart(commandId, "delete-check");
     awaitLoreInvoke<LoreRepositoryStatusArgs>({
       signal: controller.signal,
       // The reply can overtake the streamed file events; COMPLETE cannot, so
       // resolving on it publishes the full count.
       resolveOnComplete: true,
       args: {
-        commandId: ulid(),
+        commandId,
         loreLibCall: "repositoryStatus",
         repositoryPath,
         loreLibArgs: STATUS_ARGS,

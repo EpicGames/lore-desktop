@@ -83,7 +83,15 @@ export const scanRepositoryMiddleware: Middleware = (
         // commit button doesn't flip off mid-flow; checkDirty covers live edits.
         // Skipped while a conflict is present (scan would strip flagConflict);
         // a later conflict-free open picks up the auto-scan.
-        storeApi.dispatch(loreRepositoryScan({ repositoryPath, repositoryId }));
+        storeApi.dispatch(
+          loreRepositoryScan({
+            reason: isFreshOpen
+              ? "repository-open"
+              : `repository-refresh (was ${repository.scanState ?? "unset"})`,
+            repositoryPath,
+            repositoryId,
+          })
+        );
       }
       return;
     }
@@ -128,7 +136,13 @@ export const scanRepositoryMiddleware: Middleware = (
     } else if (!hasConflict) {
       // Small repo: auto-scan unless a conflict is present (scan would strip
       // flagConflict); a later conflict-free open picks up the auto-scan.
-      storeApi.dispatch(loreRepositoryScan({ repositoryPath, repositoryId }));
+      storeApi.dispatch(
+        loreRepositoryScan({
+          reason: "after-count",
+          repositoryPath,
+          repositoryId,
+        })
+      );
     }
   };
 };

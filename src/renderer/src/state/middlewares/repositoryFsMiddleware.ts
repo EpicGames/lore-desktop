@@ -158,21 +158,23 @@ export const repositoryFsMiddleware: Middleware =
       ignoreRescanInFlight = true;
       // Promise.resolve: thunk dispatch returns a promise in production, but
       // keep .finally safe if a mock/plain action slips through.
-      void Promise.resolve(storeApi.dispatch(loreRepositoryScan(args))).finally(
-        () => {
-          ignoreRescanInFlight = false;
-          const pending = ignoreRescanPending;
-          ignoreRescanPending = null;
-          // Replay only if the repo is still the loaded one.
-          if (
-            pending &&
-            lastLoadedRepositorySelector(storeApi.getState())
-              ?.repositoryPath === pending.repositoryPath
-          ) {
-            dispatchIgnoreRescan(pending);
-          }
+      void Promise.resolve(
+        storeApi.dispatch(
+          loreRepositoryScan({ reason: "ignore-change", ...args })
+        )
+      ).finally(() => {
+        ignoreRescanInFlight = false;
+        const pending = ignoreRescanPending;
+        ignoreRescanPending = null;
+        // Replay only if the repo is still the loaded one.
+        if (
+          pending &&
+          lastLoadedRepositorySelector(storeApi.getState())?.repositoryPath ===
+            pending.repositoryPath
+        ) {
+          dispatchIgnoreRescan(pending);
         }
-      );
+      });
     };
 
     // An ignore-file edit can't converge through the incremental read

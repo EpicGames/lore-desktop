@@ -68,6 +68,17 @@ export default defineConfig({
       },
       {
         plugins: [tsconfigPaths()],
+        resolve: {
+          alias: [
+            {
+              find: /^electron-log\/renderer$/,
+              replacement: resolve(
+                __dirname,
+                "src/renderer/src/__mocks__/electronLogRenderer.ts"
+              ),
+            },
+          ],
+        },
         test: {
           globals: true,
           name: "renderer",

@@ -10,14 +10,33 @@ import {
 import { classifyFilterExcludeEvent } from "@renderer/utils/classifyFilterExcludeEvent";
 import { enqueueLoreCall } from "@renderer/utils/loreQueue";
 import { repositoryStatusKey } from "@renderer/utils/repositoryStatusKey";
+import log from "electron-log/renderer";
 
+import type { SliceRepository } from "../slices/repositoriesSlice";
 import type { LoreRepositoryStatusArgs } from "@lore-vcs/sdk/types/args";
 import type {
   LoreRepositoryStatusFileEvent,
   LoreRepositoryStatusFileEventData,
 } from "@lore-vcs/sdk/types/events";
 
+// Logged with the scan's commandId so main.log shows what started each scan.
+export type ScanReason =
+  | "repository-open"
+  | `repository-refresh (was ${NonNullable<SliceRepository["scanState"]> | "unset"})`
+  | "after-count"
+  | "user"
+  | "user-folder"
+  | "view-apply"
+  | "view-apply-folder"
+  | "ignore-change"
+  | "view-apply-check"
+  | "delete-check";
+
+export const logScanStart = (commandId: string, reason: ScanReason) =>
+  log.info(`[scan] ${commandId} started: ${reason}`);
+
 export interface LoreRepositoryScanRequest {
+  reason: ScanReason;
   repositoryPath: string;
   repositoryId: string;
   // Absolute path to limit the scan to (single folder). Matches the
@@ -47,9 +66,10 @@ export const loreRepositoryScan = createAsyncThunk<
 >(
   "lore/repositoryScan",
   async (
-    { repositoryPath, repositoryId, folderPath, folderRelativePath },
+    { reason, repositoryPath, repositoryId, folderPath, folderRelativePath },
     { signal, requestId }
   ) => {
+    logScanStart(requestId, reason);
     // The key is built from these flags, so scans with different flags/paths
     // stay distinct.
     const statusArgs: LoreRepositoryStatusArgs = {

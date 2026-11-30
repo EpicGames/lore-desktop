@@ -66,6 +66,32 @@ export function squashByAncestry(paths: string[]): string[] {
   return keep;
 }
 
+const META_CHANGE_LOG_LIMIT = 10;
+
+// Names the .lore entries behind a meta-change signal, to tell our own writes
+// from an outside commit. Capped: one scan can touch thousands of entries.
+export function createMetaChangeLog(limit = META_CHANGE_LOG_LIMIT) {
+  let names = new Set<string>();
+  let events = 0;
+  let truncated = false;
+  return {
+    add(name: string) {
+      events++;
+      if (names.has(name)) return;
+      if (names.size < limit) names.add(name);
+      else truncated = true;
+    },
+    drain(): string {
+      const shown = [...names].join(", ");
+      const message = `Repository meta change (${events} events): ${shown}${truncated ? ", …" : ""}`;
+      names = new Set();
+      events = 0;
+      truncated = false;
+      return message;
+    },
+  };
+}
+
 export interface WatchRepoHandle {
   close: () => void;
   // Replace the dynamic exclude set (SDK-reported .loreignore/.urcignore).
@@ -195,8 +221,12 @@ export function watchRepo(
 
   const debouncedFlush = debounce({ delay: DEBOUNCE_CHANGES_MS }, flush);
 
+  const metaChanges = createMetaChangeLog();
   const debouncedMetaFlush = onMetaChange
-    ? debounce({ delay: DEBOUNCE_CHANGES_MS }, onMetaChange)
+    ? debounce({ delay: DEBOUNCE_CHANGES_MS }, () => {
+        log.info(metaChanges.drain());
+        onMetaChange();
+      })
     : undefined;
 
   const watcher = watch(repoAbs, { recursive: true }, (_event, fileName) => {
@@ -205,7 +235,10 @@ export function watchRepo(
     const full = resolve(repoAbs, fileName);
     if (isStaticExcluded(full)) {
       // Metadata dir: repo-wide signal (e.g. CLI commit).
-      debouncedMetaFlush?.();
+      if (debouncedMetaFlush) {
+        metaChanges.add(fileName);
+        debouncedMetaFlush();
+      }
       return;
     }
     if (isDynamicExcluded(full)) return;

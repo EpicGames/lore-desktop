@@ -175,6 +175,7 @@ describe("applyRepositoryView", () => {
     // Scoped to "Engine" — the only top-level folder either rule touches —
     // not a full repo scan, so this stays cheap for a large repo too.
     expect(loreRepositoryScanMock).toHaveBeenCalledWith({
+      reason: "view-apply-folder",
       repositoryPath: "/repos/fortnite",
       repositoryId: "repo-1",
       folderPath: "/repos/fortnite/Engine",
@@ -736,6 +737,7 @@ describe("applyRepositoryView", () => {
 
     expect(loreRepositoryScanMock).toHaveBeenCalledTimes(1);
     expect(loreRepositoryScanMock).toHaveBeenCalledWith({
+      reason: "view-apply",
       repositoryPath: "/repos/fortnite",
       repositoryId: "repo-1",
     });
@@ -776,6 +778,7 @@ describe("applyRepositoryView", () => {
     // unnamed folder, which only an unscoped scan can discover.
     expect(loreRepositoryScanMock).toHaveBeenCalledTimes(1);
     expect(loreRepositoryScanMock).toHaveBeenCalledWith({
+      reason: "view-apply",
       repositoryPath: "/repos/fortnite",
       repositoryId: "repo-1",
     });

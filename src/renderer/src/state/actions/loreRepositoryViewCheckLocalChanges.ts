@@ -14,6 +14,8 @@ import { awaitLoreInvoke } from "@renderer/utils/awaitLoreInvoke";
 import { toRepositoryFullPath } from "@renderer/utils/toRepositoryRelativePaths";
 import { ulid } from "ulid";
 
+import { logScanStart } from "./loreRepositoryScan";
+
 import type { LoreRepositoryStatusArgs } from "@lore-vcs/sdk/types/args";
 import type { LoreRepositoryStatusFileEventData } from "@lore-vcs/sdk/types/events";
 
@@ -45,10 +47,12 @@ export const loreRepositoryViewCheckLocalChanges = createAsyncThunk<
     // below also normalizes a Windows repositoryPath's backslashes.
     const changes: RepositoryViewLocalChange[] = [];
 
+    const commandId = ulid();
+    logScanStart(commandId, "view-apply-check");
     await awaitLoreInvoke<LoreRepositoryStatusArgs>({
       resolveOnComplete: true,
       args: {
-        commandId: ulid(),
+        commandId,
         loreLibCall: "repositoryStatus",
         repositoryPath,
         loreLibArgs: {

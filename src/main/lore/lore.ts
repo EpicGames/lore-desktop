@@ -19,6 +19,7 @@ import {
   type LoreErrorContext,
 } from "./loreErrorLog";
 import { createLoreEventBatcher } from "./loreEventBatcher";
+import { formatInvokeEnd } from "./loreInvokeLog";
 import { enforceLoreInvokePolicy } from "./loreInvokePolicy";
 import {
   cancel,
@@ -177,7 +178,8 @@ export function initLoreIPC(
     broadcast<InvokeArguments>(ipcEvent.LORE_INVOKE, args);
     onCommandStart?.(args);
 
-    log.info(`Invoke into Lore (${args.loreLibCall})`);
+    log.info(`Invoke into Lore (${args.loreLibCall}) ${args.commandId}`);
+    const invokeStartedAt = performance.now();
 
     // Serialize args only once, on first error.
     let cachedArgsSummary: string | undefined;
@@ -322,6 +324,13 @@ export function initLoreIPC(
       batcher.flush();
       broadcast<InvokeArguments>(ipcEvent.LORE_INVOKE_END, args);
       onCommandEnd?.(args.commandId);
+      log.info(
+        formatInvokeEnd(args, {
+          status,
+          cancelled,
+          durationMs: performance.now() - invokeStartedAt,
+        })
+      );
       await cleanupViewFile(viewFilePath);
     }
 

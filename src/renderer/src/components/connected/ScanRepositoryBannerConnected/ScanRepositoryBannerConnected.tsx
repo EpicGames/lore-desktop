@@ -97,6 +97,7 @@ export const ScanRepositoryBannerConnected = () => {
     }
     void dispatch(
       loreRepositoryScan({
+        reason: "user",
         repositoryPath,
         repositoryId,
         showProgress: true,

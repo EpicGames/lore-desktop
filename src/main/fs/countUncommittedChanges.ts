@@ -23,6 +23,7 @@ export async function countUncommittedChanges(
   repoPath: string
 ): Promise<number | null> {
   const commandId = randomUUID();
+  log.info(`[scan] ${commandId} started: delete-check`);
   let count = 0;
   let timer: NodeJS.Timeout | undefined;
   const timedOut = new Promise<null>((resolve) => {

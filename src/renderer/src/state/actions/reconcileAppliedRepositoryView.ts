@@ -145,7 +145,11 @@ export const reconcileAppliedRepositoryView = createAsyncThunk<
       ) {
         try {
           await dispatch(
-            loreRepositoryScan({ repositoryPath, repositoryId })
+            loreRepositoryScan({
+              reason: "view-apply",
+              repositoryPath,
+              repositoryId,
+            })
           ).unwrap();
         } catch (error) {
           if (!isCancellation(error)) {
@@ -177,6 +181,7 @@ export const reconcileAppliedRepositoryView = createAsyncThunk<
         try {
           await dispatch(
             loreRepositoryScan({
+              reason: "view-apply-folder",
               repositoryPath,
               repositoryId,
               folderPath: `${repositoryPath}/${folder}`,

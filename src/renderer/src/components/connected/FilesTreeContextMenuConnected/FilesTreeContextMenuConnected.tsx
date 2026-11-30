@@ -339,6 +339,7 @@ export const FilesTreeContextMenuConnected = () => {
       setTimeout(() => {
         dispatch(
           loreRepositoryScan({
+            reason: "user-folder",
             repositoryPath,
             repositoryId,
             // SDK expects absolute paths (matches stage/reset).

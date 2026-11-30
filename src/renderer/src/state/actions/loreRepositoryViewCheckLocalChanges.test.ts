@@ -11,6 +11,9 @@ import type { AwaitLoreInvokeOptions } from "@renderer/utils/awaitLoreInvoke";
 const REPOSITORY_PATH = "/repos/fortnite";
 
 const awaitLoreInvokeMock = vi.fn();
+const logInfo = vi.hoisted(() => vi.fn());
+
+vi.mock("electron-log/renderer", () => ({ default: { info: logInfo } }));
 
 vi.mock("@renderer/utils/awaitLoreInvoke", () => ({
   awaitLoreInvoke: (options: AwaitLoreInvokeOptions<unknown>) =>
@@ -38,6 +41,22 @@ describe("loreRepositoryViewCheckLocalChanges", () => {
     if (!loreRepositoryViewCheckLocalChanges.fulfilled.match(action)) return;
     expect(action.payload).toEqual([]);
     expect(awaitLoreInvokeMock).not.toHaveBeenCalled();
+  });
+
+  it("logs the scan's reason under its command id", async () => {
+    awaitLoreInvokeMock.mockResolvedValue({ status: 0 });
+
+    await loreRepositoryViewCheckLocalChanges({
+      repositoryPath: REPOSITORY_PATH,
+      droppedFolders: ["Docs"],
+    })(vi.fn(), vi.fn(), undefined);
+
+    const { commandId } = (
+      awaitLoreInvokeMock.mock.calls[0][0] as AwaitLoreInvokeOptions<unknown>
+    ).args;
+    expect(logInfo).toHaveBeenCalledWith(
+      `[scan] ${commandId} started: view-apply-check`
+    );
   });
 
   it("scopes the scan to the dropped folders via `paths`, as absolute paths — the SDK rejects relative ones with 'invalid path' (resolved against the calling process's own cwd, not the repository)", async () => {

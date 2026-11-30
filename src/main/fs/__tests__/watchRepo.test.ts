@@ -7,7 +7,7 @@ import path, { sep as PATH_SEP } from "path";
 
 import { describe, expect, it } from "vitest";
 
-import { squashByAncestry, watchRepo } from "../watchRepo";
+import { createMetaChangeLog, squashByAncestry, watchRepo } from "../watchRepo";
 
 const p = (...segments: string[]) => PATH_SEP + segments.join(PATH_SEP);
 
@@ -82,6 +82,33 @@ describe("squashByAncestry", () => {
     expect(paths).toHaveLength(20_000);
     expect(squashByAncestry(paths)).toHaveLength(20_000);
   }, 10_000);
+});
+
+describe("createMetaChangeLog", () => {
+  it("names each distinct entry once and counts every event", () => {
+    const metaLog = createMetaChangeLog();
+    metaLog.add(".lore/index");
+    metaLog.add(".lore/index");
+    metaLog.add(".lore/HEAD");
+    expect(metaLog.drain()).toBe(
+      "Repository meta change (3 events): .lore/index, .lore/HEAD"
+    );
+  });
+
+  it("marks the list as truncated past the limit", () => {
+    const metaLog = createMetaChangeLog(2);
+    for (const name of ["a", "b", "c", "a"]) metaLog.add(name);
+    expect(metaLog.drain()).toBe("Repository meta change (4 events): a, b, …");
+  });
+
+  it("starts empty after a drain", () => {
+    const metaLog = createMetaChangeLog(1);
+    metaLog.add("a");
+    metaLog.add("b");
+    metaLog.drain();
+    metaLog.add("c");
+    expect(metaLog.drain()).toBe("Repository meta change (1 events): c");
+  });
 });
 
 describe("watchRepo", () => {

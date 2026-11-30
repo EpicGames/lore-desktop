@@ -458,6 +458,7 @@ describe("repositoryFsMiddleware", () => {
 
       await vi.waitFor(() =>
         expect(loreRepositoryScan).toHaveBeenCalledWith({
+          reason: "ignore-change",
           repositoryPath: "/repo",
           repositoryId: "repo-1",
         })
@@ -656,6 +657,7 @@ describe("repositoryFsMiddleware", () => {
       await fsCallback()(null, ignoreChange);
 
       expect(loreRepositoryScan).toHaveBeenCalledWith({
+        reason: "ignore-change",
         repositoryPath: "/repo",
         repositoryId: "repo-1",
       });

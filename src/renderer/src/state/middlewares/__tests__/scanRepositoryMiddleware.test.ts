@@ -166,6 +166,7 @@ describe("scanRepositoryMiddleware conflict gate", () => {
       fileCount: 5,
     });
     expect(loreRepositoryScan).toHaveBeenCalledWith({
+      reason: "after-count",
       repositoryPath: REPO_PATH,
       repositoryId: REPO_ID,
     });
@@ -197,6 +198,24 @@ describe("scanRepositoryMiddleware conflict gate", () => {
 
     expect(loreRepositoryCount).not.toHaveBeenCalled();
     expect(loreRepositoryScan).toHaveBeenCalledWith({
+      reason: "repository-open",
+      repositoryPath: REPO_PATH,
+      repositoryId: REPO_ID,
+    });
+  });
+
+  it("refresh load records the scan state the scan was started from", async () => {
+    setSelectedRepository({
+      fileCount: 5,
+      scanState: "scanning",
+      statusFiles: [],
+    });
+    const { storeApi } = makeStoreApi();
+
+    await run(storeApi, { statusArgs: { staged: true, checkDirty: true } });
+
+    expect(loreRepositoryScan).toHaveBeenCalledWith({
+      reason: "repository-refresh (was scanning)",
       repositoryPath: REPO_PATH,
       repositoryId: REPO_ID,
     });
