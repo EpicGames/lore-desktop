@@ -13,7 +13,10 @@ import {
   isModified,
   isNormal,
 } from "@renderer/utils/highlight/gitDiffParse";
-import { highlightToHastLines } from "@renderer/utils/highlight/highlightToHastLines";
+import {
+  MATCH_NEWLINES,
+  highlightToHastLines,
+} from "@renderer/utils/highlight/highlightToHastLines";
 import { lineRangesFromCharDiffs } from "@renderer/utils/highlight/lineRangesFromCharDiffs";
 import { isSupportedImage } from "@renderer/utils/isSupportedImage";
 import config from "@shared/config";
@@ -260,6 +263,10 @@ type SpacerRow = {
 
 export type RowItem = DeletedRow | LineRow | SpacerRow;
 
+// Character diffs are quadratic in the worst case; past this many characters
+// on a modified line pair the line is shown changed without word highlights.
+export const MAX_WORD_DIFF_CHARS = 10_000;
+
 const buildRowsCore = (params: {
   language: string | undefined;
   highlightedHastLines: HighlightLine[];
@@ -302,25 +309,47 @@ const buildRowsCore = (params: {
   const isLineInserted: Record<number, true> = {};
   const deletedBefore: Record<number, DeletedRow[]> = {};
 
+  // Plain deleted lines are highlighted per anchor block after the loop: once
+  // per line ran highlightAuto per line on unmapped languages, and a deleted
+  // file's patch is nothing but deleted lines.
+  const blockDeleted: Record<number, DeletedRow[]> = {};
+
   const pushDeleted = (
     targetNewLine: number,
     delContent: string,
-    oldLn: number | undefined
+    oldLn: number | undefined,
+    highlightNow: boolean
   ) => {
     const key = targetNewLine ?? lineCount + 1;
-    const deletedHast = (highlightToHastLines(language, `${delContent}\n`)
-      .hast[0] ?? []) as HighlightLine;
+    const deletedHast = highlightNow
+      ? ((highlightToHastLines(language, `${delContent}\n`).hast[0] ??
+          []) as HighlightLine)
+      : [];
 
     deletedBefore[key] ??= [];
-    deletedBefore[key].push({
+    const row: DeletedRow = {
       kind: "deleted",
       lineNumber: oldLn ?? 0,
       content: delContent,
       hast: deletedHast,
-    });
+    };
+    deletedBefore[key].push(row);
+    if (!highlightNow) (blockDeleted[key] ??= []).push(row);
 
     return deletedBefore[key];
   };
+
+  // Anchor of each delete: the next change that has a line in the new file.
+  // One backward pass; scanning forward from every delete was quadratic in a
+  // run of deletes.
+  const followingAnchor: (number | null)[] = new Array(parsedDiff.length);
+  let nextAnchor: number | null = null;
+  for (let j = parsedDiff.length - 1; j >= 0; j--) {
+    followingAnchor[j] = nextAnchor;
+    const c = parsedDiff[j];
+    if (isNormal(c) || isModified(c)) nextAnchor = c.newLineNumber;
+    else if (isInsert(c)) nextAnchor = c.lineNumber;
+  }
 
   // Pre-scan: find the first newLineNumber for each contiguous run of 2+
   // modified changes so their deleted rows can be grouped before the first
@@ -359,10 +388,17 @@ const buildRowsCore = (params: {
       const deletedArr = pushDeleted(
         anchor,
         change.oldContent,
-        change.oldLineNumber
+        change.oldLineNumber,
+        true
       );
       const delRow = deletedArr[deletedArr.length - 1];
 
+      if (
+        change.oldContent.length + change.newContent.length >
+        MAX_WORD_DIFF_CHARS
+      ) {
+        continue;
+      }
       const diffs = computeCharsDiff(change.oldContent, change.newContent);
 
       const addedRanges = lineRangesFromCharDiffs(diffs.new, "added");
@@ -384,36 +420,31 @@ const buildRowsCore = (params: {
         );
       }
     } else if (change.type === "delete") {
-      let anchor: number | null = null;
-      for (let j = i + 1; j < parsedDiff.length; j++) {
-        const nx = parsedDiff[j];
-        if (isNormal(nx)) {
-          anchor = nx.newLineNumber;
-          break;
-        }
-        if (isInsert(nx)) {
-          anchor = nx.lineNumber;
-          break;
-        }
-        if (isModified(nx)) {
-          anchor = nx.newLineNumber;
-          break;
-        }
-      }
-
       pushDeleted(
-        anchor ?? lineCount + 1,
+        followingAnchor[i] ?? lineCount + 1,
         (change as DeleteChange).content,
-        change.lineNumber
+        change.lineNumber,
+        false
       );
     }
+  }
+
+  for (const key in blockDeleted) {
+    const block = blockDeleted[key];
+    const hast = highlightToHastLines(
+      language,
+      `${block.map((row) => row.content.split(MATCH_NEWLINES)[0]).join("\n")}\n`
+    ).hast;
+    block.forEach((row, index) => {
+      row.hast = (hast[index] ?? []) as HighlightLine;
+    });
   }
 
   const rows: RowItem[] = [];
   for (let i = 0; i < lineCount; i++) {
     const newLine = i + 1;
     const deletedRowsBefore = deletedBefore[newLine];
-    if (deletedRowsBefore) rows.push(...deletedRowsBefore);
+    if (deletedRowsBefore) for (const row of deletedRowsBefore) rows.push(row);
 
     rows.push({
       kind: "line",
@@ -424,7 +455,7 @@ const buildRowsCore = (params: {
   }
 
   const eofDeletedRows = deletedBefore[lineCount + 1];
-  if (eofDeletedRows) rows.push(...eofDeletedRows);
+  if (eofDeletedRows) for (const row of eofDeletedRows) rows.push(row);
 
   return rows;
 };

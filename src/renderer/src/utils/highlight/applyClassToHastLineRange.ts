@@ -90,7 +90,7 @@ export const applyClassToHastLineRange = (
     return hastLine.slice();
   }
 
-  let out: HighlightLine = [];
+  const out: HighlightLine = [];
   let pos = 0;
 
   for (let i = 0; i < hastLine.length; i++) {
@@ -98,7 +98,7 @@ export const applyClassToHastLineRange = (
     const len = getHastNodeTextValue(n).length;
 
     if (len === 0) {
-      out = out.concat(n);
+      out.push(n);
       continue;
     }
 
@@ -118,15 +118,15 @@ export const applyClassToHastLineRange = (
         [localStart, localEnd],
         extraClass
       );
-      out = out.concat(pieces);
+      out.push(...pieces);
 
       if (clampedEnd < segEnd) {
         // If we matched the range already, adds any non-touched subsequent node in the current line back
-        out = out.concat(hastLine.slice(i + 1));
+        for (let j = i + 1; j < hastLine.length; j++) out.push(hastLine[j]);
         return out;
       }
     } else {
-      out = out.concat(n);
+      out.push(n);
     }
 
     pos = segEnd;
