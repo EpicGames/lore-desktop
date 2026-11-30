@@ -12,7 +12,10 @@ import reducer, {
 } from "./filesTreeSlice";
 import { filesTreeListDirectory } from "../actions/filesTreeListDirectory";
 import { filesTreeListTrackedChildren } from "../actions/filesTreeListTrackedChildren";
-import { filesTreeLoadFile } from "../actions/filesTreeLoadFile";
+import {
+  filesTreeLoadFile,
+  filesTreeLoadFileContentRead,
+} from "../actions/filesTreeLoadFile";
 
 import type { RemoteTreeEntry } from "../actions/loreRevisionTreeListChildren";
 import type { FsNode } from "@shared/fs";
@@ -291,6 +294,133 @@ describe("filesTreeSlice", () => {
       );
       expect(state.files[hashId][path].isLoaded).toBe(false);
       expect(state.files[hashId][path].isLoading).toBe(false);
+    });
+  });
+
+  describe("content shown before fileDiff", () => {
+    const path = "/a.txt";
+    const arg = { hashId, path, repositoryPath: "/repo/A" };
+    const read = (byteLength: number) => ({
+      content: new ArrayBuffer(byteLength),
+      byteLength,
+      isBinary: false,
+    });
+    const contentRead = (requestId: string, byteLength: number) =>
+      filesTreeLoadFileContentRead({
+        hashId,
+        path,
+        requestId,
+        file: read(byteLength),
+      });
+    const payload = (byteLength: number) => ({
+      file: read(byteLength),
+      fileDiffData: { patch: "@@" } as never,
+      metadata: null,
+    });
+
+    it("shows a first load's content while the diff is still loading", () => {
+      let state = reducer(
+        initialState,
+        filesTreeLoadFile.pending("req-1", arg)
+      );
+      state = reducer(state, contentRead("req-1", 5));
+      const entry = state.files[hashId][path];
+      expect(entry.file.byteLength).toBe(5);
+      expect(entry.isLoading).toBe(false);
+      expect(entry.isDiffLoading).toBe(true);
+      // Not cacheable until the diff lands.
+      expect(entry.isLoaded).toBe(false);
+    });
+
+    it("clears the diff flag and stores the diff when the load completes", () => {
+      let state = reducer(
+        initialState,
+        filesTreeLoadFile.pending("req-1", arg)
+      );
+      state = reducer(state, contentRead("req-1", 5));
+      state = reducer(
+        state,
+        filesTreeLoadFile.fulfilled(payload(5), "req-1", arg)
+      );
+      const entry = state.files[hashId][path];
+      expect(entry.isDiffLoading).toBe(false);
+      expect(entry.isLoaded).toBe(true);
+      expect(entry.fileDiffData).toEqual({ patch: "@@" });
+    });
+
+    it("clears the diff flag when the diff fails, keeping the content", () => {
+      let state = reducer(
+        initialState,
+        filesTreeLoadFile.pending("req-1", arg)
+      );
+      state = reducer(state, contentRead("req-1", 5));
+      state = reducer(
+        state,
+        filesTreeLoadFile.rejected(new Error("aborted"), "req-1", arg)
+      );
+      const entry = state.files[hashId][path];
+      expect(entry.isDiffLoading).toBe(false);
+      expect(entry.file.byteLength).toBe(5);
+      expect(entry.isLoaded).toBe(false);
+    });
+
+    it("ignores content that arrives after the load was cancelled", () => {
+      let state = reducer(
+        initialState,
+        filesTreeLoadFile.pending("req-1", arg)
+      );
+      state = reducer(
+        state,
+        filesTreeLoadFile.rejected(new Error("aborted"), "req-1", arg)
+      );
+      state = reducer(state, contentRead("req-1", 5));
+      const entry = state.files[hashId][path];
+      expect(entry.file.byteLength).toBe(0);
+      expect(entry.isDiffLoading).toBe(false);
+    });
+
+    it("shows content early again when a cancelled file is reopened", () => {
+      let state = reducer(
+        initialState,
+        filesTreeLoadFile.pending("req-1", arg)
+      );
+      state = reducer(
+        state,
+        filesTreeLoadFile.rejected(new Error("aborted"), "req-1", arg)
+      );
+      state = reducer(state, filesTreeLoadFile.pending("req-2", arg));
+      expect(state.files[hashId][path].isLoading).toBe(true);
+      state = reducer(state, contentRead("req-2", 5));
+      const entry = state.files[hashId][path];
+      expect(entry.file.byteLength).toBe(5);
+      expect(entry.isDiffLoading).toBe(true);
+    });
+
+    it("ignores content from a superseded load", () => {
+      let state = reducer(
+        initialState,
+        filesTreeLoadFile.pending("req-1", arg)
+      );
+      state = reducer(state, filesTreeLoadFile.pending("req-2", arg));
+      state = reducer(state, contentRead("req-1", 5));
+      expect(state.files[hashId][path].file.byteLength).toBe(0);
+      expect(state.files[hashId][path].isDiffLoading).toBe(false);
+    });
+
+    it("keeps a loaded file's content and diff together during a re-read", () => {
+      let state = reducer(
+        initialState,
+        filesTreeLoadFile.pending("req-1", arg)
+      );
+      state = reducer(
+        state,
+        filesTreeLoadFile.fulfilled(payload(5), "req-1", arg)
+      );
+      state = reducer(state, filesTreeLoadFile.pending("req-2", arg));
+      state = reducer(state, contentRead("req-2", 9));
+      const entry = state.files[hashId][path];
+      expect(entry.file.byteLength).toBe(5);
+      expect(entry.isDiffLoading).toBe(false);
     });
   });
 

@@ -30,6 +30,7 @@ import { incomingBranchAtRevisionSelector } from "@renderer/state/selectors/inco
 import {
   buildRowsFromParsedDiff,
   lastLoadedRepositoryFileTreeSelectedFileSelector,
+  selectedFileChangesAreLoadingSelector,
   selectedFileDiffIsLoadingSelector,
 } from "@renderer/state/selectors/lastLoadedRepositoryFileTreeSelectedFileSelector";
 import { lastLoadedRepositorySelectedFileStatusSelector } from "@renderer/state/selectors/lastLoadedRepositorySelectedFileStatusSelector";
@@ -127,6 +128,10 @@ const frameHeaderStyle: CssProps = {
   borderBottom: `1px solid ${themeVars.color.border.subtle}`,
 };
 
+const changesLoadingStyle: CssProps = {
+  marginLeft: "auto",
+};
+
 const noFileWrapperStyle: CssProps = {
   display: "flex",
   alignItems: "center",
@@ -171,6 +176,9 @@ export const FilesTreeFileConnected = memo(
       lastLoadedRepositorySelectedFileStatusSelector
     );
     const isLoading = useAppSelector(selectedFileDiffIsLoadingSelector);
+    const changesAreLoading = useAppSelector(
+      selectedFileChangesAreLoadingSelector
+    );
 
     const conflictContentRevision = useAppSelector(
       (state) => state.submitFlow.conflictContentRevision
@@ -714,6 +722,16 @@ export const FilesTreeFileConnected = memo(
                     size="sm"
                   />
                 </SegmentedControl>
+              )}
+              {changesAreLoading && (
+                <Text
+                  css={changesLoadingStyle}
+                  variant="uiSM"
+                  color="secondary"
+                  role="status"
+                >
+                  {t("filesTree.files.loadingChanges")}
+                </Text>
               )}
             </div>
             <div ref={frameContentRef} css={frameContentStyle}>

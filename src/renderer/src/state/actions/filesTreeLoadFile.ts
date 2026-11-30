@@ -2,11 +2,14 @@
 // SPDX-License-Identifier: MIT
 
 import { LoreEventTag } from "@lore-vcs/sdk/types/enums";
-import { createAsyncThunk } from "@reduxjs/toolkit";
+import { createAction, createAsyncThunk } from "@reduxjs/toolkit";
 import { awaitLoreInvoke } from "@renderer/utils/awaitLoreInvoke";
 import { isSupportedImage } from "@renderer/utils/isSupportedImage";
 import { ulid } from "ulid";
 
+import { lastLoadedRepositorySelector } from "../selectors/lastLoadedRepositorySelector";
+
+import type { RootState } from "../store";
 import type { LoreFileDiffArgs } from "@lore-vcs/sdk/types/args";
 import type {
   LoreFileDiffEvent,
@@ -23,6 +26,15 @@ export interface FileMetadata {
   revisionNumber: number | null;
 }
 
+// Lets the preview render before fileDiff, which queues behind scans and
+// status reads in the shared Lore worker.
+export const filesTreeLoadFileContentRead = createAction<{
+  hashId: string;
+  path: string;
+  requestId: string;
+  file: FsFile;
+}>("filesTree/loadFile/contentRead");
+
 export const filesTreeLoadFile = createAsyncThunk<
   {
     file: FsFile;
@@ -34,42 +46,58 @@ export const filesTreeLoadFile = createAsyncThunk<
     path: string;
     repositoryPath: string;
     filePath?: string;
-  }
->("filesTree/loadFile", async ({ path, repositoryPath }, { signal }) => {
-  // Skip loading content for supported images - protocol will serve them directly
-  const fileResult = await window.api.loadRepositoryFile(path);
-  const file = isSupportedImage(path)
-    ? { ...fileResult, content: EMPTY_BUFFER }
-    : fileResult;
+  },
+  { state: RootState }
+>(
+  "filesTree/loadFile",
+  async (
+    { hashId, path, repositoryPath, filePath },
+    { dispatch, getState, requestId, signal }
+  ) => {
+    // Skip loading content for supported images - protocol will serve them directly
+    const fileResult = await window.api.loadRepositoryFile(path);
+    const file = isSupportedImage(path)
+      ? { ...fileResult, content: EMPTY_BUFFER }
+      : fileResult;
+    const relativePath = path.replace(/^\//, ""); // drop leading slash if present
+    // A conflict's view needs the full load; its raw markers must not show first.
+    // Its side files pass filePath, and each early update would rebuild the view.
+    const isConflictFile =
+      filePath !== undefined ||
+      lastLoadedRepositorySelector(getState())?.statusFiles.some(
+        (s) => s.path === relativePath && s.flagConflict
+      );
+    if (!isConflictFile && !signal.aborted) {
+      dispatch(filesTreeLoadFileContentRead({ hashId, path, requestId, file }));
+    }
+    const root = repositoryPath.replace(/\/$/, ""); // drop trailing slash if present
 
-  const relativePath = path.replace(/^\//, ""); // drop leading slash if present
-  const root = repositoryPath.replace(/\/$/, ""); // drop trailing slash if present
+    let fileDiffData: LoreFileDiffEventData | null = null;
 
-  let fileDiffData: LoreFileDiffEventData | null = null;
-
-  // signal: selecting another file (or navigating away) aborts this dispatch
-  // from filesTreeMiddleware, cancelling the fileDiff so the newly selected
-  // file's diff doesn't queue behind a stale one.
-  await awaitLoreInvoke<LoreFileDiffArgs>({
-    signal,
-    args: {
-      commandId: ulid(),
-      repositoryPath: repositoryPath,
-      loreLibCall: "fileDiff",
-      loreLibArgs: {
-        paths: [`${root}/${relativePath}`],
+    // signal: selecting another file (or navigating away) aborts this dispatch
+    // from filesTreeMiddleware, cancelling the fileDiff so the newly selected
+    // file's diff doesn't queue behind a stale one.
+    await awaitLoreInvoke<LoreFileDiffArgs>({
+      signal,
+      args: {
+        commandId: ulid(),
+        repositoryPath: repositoryPath,
+        loreLibCall: "fileDiff",
+        loreLibArgs: {
+          paths: [`${root}/${relativePath}`],
+        },
       },
-    },
-    onEvent: (event) => {
-      if (event.tag === LoreEventTag.FILE_DIFF) {
-        fileDiffData = (event as LoreFileDiffEvent).data;
-      }
-    },
-  });
+      onEvent: (event) => {
+        if (event.tag === LoreEventTag.FILE_DIFF) {
+          fileDiffData = (event as LoreFileDiffEvent).data;
+        }
+      },
+    });
 
-  return {
-    file,
-    fileDiffData,
-    metadata: null,
-  };
-});
+    return {
+      file,
+      fileDiffData,
+      metadata: null,
+    };
+  }
+);

@@ -112,6 +112,7 @@
   "filesTree.file.breadcrumbs.copyPath": "Copy path",
   "filesTree.files": "Files",
   "filesTree.files.loading": "Loading file data...",
+  "filesTree.files.loadingChanges": "Loading changes...",
   "filesTree.files.no-selected": "Select a file to preview",
   "filesTree.files.uasset-metadata-caption": "Asset metadata: partial summary",
   "filesTree.files.preview-not-supported": "Preview is not supported for this file type",

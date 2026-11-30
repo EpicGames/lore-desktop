@@ -116,6 +116,18 @@ export const selectedFileDiffEventDataSelector = createSelector(
   }
 );
 
+export const selectedFileChangesAreLoadingSelector = createSelector(
+  [
+    (s: RootState) => s.filesTree.files,
+    lastLoadedRepositoryRevisionSelector,
+    fileTreeSelectedPathSelector,
+  ],
+  (filesByRev, revision, path) => {
+    if (!revision || !path) return false;
+    return !!filesByRev[revision]?.[path]?.isDiffLoading;
+  }
+);
+
 export const selectedFileDiffIsLoadingSelector = createSelector(
   [
     (s: RootState) => s.filesTree.files,
@@ -137,7 +149,9 @@ export const selectedFileDiffIsLoadingSelector = createSelector(
   ) => {
     if (!revision || !path) return false;
     const fileEntry = filesByRev[revision]?.[path];
-    if (fileEntry?.isLoading) return true;
+    // Callers show a spinner only when there is nothing to show yet, so
+    // counting the diff keeps one up for files whose view needs it (deleted).
+    if (fileEntry?.isLoading || fileEntry?.isDiffLoading) return true;
 
     const isBinary = fileEntry?.file.isBinary;
 

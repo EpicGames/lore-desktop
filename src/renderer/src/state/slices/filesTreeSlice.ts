@@ -7,7 +7,10 @@ import { isExpandableNode } from "@shared/fs";
 import { filesTreeListDirectory } from "../actions/filesTreeListDirectory";
 import { filesTreeListStagedDirectories } from "../actions/filesTreeListStagedDirectories";
 import { filesTreeListTrackedChildren } from "../actions/filesTreeListTrackedChildren";
-import { filesTreeLoadFile } from "../actions/filesTreeLoadFile";
+import {
+  filesTreeLoadFile,
+  filesTreeLoadFileContentRead,
+} from "../actions/filesTreeLoadFile";
 import { filesTreeLoadFileMetadata } from "../actions/filesTreeLoadFileMetadata";
 
 import type { FileMetadata } from "../actions/filesTreeLoadFile";
@@ -34,6 +37,8 @@ export interface IInitialStateType {
         fileDiffData: LoreFileDiffEventData | null;
         metadata: FileMetadata | null;
         isLoading: boolean;
+        // Content is shown but fileDiff is still running.
+        isDiffLoading: boolean;
         // True only after a successful load; the cache guard trusts only these.
         isLoaded: boolean;
         // Set while a loaded entry is re-read; keeps watcher reloads (not in
@@ -252,6 +257,8 @@ const filesTreeSlice = createSlice({
         // Flag re-reads so the guard rejects them even for dispatchers that
         // don't track inFlightContentPaths (repositoryFsMiddleware).
         if (existing.isLoaded) existing.isReloading = true;
+        // A placeholder left by a cancelled load is loading again.
+        else existing.isLoading = true;
         existing.activeRequestId = action.meta.requestId;
       } else {
         bucket[path] = {
@@ -259,6 +266,7 @@ const filesTreeSlice = createSlice({
           fileDiffData: null,
           metadata: null,
           isLoading: true,
+          isDiffLoading: false,
           isLoaded: false,
           isReloading: false,
           activeRequestId: action.meta.requestId,
@@ -268,6 +276,25 @@ const filesTreeSlice = createSlice({
       // point survive into fulfilled.
       const stale = state.staleFiles[hashId];
       if (stale?.[path]) delete stale[path];
+    });
+    builder.addMatcher(filesTreeLoadFileContentRead.match, (state, action) => {
+      const { hashId, path, requestId, file } = action.payload;
+      const entry = state.files[hashId]?.[path];
+      // First loads only: a re-read keeps the old content and diff together
+      // until both are fresh, so highlighted lines never mismatch the text.
+      // !isLoading: the load already settled (a cancel), so late content
+      // would leave the diff flag set with no load to clear it.
+      if (
+        !entry ||
+        entry.activeRequestId !== requestId ||
+        entry.isLoaded ||
+        !entry.isLoading
+      ) {
+        return;
+      }
+      entry.file = file;
+      entry.isLoading = false;
+      entry.isDiffLoading = true;
     });
     builder.addMatcher(filesTreeLoadFile.fulfilled.match, (state, action) => {
       const { hashId, path } = action.meta.arg;
@@ -280,6 +307,7 @@ const filesTreeSlice = createSlice({
       bucket[path] = {
         ...action.payload,
         isLoading: false,
+        isDiffLoading: false,
         isLoaded: true,
         isReloading: false,
         activeRequestId: action.meta.requestId,
@@ -293,6 +321,7 @@ const filesTreeSlice = createSlice({
       // Same races as fulfilled: superseded rejections are dropped.
       if (!entry || entry.activeRequestId !== action.meta.requestId) return;
       entry.isLoading = false;
+      entry.isDiffLoading = false;
       entry.isReloading = false;
       // Re-flag: `pending`'s stale-clear was premature. Placeholders need no
       // flag — !isLoaded already forces a reload.

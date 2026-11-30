@@ -7,7 +7,10 @@ import config from "@shared/config";
 import { createHashHistory } from "history";
 import { createReduxHistoryContext } from "redux-first-history";
 
-import { filesTreeLoadFile } from "./actions/filesTreeLoadFile";
+import {
+  filesTreeLoadFile,
+  filesTreeLoadFileContentRead,
+} from "./actions/filesTreeLoadFile";
 import { hydrateState } from "./actions/hydrateState";
 import { loreFileWrite } from "./actions/loreFileWrite";
 import { resetState } from "./actions/resetState";
@@ -152,6 +155,7 @@ export const store = configureStore({
           filesTreeLoadFile.pending.type,
           filesTreeLoadFile.fulfilled.type,
           filesTreeLoadFile.rejected.type,
+          filesTreeLoadFileContentRead.type,
           loreFileWrite.pending.type,
           loreFileWrite.fulfilled.type,
           loreFileWrite.rejected.type,

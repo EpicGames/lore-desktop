@@ -4,7 +4,10 @@
 import { LoreFileAction } from "@lore-vcs/sdk/types/enums";
 import { configureStore } from "@reduxjs/toolkit";
 import { MAX_MARKDOWN_PREVIEW_CHARS } from "@renderer/components/FilesTreeMarkdownFile";
-import { filesTreeLoadFile } from "@renderer/state/actions/filesTreeLoadFile";
+import {
+  filesTreeLoadFile,
+  filesTreeLoadFileContentRead,
+} from "@renderer/state/actions/filesTreeLoadFile";
 import { loreLoadRepository } from "@renderer/state/actions/loreLoadRepository";
 import branchesReducer from "@renderer/state/slices/branchesSlice";
 import filesTreeReducer from "@renderer/state/slices/filesTreeSlice";
@@ -77,7 +80,8 @@ const renderFile = (
   path: string,
   action: LoreFileAction,
   file: FsFile,
-  patch: string
+  patch: string,
+  { diffPending = false }: { diffPending?: boolean } = {}
 ) => {
   const pathname = buildFileBrowserUrl(REPO_ID, "main", path);
   const store = configureStore({
@@ -104,16 +108,26 @@ const renderFile = (
   };
   store.dispatch(filesTreeLoadFile.pending("file", loadArgs));
   store.dispatch(
-    filesTreeLoadFile.fulfilled(
-      {
-        file,
-        fileDiffData: { path, patch, action },
-        metadata: null,
-      },
-      "file",
-      loadArgs
-    )
+    filesTreeLoadFileContentRead({
+      hashId: REVISION,
+      path: `/${path}`,
+      requestId: "file",
+      file,
+    })
   );
+  if (!diffPending) {
+    store.dispatch(
+      filesTreeLoadFile.fulfilled(
+        {
+          file,
+          fileDiffData: { path, patch, action },
+          metadata: null,
+        },
+        "file",
+        loadArgs
+      )
+    );
+  }
 
   return render(
     <Provider store={store}>
@@ -139,7 +153,50 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+const textFile = (text: string) => {
+  const encoded = new TextEncoder().encode(text);
+  return {
+    content: encoded.buffer,
+    byteLength: encoded.byteLength,
+    isBinary: false,
+  } as unknown as FsFile;
+};
+
 describe("FilesTreeFileConnected", () => {
+  it("shows the text while its changes are still loading", () => {
+    renderFile("notes.txt", LoreFileAction.ADD, textFile("hello\n"), "", {
+      diffPending: true,
+    });
+
+    // The virtualized text rows need layout jsdom lacks, so check the view is up.
+    expect(screen.queryByText(i18n.t("filesTree.files.loading"))).toBeNull();
+    expect(
+      screen.queryByText(i18n.t("filesTree.files.no-selected"))
+    ).toBeNull();
+    expect(
+      screen.getByText(i18n.t("filesTree.files.loadingChanges"))
+    ).toBeTruthy();
+  });
+
+  it("drops the changes label once the diff has loaded", () => {
+    renderFile("notes.txt", LoreFileAction.ADD, textFile("hello\n"), "");
+
+    expect(
+      screen.queryByText(i18n.t("filesTree.files.loadingChanges"))
+    ).toBeNull();
+  });
+
+  it("keeps the spinner for a deleted file until its diff arrives", () => {
+    renderFile(FILE_PATH, LoreFileAction.DELETE, missingOnDisk, binaryPatch, {
+      diffPending: true,
+    });
+
+    expect(screen.getByText(i18n.t("filesTree.files.loading"))).toBeTruthy();
+    expect(
+      screen.queryByText(i18n.t("filesTree.files.no-selected"))
+    ).toBeNull();
+  });
+
   it("shows the unsupported state for a deleted binary, not the text viewer", () => {
     const { container } = renderFile(
       FILE_PATH,
