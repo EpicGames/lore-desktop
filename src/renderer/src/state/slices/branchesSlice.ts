@@ -2,7 +2,14 @@
 // SPDX-License-Identifier: MIT
 
 import { LoreBranchLocation } from "@lore-vcs/sdk/types/enums";
-import { createSlice, isAnyOf, prepareAutoBatched } from "@reduxjs/toolkit";
+import {
+  createSlice,
+  isAnyOf,
+  isDraft,
+  original,
+  prepareAutoBatched,
+} from "@reduxjs/toolkit";
+import { isEqual } from "radash";
 
 import { loreBranchArchive } from "../actions/loreBranchArchive";
 import { loreBranchCreate } from "../actions/loreBranchCreate";
@@ -281,8 +288,17 @@ const branchesSlice = createSlice({
 
           const branchId = event.data.id;
 
-          // Upsert existing branches
-          branchesList[loc][branchId] = event.data;
+          // Keep an unchanged entry's object: assigning an equal copy would
+          // give the location map a new identity, and every branch selector
+          // would copy, filter and re-sort the whole list for nothing.
+          const locationMap = branchesList[loc];
+          // A map this batch just created is plain, not a draft.
+          const previous = (
+            isDraft(locationMap) ? original(locationMap) : locationMap
+          )?.[branchId];
+          if (!previous || !isEqual(previous, event.data)) {
+            branchesList[loc][branchId] = event.data;
+          }
           const seenKey = `${loc}:${branchId}`;
           if (!seen[seenKey]) {
             seen[seenKey] = true;

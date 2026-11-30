@@ -217,6 +217,105 @@ describe("branchesSlice", () => {
     });
   });
 
+  describe("refresh that changes nothing", () => {
+    const entry = (
+      overrides: Partial<LoreBranchListEntryEventData> = {}
+    ): LoreBranchListEntryEventData => ({
+      id: "b1",
+      name: "main",
+      location: LoreBranchLocation.LOCAL,
+      category: "feature",
+      latest: "aaaa",
+      stack: [{ branch: "ctx", revision: "1111" }],
+      creator: "user-hash",
+      created: 1728900000000,
+      isCurrent: false,
+      ...overrides,
+    });
+
+    // One full local listing, as the stream delivers it.
+    const refresh = (
+      state: typeof initialState,
+      commandId: string,
+      entries: LoreBranchListEntryEventData[]
+    ) => {
+      let next = reducer(state, {
+        type: loreBranchList.pending.type,
+        meta: { arg: { repositoryId: repoId }, requestId: commandId },
+      });
+      next = reducer(
+        next,
+        loreBranchListBegin({
+          commandId,
+          metadata,
+          event: {
+            tag: LoreEventTag.BRANCH_LIST_BEGIN,
+            tagName: "branchListBegin",
+            userContext: 0,
+            data: { location: LoreBranchLocation.LOCAL },
+          } as LoreEventTagLoreEventMap[LoreEventTag.BRANCH_LIST_BEGIN],
+        })
+      );
+      next = reducer(
+        next,
+        loreBranchListEntries({
+          commandId,
+          metadata,
+          events: entries.map(
+            (data) =>
+              ({
+                tag: LoreEventTag.BRANCH_LIST_ENTRY,
+                tagName: "branchListEntry",
+                userContext: 0,
+                data,
+              }) as LoreEventTagLoreEventMap[LoreEventTag.BRANCH_LIST_ENTRY]
+          ),
+        })
+      );
+      return reducer(
+        next,
+        loreBranchListEnd({
+          commandId,
+          metadata,
+          event: {
+            tag: LoreEventTag.BRANCH_LIST_END,
+            tagName: "branchListEnd",
+            userContext: 0,
+            data: { location: LoreBranchLocation.LOCAL },
+          } as LoreEventTagLoreEventMap[LoreEventTag.BRANCH_LIST_END],
+        })
+      );
+    };
+
+    it("keeps the location map and every entry object", () => {
+      const first = refresh(initialState, "c1", [
+        entry(),
+        entry({ id: "b2", name: "dev" }),
+      ]);
+      const second = refresh(first, "c2", [
+        entry(),
+        entry({ id: "b2", name: "dev" }),
+      ]);
+
+      expect(second.list[repoId].local).toBe(first.list[repoId].local);
+    });
+
+    it("replaces only the entry that changed", () => {
+      const first = refresh(initialState, "c1", [
+        entry(),
+        entry({ id: "b2", name: "dev" }),
+      ]);
+      const second = refresh(first, "c2", [
+        entry({ latest: "bbbb" }),
+        entry({ id: "b2", name: "dev" }),
+      ]);
+
+      expect(second.list[repoId].local).not.toBe(first.list[repoId].local);
+      expect(second.list[repoId].local.b1.latest).toBe("bbbb");
+      expect(second.list[repoId].local.b2).toBe(first.list[repoId].local.b2);
+    });
+  });
+
   it("loreBranchList.pending initializes repo entry and sets isListingBranches=true", () => {
     const pendingAction = {
       type: loreBranchList.pending.type,
