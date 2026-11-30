@@ -7,6 +7,10 @@
 //
 // @vitest-environment jsdom
 
+import {
+  __resetRunningScansForTests,
+  trackRunningScan,
+} from "@renderer/utils/runningScans";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { filesTreeListDirectories } from "../../actions/filesTreeListDirectories";
@@ -159,6 +163,7 @@ const aChange = {
 
 describe("repositoryFsMiddleware", () => {
   beforeEach(() => {
+    __resetRunningScansForTests();
     vi.clearAllMocks();
     mockRepository();
   });
@@ -739,6 +744,21 @@ describe("repositoryFsMiddleware", () => {
       resolveScan();
       await vi.waitFor(() =>
         expect(loreRepositoryScan).toHaveBeenCalledTimes(2)
+      );
+    });
+
+    it("waits for a scan started elsewhere before rescanning", async () => {
+      const endAutoScan = trackRunningScan("/repo");
+      const { storeApi } = makeStoreApi();
+      const { fsCallback } = install(storeApi);
+
+      await fsCallback()(null, ignoreChange);
+      await new Promise((r) => setTimeout(r, 0));
+      expect(loreRepositoryScan).not.toHaveBeenCalled();
+
+      endAutoScan();
+      await vi.waitFor(() =>
+        expect(loreRepositoryScan).toHaveBeenCalledTimes(1)
       );
     });
 

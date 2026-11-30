@@ -9,6 +9,7 @@
 //
 // @vitest-environment jsdom
 
+import { trackRunningScan } from "@renderer/utils/runningScans";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { loreLoadRepository } from "../../actions/loreLoadRepository";
@@ -29,16 +30,25 @@ const REPO_PATH = "/repo";
 const REPO_ID = "repo-1";
 const THRESHOLD = 1_000_000;
 
-vi.mock("../../actions/loreRepositoryScan", () => ({
-  loreRepositoryScan: vi.fn((arg) => ({
-    type: "lore/repositoryScan/mock",
-    arg,
-  })),
-}));
+vi.mock("../../actions/loreRepositoryScan", () => {
+  const notThisAction = { match: () => false };
+  return {
+    loreRepositoryScan: Object.assign(
+      vi.fn((arg) => ({ type: "lore/repositoryScan/mock", arg })),
+      {
+        pending: notThisAction,
+        fulfilled: notThisAction,
+        rejected: notThisAction,
+      }
+    ),
+  };
+});
 
 // loreRepositoryCount is awaited via .unwrap(); dispatch returns a thenable
 // exposing unwrap() so the middleware can read result.files.
 const countResult = { files: 0 };
+// Lets a test hold the count open to send a second load mid-count.
+let countGate: Promise<void> = Promise.resolve();
 vi.mock("../../actions/loreRepositoryCount", () => ({
   loreRepositoryCount: vi.fn((arg) => ({
     type: "lore/repositoryCount/mock",
@@ -74,7 +84,7 @@ function makeStoreApi() {
   const dispatch = vi.fn((action: unknown) => {
     // Only the count thunk's dispatch result is unwrapped by the middleware.
     if ((action as { type?: string })?.type === "lore/repositoryCount/mock") {
-      return { unwrap: () => Promise.resolve(countResult) };
+      return { unwrap: () => countGate.then(() => countResult) };
     }
     return action;
   });
@@ -104,6 +114,7 @@ describe("scanRepositoryMiddleware conflict gate", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     countResult.files = 0;
+    countGate = Promise.resolve();
   });
 
   it("first open, large repo WITH conflict: counts, persists, marks unscanned, does NOT scan", async () => {
@@ -207,7 +218,7 @@ describe("scanRepositoryMiddleware conflict gate", () => {
   it("refresh load records the scan state the scan was started from", async () => {
     setSelectedRepository({
       fileCount: 5,
-      scanState: "scanning",
+      scanState: "unscanned",
       statusFiles: [],
     });
     const { storeApi } = makeStoreApi();
@@ -215,7 +226,7 @@ describe("scanRepositoryMiddleware conflict gate", () => {
     await run(storeApi, { statusArgs: { staged: true, checkDirty: true } });
 
     expect(loreRepositoryScan).toHaveBeenCalledWith({
-      reason: "repository-refresh (was scanning)",
+      reason: "repository-refresh (was unscanned)",
       repositoryPath: REPO_PATH,
       repositoryId: REPO_ID,
     });
@@ -242,5 +253,216 @@ describe("scanRepositoryMiddleware conflict gate", () => {
     expect(loreRepositoryCount).not.toHaveBeenCalled();
     expect(loreRepositoryScan).not.toHaveBeenCalled();
     expect(setRepositoryScanState).not.toHaveBeenCalled();
+  });
+});
+
+describe("scanRepositoryMiddleware while a scan or count is running", () => {
+  const refresh = { statusArgs: { staged: true, checkDirty: true } };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    countResult.files = 0;
+    countGate = Promise.resolve();
+  });
+
+  it("refresh mid-scan does not start another scan", async () => {
+    setSelectedRepository({
+      fileCount: 5,
+      scanState: "scanning",
+      scanCommandId: "scan-1",
+    });
+    const { storeApi } = makeStoreApi();
+
+    await run(storeApi, refresh);
+
+    expect(loreRepositoryScan).not.toHaveBeenCalled();
+  });
+
+  it("refresh mid folder scan does not start a full scan", async () => {
+    setSelectedRepository({
+      fileCount: 5,
+      scanState: "scanning-folder",
+      scanCommandId: "scan-1",
+    });
+    const { storeApi } = makeStoreApi();
+
+    await run(storeApi, refresh);
+
+    expect(loreRepositoryScan).not.toHaveBeenCalled();
+  });
+
+  it("reopening mid-scan does not start another scan", async () => {
+    setSelectedRepository({
+      fileCount: 5,
+      scanState: "scanning",
+      scanCommandId: "scan-1",
+    });
+    const { storeApi } = makeStoreApi();
+
+    await run(storeApi);
+
+    expect(loreRepositoryScan).not.toHaveBeenCalled();
+  });
+
+  it("large repo: refresh mid manual scan keeps the scanning state", async () => {
+    setSelectedRepository({
+      fileCount: THRESHOLD + 1,
+      scanState: "scanning",
+      scanCommandId: "scan-1",
+    });
+    const { storeApi } = makeStoreApi();
+
+    await run(storeApi, refresh);
+
+    expect(setRepositoryScanState).not.toHaveBeenCalled();
+  });
+
+  it("a load arriving mid-count does not start a second count", async () => {
+    setSelectedRepository({ fileCount: undefined });
+    countResult.files = 5;
+    let releaseCount = () => {};
+    countGate = new Promise((resolve) => {
+      releaseCount = resolve;
+    });
+    const { storeApi } = makeStoreApi();
+    const dispatchLoad = scanRepositoryMiddleware(storeApi)(vi.fn());
+
+    const first = dispatchLoad(loadAction());
+    await dispatchLoad(loadAction(refresh));
+    releaseCount();
+    await first;
+
+    expect(loreRepositoryCount).toHaveBeenCalledTimes(1);
+    expect(loreRepositoryScan).toHaveBeenCalledTimes(1);
+  });
+
+  const countingCalls = () =>
+    vi
+      .mocked(setRepositoryScanState)
+      .mock.calls.filter(([arg]) => arg.scanState === "counting").length;
+
+  it("restores the counting state when a load lands mid-count", async () => {
+    setSelectedRepository({ fileCount: undefined });
+    let releaseCount = () => {};
+    countGate = new Promise((resolve) => {
+      releaseCount = resolve;
+    });
+    const { storeApi } = makeStoreApi();
+    const dispatchLoad = scanRepositoryMiddleware(storeApi)(vi.fn());
+
+    const first = dispatchLoad(loadAction());
+    await dispatchLoad(loadAction(refresh));
+    expect(countingCalls()).toBe(2);
+
+    releaseCount();
+    await first;
+  });
+
+  it("does not restore counting once a scan started during the count", async () => {
+    setSelectedRepository({ fileCount: undefined });
+    let releaseCount = () => {};
+    countGate = new Promise((resolve) => {
+      releaseCount = resolve;
+    });
+    const { storeApi } = makeStoreApi();
+    const dispatchLoad = scanRepositoryMiddleware(storeApi)(vi.fn());
+
+    const first = dispatchLoad(loadAction());
+    const endUserScan = trackRunningScan(REPO_PATH);
+    await dispatchLoad(loadAction(refresh));
+    expect(countingCalls()).toBe(1);
+
+    releaseCount();
+    await first;
+    endUserScan();
+  });
+
+  it("counts again on a later load once the first count settled", async () => {
+    setSelectedRepository({ fileCount: undefined });
+    countResult.files = 5;
+    const { storeApi } = makeStoreApi();
+
+    const dispatchLoad = scanRepositoryMiddleware(storeApi)(vi.fn());
+
+    await dispatchLoad(loadAction());
+    await dispatchLoad(loadAction());
+
+    expect(loreRepositoryCount).toHaveBeenCalledTimes(2);
+  });
+
+  const runWithScanDuringCount = async (endScanBeforeCount: boolean) => {
+    let releaseCount = () => {};
+    countGate = new Promise((resolve) => {
+      releaseCount = resolve;
+    });
+    const { storeApi } = makeStoreApi();
+    const counting = run(storeApi);
+    const endUserScan = trackRunningScan(REPO_PATH);
+    if (endScanBeforeCount) endUserScan();
+    releaseCount();
+    await counting;
+    if (!endScanBeforeCount) endUserScan();
+  };
+
+  it("skips the auto-scan when a scan is still running after the count", async () => {
+    setSelectedRepository({ fileCount: undefined });
+    countResult.files = 5;
+
+    await runWithScanDuringCount(false);
+
+    expect(loreRepositoryScan).not.toHaveBeenCalled();
+  });
+
+  it("skips the auto-scan when a scan started and finished during the count", async () => {
+    setSelectedRepository({ fileCount: undefined });
+    countResult.files = 5;
+
+    await runWithScanDuringCount(true);
+
+    expect(loreRepositoryScan).not.toHaveBeenCalled();
+  });
+
+  it("skips the auto-scan when a scan was already running before the count", async () => {
+    setSelectedRepository({
+      fileCount: undefined,
+      scanState: "scanning",
+      scanCommandId: "manual-scan",
+    });
+    countResult.files = 5;
+    const { storeApi } = makeStoreApi();
+
+    await run(storeApi, refresh);
+
+    expect(loreRepositoryCount).toHaveBeenCalledTimes(1);
+    expect(loreRepositoryScan).not.toHaveBeenCalled();
+  });
+
+  it("large repo: keeps a scan that was already running before the count", async () => {
+    setSelectedRepository({
+      fileCount: undefined,
+      scanState: "scanning",
+      scanCommandId: "manual-scan",
+    });
+    countResult.files = THRESHOLD + 1;
+    const { storeApi } = makeStoreApi();
+
+    await run(storeApi, refresh);
+
+    expect(setRepositoryScanState).not.toHaveBeenCalledWith({
+      repositoryPath: REPO_PATH,
+      scanState: "unscanned",
+    });
+  });
+
+  it("large repo: keeps the state a scan finished during the count left", async () => {
+    setSelectedRepository({ fileCount: undefined });
+    countResult.files = THRESHOLD + 1;
+
+    await runWithScanDuringCount(true);
+
+    expect(setRepositoryScanState).not.toHaveBeenCalledWith({
+      repositoryPath: REPO_PATH,
+      scanState: "unscanned",
+    });
   });
 });

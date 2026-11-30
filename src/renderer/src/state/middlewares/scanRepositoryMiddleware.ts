@@ -1,6 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
+import {
+  scansStartedCount,
+  trackRunningScan,
+} from "@renderer/utils/runningScans";
 import { SCAN_AUTO_THRESHOLD } from "@shared/scan";
 
 import { loreLoadRepository } from "../actions/loreLoadRepository";
@@ -22,9 +26,31 @@ import type { Middleware, MiddlewareAPI } from "@reduxjs/toolkit";
 export const scanRepositoryMiddleware: Middleware = (
   storeApi: MiddlewareAPI<AppDispatch, RootState>
 ) => {
+  // Tracked here, not via scanState: a load settling mid-count overwrites it.
+  // The value is the scan total when the count began.
+  const countingRepositories: Record<string, number> = Object.create(null);
+  const endScanTracking: Record<string, () => void> = Object.create(null);
+
   return (next) => async (unknownAction) => {
     const action = unknownAction as { type: string; payload: unknown };
     next(action);
+
+    // Ends only after the reducer stored the result: a waiting scan that
+    // started earlier would take over scanCommandId and drop that result.
+    if (loreRepositoryScan.pending.match(action)) {
+      endScanTracking[action.meta.requestId] = trackRunningScan(
+        action.meta.arg.repositoryPath
+      );
+      return;
+    }
+    if (
+      loreRepositoryScan.fulfilled.match(action) ||
+      loreRepositoryScan.rejected.match(action)
+    ) {
+      endScanTracking[action.meta.requestId]?.();
+      delete endScanTracking[action.meta.requestId];
+      return;
+    }
 
     if (!loreLoadRepository.fulfilled.match(action)) {
       return;
@@ -58,6 +84,9 @@ export const scanRepositoryMiddleware: Middleware = (
 
     // Fresh open passes no statusArgs; refresh reloads pass { staged, checkDirty }.
     const isFreshOpen = !fulfilled.meta.arg.statusArgs;
+    // A new scan would take over scanCommandId and discard the running one's
+    // result; the refresh's checkDirty already covers edits made meanwhile.
+    const scanInFlight = repository.scanCommandId !== undefined;
 
     // Known fileCount from a previous load: skip counting. The threshold check
     // is an if/else so the auto-scan dispatch lives strictly inside the
@@ -69,13 +98,14 @@ export const scanRepositoryMiddleware: Middleware = (
         // slice. Don't re-gate it back to "unscanned" — that would resurface the
         // "hasn't been scanned yet" banner even though we already scanned. Only
         // show the banner when the repo hasn't been scanned in this session.
-        if (repository.scanState !== "scanned") {
+        if (!scanInFlight && repository.scanState !== "scanned") {
           storeApi.dispatch(
             setRepositoryScanState({ repositoryPath, scanState: "unscanned" })
           );
         }
       } else if (
         !hasConflict &&
+        !scanInFlight &&
         (isFreshOpen || repository.scanState !== "scanned")
       ) {
         // Small repo: scan on a fresh open to pick up edits/new files made while
@@ -98,6 +128,18 @@ export const scanRepositoryMiddleware: Middleware = (
 
     // First time for this repo: count, then decide. "counting" drives the
     // "checking repository size" banner while the count is in flight.
+    const runningCountStartedWith = countingRepositories[repositoryPath];
+    if (runningCountStartedWith !== undefined) {
+      // A load resets scanState; restore "counting" unless a scan has taken over.
+      if (scansStartedCount(repositoryPath) === runningCountStartedWith) {
+        storeApi.dispatch(
+          setRepositoryScanState({ repositoryPath, scanState: "counting" })
+        );
+      }
+      return;
+    }
+    const scansBeforeCount = scansStartedCount(repositoryPath);
+    countingRepositories[repositoryPath] = scansBeforeCount;
     storeApi.dispatch(
       setRepositoryScanState({ repositoryPath, scanState: "counting" })
     );
@@ -126,7 +168,14 @@ export const scanRepositoryMiddleware: Middleware = (
         setRepositoryScanState({ repositoryPath, scanState: "unscanned" })
       );
       return;
+    } finally {
+      delete countingRepositories[repositoryPath];
     }
+
+    // A scan running before or started during the count (even one that has
+    // finished) owns scanState; auto-scanning now would discard its result.
+    if (scanInFlight || scansStartedCount(repositoryPath) !== scansBeforeCount)
+      return;
 
     if (count > SCAN_AUTO_THRESHOLD) {
       // Big repo: never auto-scan, surface the "Scan now" banner instead.

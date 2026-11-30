@@ -17,6 +17,7 @@ import { isCancellation } from "@renderer/utils/awaitLoreInvoke";
 import { hashRepositoryPath } from "@renderer/utils/hashRepositoryPath";
 import { isSameRepositoryPath } from "@renderer/utils/loreReadCancellation";
 import { getDroppedFolders } from "@renderer/utils/repositoryViewRules";
+import { startAfterRunningScans } from "@renderer/utils/runningScans";
 
 import { loreLoadRepository } from "./loreLoadRepository";
 import { loreRepositoryScan } from "./loreRepositoryScan";
@@ -144,13 +145,16 @@ export const reconcileAppliedRepositoryView = createAsyncThunk<
         !shouldBail(repositoryPath, generation, getState)
       ) {
         try {
-          await dispatch(
-            loreRepositoryScan({
-              reason: "view-apply",
-              repositoryPath,
-              repositoryId,
-            })
-          ).unwrap();
+          await startAfterRunningScans(repositoryPath, () => {
+            if (shouldBail(repositoryPath, generation, getState)) return;
+            return dispatch(
+              loreRepositoryScan({
+                reason: "view-apply",
+                repositoryPath,
+                repositoryId,
+              })
+            ).unwrap();
+          });
         } catch (error) {
           if (!isCancellation(error)) {
             console.warn("Post-view-apply unscoped rescan failed:", error);
@@ -179,15 +183,19 @@ export const reconcileAppliedRepositoryView = createAsyncThunk<
       for (const folder of affectedFolders) {
         if (shouldBail(repositoryPath, generation, getState)) break;
         try {
-          await dispatch(
-            loreRepositoryScan({
-              reason: "view-apply-folder",
-              repositoryPath,
-              repositoryId,
-              folderPath: `${repositoryPath}/${folder}`,
-              folderRelativePath: folder,
-            })
-          ).unwrap();
+          // A scan started elsewhere (e.g. an auto-scan) would be discarded.
+          await startAfterRunningScans(repositoryPath, () => {
+            if (shouldBail(repositoryPath, generation, getState)) return;
+            return dispatch(
+              loreRepositoryScan({
+                reason: "view-apply-folder",
+                repositoryPath,
+                repositoryId,
+                folderPath: `${repositoryPath}/${folder}`,
+                folderRelativePath: folder,
+              })
+            ).unwrap();
+          });
         } catch (error) {
           if (!isCancellation(error)) {
             console.warn(

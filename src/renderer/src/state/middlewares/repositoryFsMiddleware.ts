@@ -3,6 +3,7 @@
 
 import i18nInstance from "@renderer/utils/i18n";
 import { isIgnoreRuleFile } from "@renderer/utils/isIgnoreRuleFile";
+import { startAfterRunningScans } from "@renderer/utils/runningScans";
 import { toRepositoryRelativePathOrNull } from "@renderer/utils/toRepositoryRelativePaths";
 import { safeDecode } from "@renderer/utils/urlHelpers";
 import { ConflictResolutionSide } from "@shared/conflicts";
@@ -136,12 +137,12 @@ export const repositoryFsMiddleware: Middleware =
       rescanForIgnoreEdits(buffered.paths, repository);
     };
 
-    // An ignore-file edit arriving while a scan is already in flight would
-    // join the in-flight call in the lore queue, and the already-running walk
-    // may have passed the affected paths — its rule changes would be silently
-    // missed. Coalesce to one pending follow-up that runs after the current
-    // scan settles (last edit wins).
+    // A running walk may have passed the edited paths: wait for any running
+    // scan, then rescan once. Edits arriving meanwhile coalesce (last wins).
     let ignoreRescanInFlight = false;
+    const isLoadedRepository = (repositoryPath: string) =>
+      lastLoadedRepositorySelector(storeApi.getState())?.repositoryPath ===
+      repositoryPath;
     let ignoreRescanPending: {
       repositoryPath: string;
       repositoryId: string;
@@ -156,22 +157,21 @@ export const repositoryFsMiddleware: Middleware =
         return;
       }
       ignoreRescanInFlight = true;
-      // Promise.resolve: thunk dispatch returns a promise in production, but
-      // keep .finally safe if a mock/plain action slips through.
-      void Promise.resolve(
-        storeApi.dispatch(
-          loreRepositoryScan({ reason: "ignore-change", ...args })
-        )
-      ).finally(() => {
+      void startAfterRunningScans(args.repositoryPath, () => {
+        if (!isLoadedRepository(args.repositoryPath)) return;
+        // Promise.resolve: thunk dispatch returns a promise in production,
+        // but keep .finally safe if a mock/plain action slips through.
+        return Promise.resolve(
+          storeApi.dispatch(
+            loreRepositoryScan({ reason: "ignore-change", ...args })
+          )
+        );
+      }).finally(() => {
         ignoreRescanInFlight = false;
         const pending = ignoreRescanPending;
         ignoreRescanPending = null;
         // Replay only if the repo is still the loaded one.
-        if (
-          pending &&
-          lastLoadedRepositorySelector(storeApi.getState())?.repositoryPath ===
-            pending.repositoryPath
-        ) {
+        if (pending && isLoadedRepository(pending.repositoryPath)) {
           dispatchIgnoreRescan(pending);
         }
       });

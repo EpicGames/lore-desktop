@@ -2,6 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 import { hashRepositoryPath } from "@renderer/utils/hashRepositoryPath";
+import {
+  __resetRunningScansForTests,
+  trackRunningScan,
+} from "@renderer/utils/runningScans";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -116,6 +120,7 @@ afterEach(() => {
   // for REPOSITORY_PATH must not make an unrelated later test's claim for
   // the same path look non-latest.
   __resetApplyGenerationForTests();
+  __resetRunningScansForTests();
 });
 
 // loreRepositoryScan is dispatched sequentially, not awaited by the outer
@@ -747,6 +752,33 @@ describe("applyRepositoryView", () => {
       background: true,
       statusArgs: { staged: true, checkDirty: true },
     });
+  });
+
+  it("waits for a running scan before starting its own", async () => {
+    const endAutoScan = trackRunningScan("/repos/fortnite");
+    const dispatch = vi.fn((thunkOrAction: unknown) => {
+      if (typeof thunkOrAction === "function") {
+        return (thunkOrAction as (...a: unknown[]) => unknown)(
+          dispatch,
+          () => stateWithRevision("rev-local-1", []),
+          undefined
+        );
+      }
+      return thunkOrAction;
+    });
+
+    const applied = applyRepositoryView({
+      repositoryPath: "/repos/fortnite",
+      repositoryId: "repo-1",
+      view: { kind: "custom" as const, name: null, rules: ["**", "!/Content"] },
+    })(dispatch, () => stateWithRevision("rev-local-1", []), undefined);
+    await flush();
+    expect(loreRepositoryScanMock).not.toHaveBeenCalled();
+
+    endAutoScan();
+    await applied;
+    await flush();
+    expect(loreRepositoryScanMock).toHaveBeenCalledTimes(1);
   });
 
   it("dispatches one unscoped scan for a root-exclude view even with prior exclusions on record", async () => {
