@@ -23,7 +23,11 @@
 import path from "path";
 
 import { UNTRUSTED_GLOBAL_ARGS, type InvokeArguments } from "@shared/invoke";
-import { NOT_A_REPOSITORY_ERROR } from "@shared/loreErrors";
+import {
+  NO_REPOSITORY_LOADED_ERROR,
+  NOT_A_REPOSITORY_ERROR,
+  NOT_THE_LOADED_REPOSITORY_ERROR,
+} from "@shared/loreErrors";
 import { isSafePathSegment } from "@shared/pathSegment";
 import { isLoreTransportUrl } from "@shared/remoteServer";
 import log from "electron-log";
@@ -270,12 +274,12 @@ function pinToLoadedRepository(
   loadedRepositoryRoot: string
 ): InvokeArguments {
   if (!loadedRepositoryRoot) {
-    throw new Error(`${loreLibCall}: no repository is loaded`);
+    throw new Error(`${loreLibCall}: ${NO_REPOSITORY_LOADED_ERROR}`);
   }
   // Refused rather than redirected: calling against another repository is
   // an error, and running it against the loaded one applies paths to wrong repo.
   if (!isLoadedRepository(args.repositoryPath, loadedRepositoryRoot)) {
-    throw new Error(`${loreLibCall}: repository is not the one loaded`);
+    throw new Error(`${loreLibCall}: ${NOT_THE_LOADED_REPOSITORY_ERROR}`);
   }
   return {
     ...args,

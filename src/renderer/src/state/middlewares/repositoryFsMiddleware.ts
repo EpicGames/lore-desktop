@@ -9,6 +9,7 @@ import { toRepositoryRelativePathOrNull } from "@renderer/utils/toRepositoryRela
 import { safeDecode } from "@renderer/utils/urlHelpers";
 import { ConflictResolutionSide } from "@shared/conflicts";
 import { MAX_PENDING_PATHS } from "@shared/fs";
+import { isRepositoryNotLoadedError } from "@shared/loreErrors";
 import { SCAN_AUTO_THRESHOLD } from "@shared/scan";
 
 import { filesTreeListDirectories } from "../actions/filesTreeListDirectories";
@@ -25,6 +26,7 @@ import { addAlertBanner } from "../slices/alertBannersSlice";
 import { invalidateFiles } from "../slices/filesTreeSlice";
 import { addUnscannedChanges } from "../slices/repositoriesSlice";
 
+import type { LoreMarkDirtyFailure } from "../actions/loreMarkDirty";
 import type { LoreRepositoryScanRequest } from "../actions/loreRepositoryScan";
 import type { AppDispatch, RootState } from "../store";
 import type { Middleware, MiddlewareAPI } from "@reduxjs/toolkit";
@@ -78,6 +80,24 @@ const loadedDirectoriesUnder = (nodes: FsNode[], scope: string): string[] => {
   return dirs;
 };
 
+// Above this many listings in one batch, only folders the tree has loaded are
+// re-listed: a listing is dropped unless its folder is already in the tree, so
+// the rest would cost an IPC round trip each for nothing.
+export const MAX_BATCH_LISTINGS = 500;
+
+const isLoadedDirectory = (nodes: FsNode[], path: string): boolean => {
+  if (path === "/") return true;
+  let level = nodes;
+  let accumulated = "";
+  for (const chunk of path.slice(1).split("/")) {
+    accumulated = accumulated ? `${accumulated}/${chunk}` : chunk;
+    const node = level.find((n) => n.relativePath === accumulated);
+    if (!node?.children) return false;
+    level = node.children;
+  }
+  return true;
+};
+
 const isUnder = (path: string, scope: string): boolean =>
   scope === "/" || path === scope || path.startsWith(`${scope}/`);
 
@@ -126,6 +146,30 @@ export const repositoryFsMiddleware: Middleware =
 
     // False = the paths are not flagged; the caller must skip its checkDirty
     // read, which would silently drop the change from status.
+    // Keyed by repository path, which is user-controlled.
+    const unmarkedPathsByRepository: Record<string, string[]> =
+      Object.create(null);
+
+    const markUnmarkedPaths = async (repositoryPath: string): Promise<void> => {
+      const paths = unmarkedPathsByRepository[repositoryPath];
+      if (!paths) return;
+      delete unmarkedPathsByRepository[repositoryPath];
+      if (!(await markDirtyOrWarn(repositoryPath, paths))) return;
+      const state = storeApi.getState();
+      if (
+        areOpsInFlight(state) ||
+        lastLoadedRepositorySelector(state)?.repositoryPath !== repositoryPath
+      ) {
+        return;
+      }
+      storeApi.dispatch(
+        loreLoadRepository({
+          path: repositoryPath,
+          statusArgs: { staged: true, checkDirty: true },
+        })
+      );
+    };
+
     const markDirtyOrWarn = async (
       repositoryPath: string,
       paths: string[]
@@ -135,7 +179,25 @@ export const repositoryFsMiddleware: Middleware =
           .dispatch(loreMarkDirty({ repositoryPath, paths }))
           .unwrap();
         return true;
-      } catch {
+      } catch (failure) {
+        const { message, unmarkedPaths: unmarked } =
+          (failure as Partial<LoreMarkDirtyFailure> | undefined) ?? {};
+        // Main refuses a repository that is no longer loaded, and unloads it
+        // before the store's loaded repository changes (opening the home page
+        // never changes it); keep what wasn't marked for when it is back.
+        if (
+          isRepositoryNotLoadedError(message) ||
+          lastLoadedRepositorySelector(storeApi.getState())?.repositoryPath !==
+            repositoryPath
+        ) {
+          if (unmarked?.length) {
+            unmarkedPathsByRepository[repositoryPath] = [
+              ...(unmarkedPathsByRepository[repositoryPath] ?? []),
+              ...unmarked,
+            ];
+          }
+          return false;
+        }
         storeApi.dispatch(
           addAlertBanner({
             // Stable id keyed to the repo so repeated failures don't stack.
@@ -550,14 +612,18 @@ export const repositoryFsMiddleware: Middleware =
         // One mutation: dispatching per directory invalidates the expensive
         // file-tree selector once per directory. Runs before markDirty: disk
         // reads don't need it, and it queues behind other lore calls.
-        if (affectedDirs.size > 0) {
+        let listingPaths = [...affectedDirs].map((dir) =>
+          relativeToRepo(repositoryPath, dir)
+        );
+        if (listingPaths.length > MAX_BATCH_LISTINGS) {
+          const tree = state.filesTree.list[hashId] ?? [];
+          listingPaths = listingPaths.filter((dir) =>
+            isLoadedDirectory(tree, dir)
+          );
+        }
+        if (listingPaths.length > 0) {
           storeApi.dispatch(
-            filesTreeListDirectories({
-              hashId,
-              paths: [...affectedDirs].map((dir) =>
-                relativeToRepo(repositoryPath, dir)
-              ),
-            })
+            filesTreeListDirectories({ hashId, paths: listingPaths })
           );
         }
 
@@ -635,6 +701,17 @@ export const repositoryFsMiddleware: Middleware =
         loreLoadRepository.fulfilled.match(action)
       ) {
         scanConflictDeferredOverflow();
+      }
+      if (loreLoadRepository.fulfilled.match(action)) {
+        const state = storeApi.getState();
+        const loadedPath = lastLoadedRepositorySelector(state)?.repositoryPath;
+        if (
+          loadedPath &&
+          unmarkedPathsByRepository[loadedPath] &&
+          !areOpsInFlight(state)
+        ) {
+          void markUnmarkedPaths(loadedPath);
+        }
       }
       if (!suppressedFsBatch) return result;
 

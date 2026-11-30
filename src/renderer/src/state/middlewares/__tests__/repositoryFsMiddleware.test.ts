@@ -23,7 +23,10 @@ import { fileTreeSelectedPathSelector } from "../../selectors/fileTreeSelectedPa
 import { lastLoadedRepositorySelector } from "../../selectors/lastLoadedRepositorySelector";
 import { invalidateFiles } from "../../slices/filesTreeSlice";
 import { addUnscannedChanges } from "../../slices/repositoriesSlice";
-import { repositoryFsMiddleware } from "../repositoryFsMiddleware";
+import {
+  MAX_BATCH_LISTINGS,
+  repositoryFsMiddleware,
+} from "../repositoryFsMiddleware";
 
 import type { AppDispatch, RootState } from "../../store";
 import type { MiddlewareAPI } from "@reduxjs/toolkit";
@@ -229,6 +232,106 @@ describe("repositoryFsMiddleware", () => {
       expect.objectContaining({ hashId: "hash-1", path: "/a.txt" })
     );
     expect(loreLoadRepository).not.toHaveBeenCalled();
+  });
+
+  it("shows no banner when markDirty fails after the loaded repository changed", async () => {
+    const { storeApi, dispatch } = makeStoreApi();
+    dispatch.mockImplementation(((action: { type?: string }) => {
+      if (action?.type !== "lore/markDirty/mock") {
+        return { unwrap: () => Promise.resolve() };
+      }
+      mockRepository({ repositoryPath: "/other" });
+      return { unwrap: () => Promise.reject(new Error("fail")) };
+    }) as never);
+    const { fsCallback } = install(storeApi);
+
+    await fsCallback()(null, aChange);
+
+    expect(loreMarkDirty).toHaveBeenCalled();
+    expect(dispatch).not.toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: expect.stringContaining("addAlertBanner"),
+      })
+    );
+    expect(loreLoadRepository).not.toHaveBeenCalled();
+  });
+
+  it("marks the paths a switch left unmarked once the repository is loaded again", async () => {
+    const { storeApi, dispatch } = makeStoreApi();
+    let refused = false;
+    dispatch.mockImplementation(((action: { type?: string }) => {
+      if (action?.type !== "lore/markDirty/mock" || refused) {
+        return { unwrap: () => Promise.resolve() };
+      }
+      refused = true;
+      mockRepository({ repositoryPath: "/other" });
+      return {
+        unwrap: () =>
+          Promise.reject({
+            message: "repository is not the one loaded",
+            unmarkedPaths: ["/repo/a.txt"],
+          }),
+      };
+    }) as never);
+    const { fsCallback, handler } = install(storeApi);
+
+    await fsCallback()(null, aChange);
+    expect(loreMarkDirty).toHaveBeenCalledTimes(1);
+
+    handler({
+      type: "lore/loadRepository/fulfilled",
+      meta: { arg: { path: "/other" } },
+    });
+    expect(loreMarkDirty).toHaveBeenCalledTimes(1);
+
+    mockRepository();
+    handler({
+      type: "lore/loadRepository/fulfilled",
+      meta: { arg: { path: "/repo" } },
+    });
+    await vi.waitFor(() =>
+      expect(loreLoadRepository).toHaveBeenCalledWith({
+        path: "/repo",
+        statusArgs: { staged: true, checkDirty: true },
+      })
+    );
+    expect(loreMarkDirty).toHaveBeenLastCalledWith({
+      repositoryPath: "/repo",
+      paths: ["/repo/a.txt"],
+    });
+    expect(loreMarkDirty).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps unmarked paths without a warning when main has already unloaded the repository", async () => {
+    const { storeApi, dispatch } = makeStoreApi();
+    let refused = false;
+    dispatch.mockImplementation(((action: { type?: string }) => {
+      if (action?.type !== "lore/markDirty/mock" || refused) {
+        return { unwrap: () => Promise.resolve() };
+      }
+      refused = true;
+      return {
+        unwrap: () =>
+          Promise.reject({
+            message: "fileDirty: no repository is loaded",
+            unmarkedPaths: ["/repo/a.txt"],
+          }),
+      };
+    }) as never);
+    const { fsCallback, handler } = install(storeApi);
+
+    await fsCallback()(null, aChange);
+    expect(dispatch).not.toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: expect.stringContaining("addAlertBanner"),
+      })
+    );
+
+    handler({
+      type: "lore/loadRepository/fulfilled",
+      meta: { arg: { path: "/repo" } },
+    });
+    await vi.waitFor(() => expect(loreMarkDirty).toHaveBeenCalledTimes(2));
   });
 
   it("suppresses the watcher read but still stales the cache during a branch switch", async () => {
@@ -1310,6 +1413,71 @@ describe("repositoryFsMiddleware", () => {
       expect(loreRepositoryScan).toHaveBeenCalledWith(
         expect.objectContaining({ folderPath: "/repo/Content" })
       );
+    });
+  });
+
+  it("re-lists only loaded folders when a batch touches more than the listing cap", async () => {
+    const filesTree = {
+      list: {
+        "hash-1": [
+          {
+            name: "Loaded",
+            relativePath: "Loaded",
+            fullPath: "/repo/Loaded",
+            type: "directory",
+            children: [
+              {
+                name: "Sub",
+                relativePath: "Loaded/Sub",
+                fullPath: "/repo/Loaded/Sub",
+                type: "directory",
+                children: [],
+              },
+            ],
+          },
+          {
+            name: "Collapsed",
+            relativePath: "Collapsed",
+            fullPath: "/repo/Collapsed",
+            type: "directory",
+          },
+        ],
+      },
+      files: {},
+    };
+    const { storeApi } = makeStoreApi({ filesTree });
+    const { fsCallback } = install(storeApi);
+    const added = Array.from(
+      { length: MAX_BATCH_LISTINGS + 1 },
+      (_, i) => `/repo/Unloaded${i}/f.txt`
+    );
+    added.push(
+      "/repo/Loaded/new.txt",
+      "/repo/Loaded/Sub/new.txt",
+      "/repo/Collapsed/new.txt"
+    );
+
+    await fsCallback()(null, { added, modified: [], deleted: [] });
+
+    expect(filesTreeListDirectories).toHaveBeenCalledWith({
+      hashId: "hash-1",
+      paths: ["/Loaded", "/Loaded/Sub"],
+    });
+  });
+
+  it("keeps every listing for a batch under the listing cap", async () => {
+    const { storeApi } = makeStoreApi();
+    const { fsCallback } = install(storeApi);
+
+    await fsCallback()(null, {
+      added: ["/repo/Unloaded/f.txt", "/repo/Other/g.txt"],
+      modified: [],
+      deleted: [],
+    });
+
+    expect(filesTreeListDirectories).toHaveBeenCalledWith({
+      hashId: "hash-1",
+      paths: ["/Unloaded", "/Other"],
     });
   });
 });

@@ -59,6 +59,21 @@ export function isMissingRepositoryMetadataError(
   return Boolean(message?.includes(`: ${NOT_A_REPOSITORY_ERROR}: `));
 }
 
+// Main's refusals for a call against a repository that isn't the loaded one,
+// as after a repository switch or on the home page; shared so they can't drift.
+export const NO_REPOSITORY_LOADED_ERROR = "no repository is loaded";
+export const NOT_THE_LOADED_REPOSITORY_ERROR =
+  "repository is not the one loaded";
+
+export function isRepositoryNotLoadedError(
+  message: string | undefined
+): boolean {
+  return Boolean(
+    message?.includes(NO_REPOSITORY_LOADED_ERROR) ||
+    message?.includes(NOT_THE_LOADED_REPOSITORY_ERROR)
+  );
+}
+
 // The revision-history walk completes with "Not found" when a revision in a
 // branch's lineage isn't resolvable locally or on the relay (e.g. opening a
 // branch from the Branch Explorer whose history isn't fully present). The

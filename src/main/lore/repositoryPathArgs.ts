@@ -235,16 +235,28 @@ async function toAbsolutePathInside(
   return full;
 }
 
+// Each path costs at least two realpath calls; a watcher batch can name
+// thousands, which all at once would queue that many fs requests.
+const PATH_CHECK_CONCURRENCY = 64;
+
 async function resolveField(
   root: string,
   value: unknown,
   options: { refuseMetadata: boolean }
 ): Promise<unknown> {
-  return Array.isArray(value)
-    ? await Promise.all(
-        value.map((entry) => toAbsolutePathInside(root, entry, options))
-      )
-    : await toAbsolutePathInside(root, value, options);
+  if (!Array.isArray(value)) {
+    return await toAbsolutePathInside(root, value, options);
+  }
+  const resolved: string[] = [];
+  for (let i = 0; i < value.length; i += PATH_CHECK_CONCURRENCY) {
+    const chunk = value.slice(i, i + PATH_CHECK_CONCURRENCY);
+    resolved.push(
+      ...(await Promise.all(
+        chunk.map((entry) => toAbsolutePathInside(root, entry, options))
+      ))
+    );
+  }
+  return resolved;
 }
 
 // Only an absent field is skipped. `null` and `""` are refused, because guessing

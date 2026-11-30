@@ -277,6 +277,31 @@ describe("resolveRepositoryPathArgs", () => {
     ).rejects.toThrow("no repository is open");
   });
 
+  it("resolves a list longer than one check batch, in order", async () => {
+    const names = Array.from({ length: 150 }, (_, i) => `missing/f${i}.txt`);
+
+    const resolved = await resolveRepositoryPathArgs(
+      makeArgs({ loreLibArgs: { paths: names } }),
+      roots()
+    );
+
+    expect(resolved.loreLibArgs).toEqual({
+      paths: names.map((name) => path.join(root, name)),
+    });
+  });
+
+  it("refuses the whole list when a path in a later batch escapes", async () => {
+    const names = Array.from({ length: 150 }, (_, i) => `missing/f${i}.txt`);
+    names.push("escape/secret.txt");
+
+    await expect(
+      resolveRepositoryPathArgs(
+        makeArgs({ loreLibArgs: { paths: names } }),
+        roots()
+      )
+    ).rejects.toThrow("lockFileAcquire:");
+  });
+
   // Validated against main's root, never the caller's: a path inside the root
   // the renderer claims but outside the one main loaded is an escape.
   it("refuses a path inside the caller's root but outside main's", async () => {

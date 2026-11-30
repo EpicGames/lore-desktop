@@ -14,6 +14,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { loreFileStage } from "../../actions/loreFileStage";
 import { loreLoadRepository } from "../../actions/loreLoadRepository";
+import { loreMarkDirty } from "../../actions/loreMarkDirty";
 import { loreRevisionHistory } from "../../actions/loreRevisionHistory";
 import { lastLoadedRepositorySelector } from "../../selectors/lastLoadedRepositorySelector";
 import {
@@ -290,6 +291,27 @@ describe("repositoryMetaMiddleware", () => {
         background: true,
         statusArgs: { staged: true, checkDirty: true },
       });
+    });
+
+    it("skips the refresh for the whole of a mark-dirty run", async () => {
+      vi.useFakeTimers();
+      const { storeApi } = makeStoreApi();
+      const { metaCallback, invoke } = install(storeApi);
+      const arg = { repositoryPath: "/repo", paths: ["/repo/a.txt"] };
+
+      invoke(loreMarkDirty.pending("req", arg));
+      vi.advanceTimersByTime(10_000);
+      await metaCallback()();
+      expect(loreLoadRepository).not.toHaveBeenCalled();
+
+      invoke(loreMarkDirty.rejected(new Error("failed"), "req", arg));
+      await metaCallback()();
+      expect(loreLoadRepository).not.toHaveBeenCalled();
+
+      vi.advanceTimersByTime(2001);
+      await metaCallback()();
+      expect(loreLoadRepository).toHaveBeenCalledTimes(1);
+      vi.useRealTimers();
     });
 
     it("refreshes again once the window has elapsed", async () => {

@@ -7,6 +7,7 @@ import { REPOSITORY_WATCH_DEBOUNCE_MS } from "@shared/fs";
 import { anyRevisionFetchUnconfirmed } from "./anyRevisionFetchUnconfirmed";
 import { isRepositoryWrite } from "./repositoryWriteActions";
 import { loreLoadRepository } from "../actions/loreLoadRepository";
+import { loreMarkDirty } from "../actions/loreMarkDirty";
 import { loreRevisionHistory } from "../actions/loreRevisionHistory";
 import { lastLoadedRepositorySelector } from "../selectors/lastLoadedRepositorySelector";
 import {
@@ -34,11 +35,15 @@ export const repositoryMetaMiddleware: Middleware = (
   storeApi: MiddlewareAPI<AppDispatch, RootState>
 ) => {
   let lastOwnWriteAt = 0;
+  // Mark-dirty writes .lore once per chunk but settles once, after the last
+  // chunk, so a slow run would outlast the window from its earlier writes.
+  let markDirtyRunsInFlight = 0;
 
   window.api.onRepositoryMetaChange(async () => {
     // Our own writes touch .lore too, and each already drives its own refresh.
     // The in-flight flags below cannot catch them: the signal arrives after the
     // action settled, so it is compared against a timestamp instead.
+    if (markDirtyRunsInFlight > 0) return;
     if (Date.now() - lastOwnWriteAt < OWN_WRITE_WINDOW_MS) return;
 
     const state = storeApi.getState();
@@ -114,6 +119,14 @@ export const repositoryMetaMiddleware: Middleware = (
 
   return (next) => (action) => {
     const result = next(action);
+    if (loreMarkDirty.pending.match(action)) markDirtyRunsInFlight++;
+    if (
+      loreMarkDirty.fulfilled.match(action) ||
+      loreMarkDirty.rejected.match(action)
+    ) {
+      markDirtyRunsInFlight = Math.max(0, markDirtyRunsInFlight - 1);
+      lastOwnWriteAt = Date.now();
+    }
     // A completed repo-wide read also counts: the signal describes an older
     // state, so it has nothing left to contribute. Scoped reads do not — they
     // refreshed only their own paths.
