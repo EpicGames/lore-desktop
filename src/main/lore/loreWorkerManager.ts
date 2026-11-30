@@ -140,8 +140,8 @@ function createWorker(dedicated: boolean): Electron.UtilityProcess {
   child.on("message", (msg: WorkerOutbound) => {
     const p = pending[msg.commandId];
     if (!p) return;
-    if (msg.type === "event") {
-      p.onEvent(msg.event);
+    if (msg.type === "events") {
+      for (const event of msg.events) p.onEvent(event);
     } else if (msg.type === "result") {
       delete pending[msg.commandId];
       delete ownerWorker[msg.commandId];

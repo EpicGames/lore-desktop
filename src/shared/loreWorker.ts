@@ -12,7 +12,8 @@ export type WorkerInbound =
   | { type: "shutdown" };
 
 export type WorkerOutbound =
-  | { type: "event"; commandId: string; event: LoreEvent; metadata?: unknown }
+  // Events in stream order; every batch precedes the command's result.
+  | { type: "events"; commandId: string; events: LoreEvent[] }
   | {
       type: "result";
       commandId: string;

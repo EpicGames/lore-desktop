@@ -168,7 +168,13 @@ describe("loreWorker invoke", () => {
     stream.end();
     await flush();
 
-    expect(posted.filter((m) => m.type === "event")).toHaveLength(2);
+    // Both events in one batch, ahead of the result.
+    const batches = posted.filter((m) => m.type === "events");
+    expect(batches).toHaveLength(1);
+    expect(batches[0]).toMatchObject({ commandId: "cmd-1" });
+    expect(
+      (batches[0] as { events: { tag: number }[] }).events.map((e) => e.tag)
+    ).toEqual([LoreEventTag.REPOSITORY_STATUS_FILE, LoreEventTag.COMPLETE]);
     expect(posted.at(-1)).toEqual({
       type: "result",
       commandId: "cmd-1",

@@ -370,9 +370,9 @@ describe("runInWorker — shared worker (list/info/count)", () => {
     });
 
     child.emit("message", {
-      type: "event",
+      type: "events",
       commandId: "cmd-1",
-      event: { tag: 1 },
+      events: [{ tag: 1 }],
     });
     child.emit("message", {
       type: "result",
@@ -383,6 +383,22 @@ describe("runInWorker — shared worker (list/info/count)", () => {
 
     expect(onEvent).toHaveBeenCalledTimes(1);
     expect(await p).toEqual({ status: 0, errorMessage: undefined });
+  });
+
+  it("forwards every event of a batch in order", async () => {
+    const onEvent = vi.fn();
+    const p = runInWorker(listArgs(), onEvent);
+    const child = getChildren()[0];
+
+    child.emit("message", {
+      type: "events",
+      commandId: "cmd-1",
+      events: [{ tag: 1 }, { tag: 2 }, { tag: 3 }],
+    });
+    child.emit("message", { type: "result", commandId: "cmd-1", status: 0 });
+    await p;
+
+    expect(onEvent.mock.calls.map(([event]) => event.tag)).toEqual([1, 2, 3]);
   });
 
   it("reuses the single worker across cheap commands", () => {

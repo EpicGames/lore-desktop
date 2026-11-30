@@ -11,6 +11,7 @@ import { LoreEventTag, LoreLogLevel } from "@lore-vcs/sdk/types/enums";
 import { buildLoreGlobalArgs } from "@shared/invoke";
 import { stripLocationSuffix, stripVariantSuffix } from "@shared/loreErrors";
 
+import { createWorkerEventBatcher } from "./workerEventBatcher";
 import { isLoreCommandName } from "../lore-allowlist";
 
 import type { InvokeArguments } from "@shared/invoke";
@@ -60,6 +61,9 @@ async function run(args: InvokeArguments) {
   let status = 1;
   let errorInnerMessage: string | undefined;
   let errorLogMessage: string | undefined;
+  const batcher = createWorkerEventBatcher((events) =>
+    post({ type: "events", commandId, events })
+  );
 
   try {
     const iterable = lore[args.loreLibCall](buildLoreGlobalArgs(args), {
@@ -74,7 +78,7 @@ async function run(args: InvokeArguments) {
     inFlight[commandId] = iterable[Symbol.asyncIterator]();
 
     for await (const event of iterable) {
-      post({ type: "event", commandId, event, metadata: args.metadata });
+      batcher.push(event);
 
       if (event.tag === LoreEventTag.COMPLETE) {
         status = event.data.status;
@@ -93,6 +97,7 @@ async function run(args: InvokeArguments) {
     errorLogMessage = error instanceof Error ? error.message : String(error);
   } finally {
     delete inFlight[commandId];
+    batcher.flush();
   }
 
   const cancelled = cancelRequested.delete(commandId);
