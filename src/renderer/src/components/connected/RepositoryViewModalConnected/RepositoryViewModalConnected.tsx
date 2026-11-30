@@ -1019,6 +1019,7 @@ export const RepositoryViewModalConnected = ({
         isOpen={isOpen}
         width={800}
         onOpenChange={handleClose}
+        isDismissable={!hasChanges}
       >
         <ModalHeader
           eyebrow={t("repositoryView.modal.eyebrow")}

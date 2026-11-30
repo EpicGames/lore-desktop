@@ -43,10 +43,21 @@ vi.mock("radash", async (importOriginal) => ({
 const selectValueCalls: Array<
   { value: string; label: string } | null | undefined
 > = [];
+// Every `isDismissable` the Modal mock rendered with (see mock below).
+const modalIsDismissableCalls: Array<boolean | undefined> = [];
 vi.mock("@epicgames/eds-react", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   EDSProvider: ({ children }: { children: ReactNode }) => <>{children}</>,
-  Modal: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+  Modal: ({
+    children,
+    isDismissable,
+  }: {
+    children: ReactNode;
+    isDismissable?: boolean;
+  }) => {
+    modalIsDismissableCalls.push(isDismissable);
+    return <div>{children}</div>;
+  },
   ModalHeader: ({ eyebrow }: { eyebrow: ReactNode }) => <div>{eyebrow}</div>,
   ModalContent: ({ children }: { children: ReactNode }) => <>{children}</>,
   Button: ({
@@ -298,6 +309,7 @@ beforeEach(() => {
   mockOwnerId = null;
   debounceCancelMocks.length = 0;
   selectValueCalls.length = 0;
+  modalIsDismissableCalls.length = 0;
   onClose.mockReset();
   listFilesUnwrap.mockReset().mockResolvedValue([]);
   checkLocalChangesUnwrap.mockReset().mockResolvedValue([]);
@@ -540,6 +552,18 @@ describe("RepositoryViewModalConnected", () => {
       "repositoryView.footer.apply"
     ) as HTMLButtonElement;
     expect(applyButton.disabled).toBe(true);
+  });
+
+  it("blocks outside-click dismiss while there are unapplied changes, but allows it with none", async () => {
+    await act(async () => {
+      renderModal();
+    });
+    expect(modalIsDismissableCalls.at(-1)).toBe(true);
+
+    await act(async () => {
+      fireEvent.click(screen.getByText("fake-tree-toggle-engine"));
+    });
+    expect(modalIsDismissableCalls.at(-1)).toBe(false);
   });
 
   it("calls onClose on Cancel without applying anything", async () => {
