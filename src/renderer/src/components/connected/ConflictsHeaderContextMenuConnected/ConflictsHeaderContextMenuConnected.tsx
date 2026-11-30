@@ -14,7 +14,7 @@ import { useAppDispatch, useAppSelector } from "@renderer/state/hooks";
 import { fileTreeSelectedPathSelector } from "@renderer/state/selectors/fileTreeSelectedPathSelector";
 import { lastLoadedRepositoryConflictFilesSelector } from "@renderer/state/selectors/lastLoadedRepositoryConflictFilesSelector";
 import { lastLoadedRepositoryIdSelector } from "@renderer/state/selectors/lastLoadedRepositorySelector";
-import { setConflictResolution } from "@renderer/state/slices/submitFlowSlice";
+import { setConflictResolutions } from "@renderer/state/slices/submitFlowSlice";
 import { ConflictResolutionSide } from "@shared/conflicts";
 import { useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
@@ -84,71 +84,28 @@ export const ConflictsHeaderContextMenuConnected = ({
     (key: string | number) => {
       if (!repositoryId) return;
 
-      if (
+      const selectedOnly =
         key === "resolve-selected-current" ||
-        key === "resolve-selected-incoming"
-      ) {
-        const resolution =
-          key === "resolve-selected-current"
-            ? ConflictResolutionSide.OURS
-            : ConflictResolutionSide.THEIRS;
-        for (const file of conflictFiles) {
-          if (effectiveSelectedPaths.has(`/${file.path}`)) {
-            dispatch(
-              setConflictResolution({
-                repositoryId,
-                filePath: file.path,
-                resolution,
-              })
-            );
-          }
-        }
-        return;
-      }
+        key === "resolve-selected-incoming" ||
+        key === "unresolve-selected";
+      const resolution =
+        key === "resolve-selected-current" || key === "resolve-current"
+          ? ConflictResolutionSide.OURS
+          : key === "resolve-selected-incoming" || key === "resolve-incoming"
+            ? ConflictResolutionSide.THEIRS
+            : key === "unresolve-selected" || key === "unresolve-all"
+              ? ConflictResolutionSide.INDETERMINATE
+              : null;
+      if (resolution === null) return;
 
-      if (key === "resolve-current" || key === "resolve-incoming") {
-        const resolution =
-          key === "resolve-current"
-            ? ConflictResolutionSide.OURS
-            : ConflictResolutionSide.THEIRS;
-        for (const file of conflictFiles) {
-          dispatch(
-            setConflictResolution({
-              repositoryId,
-              filePath: file.path,
-              resolution,
-            })
-          );
-        }
-        return;
-      }
-
-      if (key === "unresolve-selected") {
-        for (const file of conflictFiles) {
-          if (effectiveSelectedPaths.has(`/${file.path}`)) {
-            dispatch(
-              setConflictResolution({
-                repositoryId,
-                filePath: file.path,
-                resolution: ConflictResolutionSide.INDETERMINATE,
-              })
-            );
-          }
-        }
-        return;
-      }
-
-      if (key === "unresolve-all") {
-        for (const file of conflictFiles) {
-          dispatch(
-            setConflictResolution({
-              repositoryId,
-              filePath: file.path,
-              resolution: ConflictResolutionSide.INDETERMINATE,
-            })
-          );
-        }
-      }
+      const filePaths = conflictFiles
+        .filter(
+          (file) => !selectedOnly || effectiveSelectedPaths.has(`/${file.path}`)
+        )
+        .map((file) => file.path);
+      // One dispatch: per-file dispatches recomputed the status indexes and
+      // the conflicts tree once for every conflicted file.
+      dispatch(setConflictResolutions({ repositoryId, filePaths, resolution }));
     },
     [conflictFiles, dispatch, repositoryId, effectiveSelectedPaths]
   );

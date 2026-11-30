@@ -19,6 +19,8 @@ import reducer, {
   setConflictEditedContent,
   setConflictInitialized,
   setConflictResolution,
+  setConflictResolutions,
+  setAllBlockConflictResolutionsForFiles,
   setOptimisticStaging,
   setOptimisticStagingBulk,
 } from "./submitFlowSlice";
@@ -137,6 +139,66 @@ describe("submitFlowSlice", () => {
         },
       }
     );
+  });
+
+  it("setConflictResolutions sets every file and bumps the revision once", () => {
+    test(
+      initialState,
+      setConflictResolutions({
+        repositoryId: "repo-1",
+        filePaths: ["a.ts", "b.ts"],
+        resolution: ConflictResolutionSide.THEIRS,
+      }),
+      {
+        ...initialState,
+        conflictContentRevision: 1,
+        conflictResolutions: {
+          "repo-1": {
+            "a.ts": ConflictResolutionSide.THEIRS,
+            "b.ts": ConflictResolutionSide.THEIRS,
+          },
+        },
+      }
+    );
+  });
+
+  it("setConflictResolutions does not bump the revision when unresolving", () => {
+    const next = reducer(
+      initialState,
+      setConflictResolutions({
+        repositoryId: "repo-1",
+        filePaths: ["a.ts"],
+        resolution: ConflictResolutionSide.INDETERMINATE,
+      })
+    );
+    expect(next.conflictContentRevision).toBe(0);
+  });
+
+  it("setAllBlockConflictResolutionsForFiles sets every block of every file", () => {
+    const next = reducer(
+      initialState,
+      setAllBlockConflictResolutionsForFiles({
+        repositoryId: "repo-1",
+        choice: BlockResolutionChoice.ACCEPT_CURRENT,
+        files: [
+          { filePath: "a.ts", totalBlocks: 2 },
+          { filePath: "b.ts", totalBlocks: 1 },
+        ],
+      })
+    );
+    expect(next.blockConflictResolutions["repo-1"]).toEqual({
+      "a.ts": {
+        totalBlocks: 2,
+        choices: {
+          0: BlockResolutionChoice.ACCEPT_CURRENT,
+          1: BlockResolutionChoice.ACCEPT_CURRENT,
+        },
+      },
+      "b.ts": {
+        totalBlocks: 1,
+        choices: { 0: BlockResolutionChoice.ACCEPT_CURRENT },
+      },
+    });
   });
 
   it("loreRevisionCommit.fulfilled clears conflict resolutions for repository", () => {

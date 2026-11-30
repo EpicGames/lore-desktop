@@ -177,6 +177,31 @@ const submitFlowSlice = createSlice({
         state.conflictContentRevision += 1;
       }
     },
+    // One state change for many files, so "resolve all" recomputes the status
+    // indexes and the conflicts tree once instead of once per file.
+    setConflictResolutions: (
+      state,
+      action: PayloadAction<{
+        repositoryId: string;
+        filePaths: string[];
+        resolution: ConflictResolutionSide;
+      }>
+    ) => {
+      const { repositoryId, filePaths, resolution } = action.payload;
+      if (filePaths.length === 0) return;
+
+      const repoResolutions = (state.conflictResolutions[repositoryId] ??= {});
+      for (const filePath of filePaths) {
+        repoResolutions[filePath] = resolution;
+      }
+      // Same rule as setConflictResolution.
+      if (
+        resolution === ConflictResolutionSide.OURS ||
+        resolution === ConflictResolutionSide.THEIRS
+      ) {
+        state.conflictContentRevision += 1;
+      }
+    },
     setConflictOriginalContent: (
       state,
       action: PayloadAction<{
@@ -280,6 +305,26 @@ const submitFlowSlice = createSlice({
         choices[i] = choice;
       }
       repoBlockResolutions[filePath] = { totalBlocks, choices };
+    },
+    setAllBlockConflictResolutionsForFiles: (
+      state,
+      action: PayloadAction<{
+        repositoryId: string;
+        choice: BlockResolutionChoice;
+        files: { filePath: string; totalBlocks: number }[];
+      }>
+    ) => {
+      const { repositoryId, choice, files } = action.payload;
+      const repoBlockResolutions = (state.blockConflictResolutions[
+        repositoryId
+      ] ??= {});
+      for (const { filePath, totalBlocks } of files) {
+        const choices: Record<number, BlockResolutionChoice> = {};
+        for (let i = 0; i < totalBlocks; i++) {
+          choices[i] = choice;
+        }
+        repoBlockResolutions[filePath] = { totalBlocks, choices };
+      }
     },
     setBlockManuallyEdited: (
       state,
@@ -572,6 +617,8 @@ export const {
   setCommitDraft,
   clearCommitDraft,
   setConflictResolution,
+  setConflictResolutions,
+  setAllBlockConflictResolutionsForFiles,
   setConflictOriginalContent,
   setConflictInitialized,
   setConflictEditedContent,

@@ -21,12 +21,80 @@ import { selectedFileConflictMergedResultSelector } from "../selectors/selectedF
 import {
   clearConflictEditedContent,
   setAllBlockConflictResolutions,
+  setAllBlockConflictResolutionsForFiles,
   setBlockConflictResolution,
   setConflictResolution,
+  setConflictResolutions,
   setConflictResultFileSize,
 } from "../slices/submitFlowSlice";
 
 import type { AppDispatch, RootState } from "../store";
+
+const blockChoiceFor = (resolution: ConflictResolutionSide) =>
+  resolution === ConflictResolutionSide.OURS
+    ? BlockResolutionChoice.ACCEPT_CURRENT
+    : BlockResolutionChoice.ACCEPT_INCOMING;
+
+// Writes the chosen side of one text conflict to disk. Returns the file's
+// conflict block count when its block-level state should follow, else null.
+function writeResolvedSide(
+  storeApi: MiddlewareAPI<AppDispatch, RootState>,
+  repositoryId: string,
+  filePath: string,
+  resolution: ConflictResolutionSide
+): number | null {
+  // MANUAL is resolved at block level — its content is already on disk.
+  if (
+    resolution === ConflictResolutionSide.INDETERMINATE ||
+    resolution === ConflictResolutionSide.MANUAL
+  ) {
+    return null;
+  }
+
+  const state = storeApi.getState();
+  const repository = lastLoadedRepositorySelector(state);
+  if (!repository) return null;
+
+  const hashId = repository.statusRevision.revisionLocal;
+  const filesBucket = state.filesTree.files[hashId];
+  if (!filesBucket) return null;
+
+  // Binary conflicts resolve from lore's mine/theirs revisions at commit;
+  // writing the working file via the text path here would corrupt the binary.
+  if (filesBucket[`/${filePath}`]?.file.isBinary) return null;
+
+  const suffix =
+    resolution === ConflictResolutionSide.OURS ? MINE_SUFFIX : THEIRS_SUFFIX;
+  const contentFile = filesBucket[`/${filePath}${suffix}`];
+  if (!contentFile) return null;
+
+  const content = decodeWithBom(contentFile.file.content);
+
+  // On success, record the written byte size so the result file
+  // size can be read from state without re-encoding.
+  window.api
+    .saveRepositoryFile(filePath, content)
+    .then((size) => {
+      storeApi.dispatch(
+        setConflictResultFileSize({ repositoryId, filePath, size })
+      );
+    })
+    .catch(() => {
+      storeApi.dispatch(conflictFileSaveFailedAlert(filePath));
+    });
+
+  // Prefer conflictOriginalContents (the content before any edits) for
+  // accurate block counting, falling back to the current file in filesTree.
+  const originalContent =
+    state.submitFlow.conflictOriginalContents?.[repositoryId]?.[filePath];
+  const mainFile = filesBucket[`/${filePath}`];
+  const mainContent =
+    originalContent ?? (mainFile ? decodeWithBom(mainFile.file.content) : null);
+  if (!mainContent) return null;
+
+  const totalBlocks = parseConflictMarkers(mainContent).length;
+  return totalBlocks > 0 ? totalBlocks : null;
+}
 
 export const conflictFileWriteMiddleware: Middleware = (
   storeApi: MiddlewareAPI<AppDispatch, RootState>
@@ -40,92 +108,77 @@ export const conflictFileWriteMiddleware: Middleware = (
     // and sync block-level state so the editor result panel updates.
     if (setConflictResolution.match(action)) {
       const { filePath, repositoryId, resolution } = action.payload;
-      // MANUAL is resolved at block level — its content is already on disk.
-      if (
-        resolution === ConflictResolutionSide.INDETERMINATE ||
-        resolution === ConflictResolutionSide.MANUAL
-      )
-        return;
+      const totalBlocks = writeResolvedSide(
+        storeApi,
+        repositoryId,
+        filePath,
+        resolution
+      );
+      if (totalBlocks) {
+        storeApi.dispatch(
+          setAllBlockConflictResolutions({
+            repositoryId,
+            filePath,
+            choice: blockChoiceFor(resolution),
+            totalBlocks,
+          })
+        );
+      }
+      return;
+    }
 
-      const state = storeApi.getState();
-      const repository = lastLoadedRepositorySelector(state);
-      if (!repository) return;
-
-      const hashId = repository.statusRevision.revisionLocal;
-      const filesBucket = state.filesTree.files[hashId];
-      if (!filesBucket) return;
-
-      // Binary conflicts resolve from lore's mine/theirs revisions at commit;
-      // writing the working file via the text path here would corrupt the binary.
-      if (filesBucket[`/${filePath}`]?.file.isBinary) return;
-
-      const suffix =
-        resolution === ConflictResolutionSide.OURS
-          ? MINE_SUFFIX
-          : THEIRS_SUFFIX;
-      const contentFile = filesBucket[`/${filePath}${suffix}`];
-      if (!contentFile) return;
-
-      const content = decodeWithBom(contentFile.file.content);
-
-      // On success, record the written byte size so the result file
-      // size can be read from state without re-encoding.
-      window.api
-        .saveRepositoryFile(filePath, content)
-        .then((size) => {
-          storeApi.dispatch(
-            setConflictResultFileSize({ repositoryId, filePath, size })
-          );
-        })
-        .catch(() => {
-          storeApi.dispatch(conflictFileSaveFailedAlert(filePath));
-        });
-
-      // Update block-level state so the editor result panel reflects the change.
-      // Prefer conflictOriginalContents (the content before any edits) for
-      // accurate block counting, falling back to the current file in filesTree.
-      const originalContent =
-        state.submitFlow.conflictOriginalContents?.[repositoryId]?.[filePath];
-      const mainFile = filesBucket[`/${filePath}`];
-      const mainContent =
-        originalContent ??
-        (mainFile ? decodeWithBom(mainFile.file.content) : null);
-
-      if (mainContent) {
-        const totalBlocks = parseConflictMarkers(mainContent).length;
-        if (totalBlocks > 0) {
-          storeApi.dispatch(
-            setAllBlockConflictResolutions({
-              repositoryId,
-              filePath,
-              choice:
-                resolution === ConflictResolutionSide.OURS
-                  ? BlockResolutionChoice.ACCEPT_CURRENT
-                  : BlockResolutionChoice.ACCEPT_INCOMING,
-              totalBlocks,
-            })
-          );
-        }
+    // Same per-file disk writes; the block-level state lands in one dispatch.
+    if (setConflictResolutions.match(action)) {
+      const { filePaths, repositoryId, resolution } = action.payload;
+      const files: { filePath: string; totalBlocks: number }[] = [];
+      for (const filePath of filePaths) {
+        const totalBlocks = writeResolvedSide(
+          storeApi,
+          repositoryId,
+          filePath,
+          resolution
+        );
+        if (totalBlocks) files.push({ filePath, totalBlocks });
+      }
+      if (files.length > 0) {
+        storeApi.dispatch(
+          setAllBlockConflictResolutionsForFiles({
+            repositoryId,
+            choice: blockChoiceFor(resolution),
+            files,
+          })
+        );
       }
       return;
     }
 
     if (
       !setBlockConflictResolution.match(action) &&
-      !setAllBlockConflictResolutions.match(action)
+      !setAllBlockConflictResolutions.match(action) &&
+      !setAllBlockConflictResolutionsForFiles.match(action)
     ) {
       return;
     }
 
-    const { filePath } = action.payload as { filePath: string };
     const state = storeApi.getState();
+    let filePath: string;
 
     // Guard: for bulk resolves, non-current files are already written to disk
-    // by the setConflictResolution handler above. Skip to avoid writing the
-    // current file's merged content to a different file's path.
-    if (setAllBlockConflictResolutions.match(action)) {
+    // by the file-level handlers above. Skip to avoid writing the current
+    // file's merged content to a different file's path.
+    if (setAllBlockConflictResolutionsForFiles.match(action)) {
       const selectedPath = fileTreeSelectedPathSelector(state);
-      if (selectedPath !== `/${filePath}`) return;
+      const selected = action.payload.files.find(
+        (file) => `/${file.filePath}` === selectedPath
+      );
+      if (!selected) return;
+      filePath = selected.filePath;
+    } else {
+      filePath = action.payload.filePath;
+      if (setAllBlockConflictResolutions.match(action)) {
+        const selectedPath = fileTreeSelectedPathSelector(state);
+        if (selectedPath !== `/${filePath}`) return;
+      }
     }
 
     // When any block has been manually edited, the Monaco editor handles
