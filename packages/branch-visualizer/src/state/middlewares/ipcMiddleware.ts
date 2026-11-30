@@ -75,6 +75,7 @@ import {
   currentUserInfoRequested,
   userInfoRequested,
 } from "../actions/userInfo";
+import { selectRevealedArchivedBranchIds } from "../selectors/selectRevealedArchivedBranchIds";
 import {
   archivedBranchCleared,
   archivedBranchInfoReceived,
@@ -1479,8 +1480,9 @@ export const createIPCMiddleware =
 
         const revisions = state.revisionsSlice.list;
         const branchList = state.branchesSlice.list;
-        const { archivedBranches, revealedArchivedBranchIds } =
-          state.branchesSlice;
+        const { archivedBranches } = state.branchesSlice;
+        const revealedArchivedBranchIds =
+          selectRevealedArchivedBranchIds(state);
         const localCopiesById = indexBranchCopies(branchList.local);
         const copies = [
           ...branchList.local.map((copy) => ({

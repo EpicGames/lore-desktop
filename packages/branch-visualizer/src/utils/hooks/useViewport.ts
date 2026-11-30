@@ -83,6 +83,7 @@ export const useViewport = (
   callbacksRef.current = callbacks; // latest ref pattern
   const rmbZoomActiveRef = useRef(false);
   const panFrameRef = useRef<number | null>(null);
+  const silentTransformRef = useRef(false);
   const settlePanRef = useRef<((completed?: boolean) => void) | null>(null);
   const cancelPan = useCallback(() => {
     if (panFrameRef.current !== null) {
@@ -178,6 +179,7 @@ export const useViewport = (
               target: src.target,
             };
           }
+          if (silentTransformRef.current) return;
           callbacksRef.current?.onInteractionStart?.(Boolean(src));
         })
         .on("end", (e: D3ZoomEvent<HTMLDivElement, unknown>) => {
@@ -397,6 +399,21 @@ export const useViewport = (
     [graphBounds, calculateMinZoom, cancelPan]
   );
 
+  const translateViewportY = useCallback((dy: number) => {
+    const container = containerRef.current;
+    if (!container || !zoomRef.current || !Number.isFinite(dy)) return;
+    const current = zoomTransform(container);
+    silentTransformRef.current = true;
+    try {
+      zoomRef.current.transform(
+        select(container),
+        zoomIdentity.translate(current.x, current.y + dy).scale(current.k)
+      );
+    } finally {
+      silentTransformRef.current = false;
+    }
+  }, []);
+
   const zoomIn = useCallback(() => {
     if (!containerRef.current || !zoomRef.current) return;
     const selection = select(containerRef.current);
@@ -417,6 +434,7 @@ export const useViewport = (
     settledScale,
     containerRef,
     fitToViewport,
+    translateViewportY,
     setGraphBounds,
     zoomIn,
     zoomOut,

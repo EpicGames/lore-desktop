@@ -9,7 +9,7 @@ import {
   unlistedBranchResolveRequested,
 } from "../../actions/branchList";
 import { selectKnownBranchById } from "../../selectors/selectBranches";
-import { revealArchivedBranches } from "../../slices/branchesSlice";
+import { viewedBranchChanged } from "../../slices/branchesSlice";
 import { focusRequested } from "../../slices/revisionsSlice";
 import { isLocalOnlyMode } from "../localOnlyBranchInfo";
 
@@ -28,6 +28,7 @@ const handleFocusRevisionImpl: PlatformEventHandler = (event, storeApi) => {
     return;
   }
 
+  storeApi.dispatch(viewedBranchChanged(branchId));
   storeApi.dispatch(
     focusRequested({
       branchId,
@@ -36,11 +37,12 @@ const handleFocusRevisionImpl: PlatformEventHandler = (event, storeApi) => {
   );
 
   if (isLocalOnlyMode(state)) {
-    if (state.branchesSlice.archivedBranches[branchId]) {
-      storeApi.dispatch(revealArchivedBranches({ branchIds: [branchId] }));
-    } else if (!selectKnownBranchById(state, branchId)) {
+    if (
+      !state.branchesSlice.archivedBranches[branchId] &&
+      !selectKnownBranchById(state, branchId)
+    ) {
       storeApi.dispatch(
-        unlistedBranchResolveRequested({ branchId, source: "target" })
+        unlistedBranchResolveRequested({ branchId, source: "view" })
       );
     }
     return;

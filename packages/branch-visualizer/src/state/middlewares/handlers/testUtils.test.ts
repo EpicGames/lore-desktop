@@ -21,6 +21,7 @@ export const createMockStoreApi = (
       pendingVisibleArchivedBranchIds: [],
       hiddenArchivedParents: {},
       layoutAnchorNodeId: null,
+      viewedBranchId: null,
     },
     revisionsSlice: {
       repositoryId: null,
@@ -95,6 +96,7 @@ describe("createMockStoreApi", () => {
         pendingVisibleArchivedBranchIds: [],
         hiddenArchivedParents: {},
         layoutAnchorNodeId: null,
+        viewedBranchId: null,
       },
     });
     const state = storeApi.getState();

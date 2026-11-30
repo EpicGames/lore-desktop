@@ -4,6 +4,7 @@
 import { LoreBranchLocation } from "@lore-vcs/sdk/types/enums";
 import { createSelector } from "@reduxjs/toolkit";
 
+import { selectRevealedArchivedBranchIds } from "./selectRevealedArchivedBranchIds";
 import { branchRevisionLookup } from "../../utils/branchCopyWalk";
 import { combineBranchListsById } from "../../utils/combineBranchListsById";
 import { isEmptyArchivedBranch } from "../../utils/isEmptyArchivedBranch";
@@ -60,7 +61,7 @@ export const selectEmptyBranches = createSelector(
     (state: RootState) => state.revisionsSlice.list,
     (state: RootState) => state.revisionsSlice.revisionsLoaded,
     (state: RootState) => state.branchesSlice.archivedBranches,
-    (state: RootState) => state.branchesSlice.revealedArchivedBranchIds,
+    selectRevealedArchivedBranchIds,
   ],
   (
     branches,

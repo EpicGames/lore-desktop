@@ -58,7 +58,7 @@ export const remoteArchiveDetectionResolved = createAction<string>(
 
 export const unlistedBranchResolveRequested = createAction<{
   branchId: string;
-  source: "list" | "target" | "notify";
+  source: "list" | "target" | "view" | "notify";
 }>("branches/unlistedBranchResolveRequested");
 
 export const localOnlyBranchInfoRequested = createAction<{

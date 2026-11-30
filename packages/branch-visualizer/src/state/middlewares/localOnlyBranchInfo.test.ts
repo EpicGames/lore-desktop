@@ -20,6 +20,7 @@ import {
   revisionHistoryForRevision,
   revisionHistoryRequested,
 } from "../actions/revisionHistory";
+import { selectRevealedArchivedBranchIds } from "../selectors/selectRevealedArchivedBranchIds";
 import {
   archivedBranchCleared,
   archivedBranchInfoReceived,
@@ -32,6 +33,7 @@ import {
 import { branchRefreshStarted } from "../slices/revisionsSlice";
 
 import type { IIpcProvider, IpcCallbackPayload } from "../../types/types";
+import type { RootState } from "../store";
 import type { Store, UnknownAction } from "@reduxjs/toolkit";
 
 const ZEROS = "00000000000000000000000000000000";
@@ -517,6 +519,112 @@ describe("local-only BRANCH_INFO records", () => {
           .branchIds
       ).toEqual(["old"]);
       expect(types()).not.toContain(branchCopyConfirmed.type);
+    });
+
+    const resolveView = (id: string) =>
+      dispatch(
+        unlistedBranchResolveRequested({ branchId: id, source: "view" })
+      );
+
+    const settleArchivedOnRemote = (id: string) => {
+      reply(lastSendFor(id, false).commandId, info(id, { latest: ZEROS }));
+      reply(
+        lastSendFor(id, true).commandId,
+        info(id, { latest: ZEROS, archived: true })
+      );
+    };
+
+    it("a view lookup of an unlisted archived branch settles its entry without a permanent reveal", () => {
+      resolveView("old");
+      settleArchivedOnRemote("old");
+
+      const marker = ofType<{ id: string; location: LoreBranchLocation }>(
+        archivedBranchInfoReceived
+      );
+      expect(marker).toHaveLength(1);
+      expect(marker[0].payload).toMatchObject({
+        id: "old",
+        location: LoreBranchLocation.REMOTE,
+      });
+      expect(types()).not.toContain(revealArchivedBranches.type);
+    });
+
+    it("with the settled entry viewed, the effective list contains the branch and the sticky list stays empty", () => {
+      resolveView("old");
+      settleArchivedOnRemote("old");
+      const [{ payload: marker }] = ofType<
+        Record<string, unknown> & { id: string }
+      >(archivedBranchInfoReceived);
+      state.branchesSlice.archivedBranches[marker.id] = marker;
+      (state.branchesSlice as { viewedBranchId?: string }).viewedBranchId =
+        "old";
+
+      expect(
+        selectRevealedArchivedBranchIds(state as unknown as RootState)
+      ).toEqual(["old"]);
+      expect(state.branchesSlice.revealedArchivedBranchIds).toEqual([]);
+    });
+
+    it("a view lookup of an unlisted local branch confirms and walks it like a target", () => {
+      resolveView("teammate");
+      reply(lastSendFor("teammate", false).commandId, info("teammate"));
+      reply(
+        lastSendFor("teammate", true).commandId,
+        info("teammate", { latest: ZEROS })
+      );
+
+      const confirmed = ofType<{
+        entry: { location: LoreBranchLocation };
+        loaded: boolean;
+      }>(branchCopyConfirmed);
+      expect(
+        confirmed.map((c) => [c.payload.entry.location, c.payload.loaded])
+      ).toEqual([
+        [LoreBranchLocation.LOCAL, true],
+        [LoreBranchLocation.REMOTE, true],
+      ]);
+      expect(ofType(revisionHistoryRequested)).toHaveLength(2);
+      expect(types()).not.toContain(revealArchivedBranches.type);
+    });
+
+    it("a view lookup for an id whose archived record is already known does not reveal it", () => {
+      state.branchesSlice.archivedBranches.old = entry("old", {
+        archived: true,
+      });
+
+      resolveView("old");
+
+      expect(types()).not.toContain(revealArchivedBranches.type);
+      expect(branchInfoSends()).toHaveLength(0);
+    });
+
+    it("a target lookup still reveals an unlisted archived branch permanently", () => {
+      resolveTarget("old");
+      settleArchivedOnRemote("old");
+
+      expect(
+        ofType<{ branchIds: string[] }>(revealArchivedBranches)[0].payload
+          .branchIds
+      ).toEqual(["old"]);
+    });
+
+    it("a switch joining a view run reveals permanently", () => {
+      resolveView("old");
+      resolveTarget("old");
+      settleArchivedOnRemote("old");
+
+      expect(
+        ofType<{ branchIds: string[] }>(revealArchivedBranches)[0].payload
+          .branchIds
+      ).toEqual(["old"]);
+    });
+
+    it("a view lookup joining a target run keeps the permanent reveal", () => {
+      resolveTarget("old");
+      resolveView("old");
+      settleArchivedOnRemote("old");
+
+      expect(ofType(revealArchivedBranches)).toHaveLength(1);
     });
 
     it("archived locally and active on the remote: the remote copy is drawn like a never-pulled branch, no marker", () => {

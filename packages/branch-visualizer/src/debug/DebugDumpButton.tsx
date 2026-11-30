@@ -17,6 +17,7 @@ import {
   selectBranches,
   selectCurrentBranchId,
 } from "../state/selectors/selectBranches";
+import { selectRevealedArchivedBranchIds } from "../state/selectors/selectRevealedArchivedBranchIds";
 import { selectRevisions } from "../state/selectors/selectRevisions";
 import { selectCurrentUser } from "../state/selectors/selectUsers";
 import { findEffectiveSyncedBranchId } from "../utils/findEffectiveSyncedBranchId";
@@ -72,8 +73,8 @@ export const DebugDumpButton = ({
       const revisions = selectRevisions(state);
       const currentUser = selectCurrentUser(state);
       const currentBranchId = selectCurrentBranchId(state);
-      const { archivedBranches, revealedArchivedBranchIds } =
-        state.branchesSlice;
+      const { archivedBranches } = state.branchesSlice;
+      const revealedArchivedBranchIds = selectRevealedArchivedBranchIds(state);
       const { parentResolutionRevisions, currentRevision } =
         state.revisionsSlice;
 

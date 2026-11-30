@@ -13,7 +13,12 @@ import { BranchVisualizerConnected } from "./BranchVisualizerConnected";
 import { branchListRequested } from "../../state/actions/branchList";
 import { initStore } from "../../state/actions/initStore";
 import {
+  setCurrentBranchId,
+  viewedBranchChanged,
+} from "../../state/slices/branchesSlice";
+import {
   focusRequested,
+  setCurrentRevision,
   setSelection,
 } from "../../state/slices/revisionsSlice";
 import { rootReducer } from "../../state/store";
@@ -255,5 +260,32 @@ describe("BranchVisualizerConnected remoteBranchesEnabled", () => {
       "remoteBranchesEnabled changed to true"
     );
     warn.mockRestore();
+  });
+});
+
+describe("BranchVisualizerConnected Focus button", () => {
+  it("makes the current branch the viewed branch, so a temporarily revealed archived lane hides", () => {
+    const store = configureStore({ reducer: rootReducer });
+    render(
+      <Provider store={store}>
+        <BranchVisualizerConnected />
+      </Provider>
+    );
+    act(() => {
+      store.dispatch(setCurrentBranchId("b1"));
+      store.dispatch(setCurrentRevision("r1"));
+      store.dispatch(viewedBranchChanged("archived"));
+    });
+
+    act(() => {
+      received.focus.at(-1)?.();
+    });
+
+    expect(store.getState().branchesSlice.viewedBranchId).toBe("b1");
+    expect(store.getState().revisionsSlice.focusRequest).toMatchObject({
+      branchId: "b1",
+      revisionId: "r1",
+      notify: true,
+    });
   });
 });

@@ -7,8 +7,15 @@ import { vi } from "vitest";
 import { createFocusRevisionHandler } from "./focusRevision";
 import { createMockStoreApi } from "./testUtils.test";
 import { PlatformEventTag } from "../../../types/platformEvents";
-import { branchInfoRequested } from "../../actions/branchList";
+import {
+  branchInfoRequested,
+  unlistedBranchResolveRequested,
+} from "../../actions/branchList";
 import { revisionHistoryRequested } from "../../actions/revisionHistory";
+import {
+  revealArchivedBranches,
+  viewedBranchChanged,
+} from "../../slices/branchesSlice";
 import { focusRequested } from "../../slices/revisionsSlice";
 
 import type { PlatformEventHandler } from "./types";
@@ -173,6 +180,66 @@ describe("handleFocusRevision", () => {
     );
   });
 
+  it("sets the viewed branch for every accepted focus, before the request", () => {
+    const storeApi = storeWithBranches(["branch-1"]);
+
+    handleFocusRevision(createFocusRevisionEvent("branch-1", ""), storeApi);
+
+    const dispatched = vi.mocked(storeApi.dispatch).mock.calls.map((c) => c[0]);
+    expect(dispatched.slice(0, 2)).toEqual([
+      viewedBranchChanged("branch-1"),
+      focusRequested({ branchId: "branch-1", revisionId: null }),
+    ]);
+  });
+
+  it("does not set the viewed branch for an empty branchId", () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const storeApi = createMockStoreApi();
+
+    handleFocusRevision(createFocusRevisionEvent(" ", "rev-1"), storeApi);
+
+    expect(storeApi.dispatch).not.toHaveBeenCalled();
+  });
+
+  it("resolves an unknown branch in local-only mode with the view source", () => {
+    const base = createMockStoreApi().getState();
+    const storeApi = createMockStoreApi({
+      revisionsSlice: { ...base.revisionsSlice, remoteListExpected: false },
+    });
+
+    handleFocusRevision(
+      createFocusRevisionEvent("branch-x", "rev-1"),
+      storeApi
+    );
+
+    expect(storeApi.dispatch).toHaveBeenCalledWith(
+      unlistedBranchResolveRequested({ branchId: "branch-x", source: "view" })
+    );
+  });
+
+  it("does not reveal an archived branch permanently in local-only mode", () => {
+    const base = createMockStoreApi().getState();
+    const storeApi = createMockStoreApi({
+      branchesSlice: {
+        ...base.branchesSlice,
+        archivedBranches: { "branch-1": listedBranch("branch-1") },
+      },
+      revisionsSlice: { ...base.revisionsSlice, remoteListExpected: false },
+    });
+
+    handleFocusRevision(
+      createFocusRevisionEvent("branch-1", "rev-1"),
+      storeApi
+    );
+
+    expect(storeApi.dispatch).not.toHaveBeenCalledWith(
+      expect.objectContaining({ type: revealArchivedBranches.type })
+    );
+    expect(storeApi.dispatch).toHaveBeenCalledWith(
+      viewedBranchChanged("branch-1")
+    );
+  });
+
   describe("throttle behavior", () => {
     it("is a throttled function with cancel and flush methods", () => {
       expect(typeof handleFocusRevision).toBe("function");
@@ -186,7 +253,7 @@ describe("handleFocusRevision", () => {
       const event2 = createFocusRevisionEvent("branch-1", "rev-2");
 
       handleFocusRevision(event1, storeApi);
-      expect(storeApi.dispatch).toHaveBeenCalledTimes(1);
+      expect(storeApi.dispatch).toHaveBeenCalledTimes(2);
       expect(storeApi.dispatch).toHaveBeenCalledWith(
         focusRequested({
           branchId: "branch-1",
@@ -196,11 +263,11 @@ describe("handleFocusRevision", () => {
 
       handleFocusRevision(event1, storeApi);
       handleFocusRevision(event2, storeApi);
-      expect(storeApi.dispatch).toHaveBeenCalledTimes(1);
+      expect(storeApi.dispatch).toHaveBeenCalledTimes(2);
 
       vi.advanceTimersByTime(200);
 
-      expect(storeApi.dispatch).toHaveBeenCalledTimes(2);
+      expect(storeApi.dispatch).toHaveBeenCalledTimes(4);
       expect(storeApi.dispatch).toHaveBeenLastCalledWith(
         focusRequested({
           branchId: "branch-1",
@@ -210,9 +277,9 @@ describe("handleFocusRevision", () => {
 
       handleFocusRevision(event1, storeApi);
       handleFocusRevision(event1, storeApi);
-      expect(storeApi.dispatch).toHaveBeenCalledTimes(3);
+      expect(storeApi.dispatch).toHaveBeenCalledTimes(6);
       createFocusRevisionHandler()(event1, storeApi);
-      expect(storeApi.dispatch).toHaveBeenCalledTimes(4);
+      expect(storeApi.dispatch).toHaveBeenCalledTimes(8);
     });
   });
 });

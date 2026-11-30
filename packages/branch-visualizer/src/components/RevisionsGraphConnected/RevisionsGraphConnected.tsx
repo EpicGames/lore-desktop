@@ -2,7 +2,14 @@
 // SPDX-License-Identifier: MIT
 
 import { themeVars } from "@epicgames/eds-react";
-import { useCallback, useContext, useEffect, useMemo, useRef } from "react";
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+} from "react";
 import { useTranslation } from "react-i18next";
 
 import { ArchiveIcon } from "./ArchiveIcon";
@@ -23,6 +30,7 @@ import {
   selectPushedRevisionsForCurrentBranch,
 } from "../../state/selectors/selectBranches";
 import { selectCurrentBranchRevisionsLoaded } from "../../state/selectors/selectCurrentBranchRevisionsLoaded";
+import { selectRevealedArchivedBranchIds } from "../../state/selectors/selectRevealedArchivedBranchIds";
 import {
   selectRevisions,
   selectRevisionsById,
@@ -32,6 +40,7 @@ import { selectCurrentUser } from "../../state/selectors/selectUsers";
 import {
   hideArchivedBranches,
   revealArchivedBranches,
+  viewedBranchChanged,
 } from "../../state/slices/branchesSlice";
 import {
   branchLaneSelected,
@@ -121,6 +130,7 @@ export interface IRevisionsGraphConnectedProps {
     node: TGraphNode | null,
     options?: IFitToViewportOptions
   ) => void | Promise<boolean | void>;
+  translateViewport?: (dy: number) => void;
   setGraphBounds: (bounds: IGraphBounds) => void;
   onMenuTrigger?: MenuRenderFunction;
   onSwitchBranchRequest?: SwitchBranchRequestHandler;
@@ -132,12 +142,14 @@ export interface IRevisionsGraphConnectedProps {
 }
 
 const NODE_PREVIEW_DELAY_MS = 500;
+const LABEL_DOUBLE_CLICK_WINDOW_MS = 400;
 const FOCUS_WAIT_MS = 5000;
 
 export const RevisionsGraphConnected = ({
   viewportDimensions,
   viewport,
   fitNodesInViewport,
+  translateViewport,
   setGraphBounds,
   onMenuTrigger,
   onSwitchBranchRequest,
@@ -193,7 +205,67 @@ export const RevisionsGraphConnected = ({
     (state: RootState) => state.branchesSlice.archivedBranches
   );
   const revealedArchivedBranchIds = useAppSelector(
+    selectRevealedArchivedBranchIds
+  );
+  const viewedBranchId = useAppSelector(
+    (state: RootState) => state.branchesSlice.viewedBranchId
+  );
+  const stickyRevealedArchivedBranchIds = useAppSelector(
     (state: RootState) => state.branchesSlice.revealedArchivedBranchIds
+  );
+  const viewedBranchTemporarilyRevealed =
+    viewedBranchId !== null &&
+    Object.prototype.hasOwnProperty.call(archivedBranches, viewedBranchId) &&
+    !stickyRevealedArchivedBranchIds.includes(viewedBranchId);
+  const labelMoveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cancelLabelMove = useCallback(() => {
+    if (labelMoveTimerRef.current === null) return;
+    clearTimeout(labelMoveTimerRef.current);
+    labelMoveTimerRef.current = null;
+  }, []);
+  useEffect(() => cancelLabelMove, [cancelLabelMove]);
+  const focusSeq = useAppSelector((state) => state.revisionsSlice.focusSeq);
+  useEffect(cancelLabelMove, [viewedBranchId, focusSeq, cancelLabelMove]);
+  const laneYByBranchRef = useRef<Record<string, { laneY: number }> | null>(
+    null
+  );
+  const viewportScaleRef = useRef(viewport.scale);
+  viewportScaleRef.current = viewport.scale;
+  const pendingShiftRef = useRef<{ branchId: string; laneY: number } | null>(
+    null
+  );
+  useEffect(() => {
+    pendingShiftRef.current = null;
+  }, [focusSeq]);
+  const viewBranch = useCallback(
+    (branchId: string, viaLabel: boolean, anchorNodeId?: string) => {
+      cancelLabelMove();
+      pendingShiftRef.current = null;
+      if (branchId === viewedBranchId) return;
+      if (!viewedBranchTemporarilyRevealed) {
+        dispatch(viewedBranchChanged(branchId));
+        return;
+      }
+      const moveAnchored = () => {
+        const laneY = laneYByBranchRef.current?.[branchId]?.laneY;
+        pendingShiftRef.current =
+          laneY === undefined ? null : { branchId, laneY };
+        dispatch(viewedBranchChanged(branchId, anchorNodeId));
+      };
+      if (!viaLabel) {
+        moveAnchored();
+        return;
+      }
+      const armedFor = viewedBranchId;
+      labelMoveTimerRef.current = setTimeout(() => {
+        labelMoveTimerRef.current = null;
+        dispatch((_dispatch, getState) => {
+          if (getState().branchesSlice.viewedBranchId !== armedFor) return;
+          moveAnchored();
+        });
+      }, LABEL_DOUBLE_CLICK_WINDOW_MS);
+    },
+    [dispatch, cancelLabelMove, viewedBranchId, viewedBranchTemporarilyRevealed]
   );
   const revealedArchivedBranchIdLookup = useMemo(() => {
     const lookup: Record<string, true> = Object.create(null);
@@ -213,6 +285,17 @@ export const RevisionsGraphConnected = ({
   );
 
   const graphStructure = useGraphLayoutContext();
+  laneYByBranchRef.current = graphStructure.branchRecords;
+  useLayoutEffect(() => {
+    const pending = pendingShiftRef.current;
+    if (!pending) return;
+    pendingShiftRef.current = null;
+    if (viewedBranchId !== pending.branchId) return;
+    const laneY = graphStructure.branchRecords[pending.branchId]?.laneY;
+    if (laneY === undefined) return;
+    const dy = (pending.laneY - laneY) * viewportScaleRef.current;
+    if (dy !== 0) translateViewport?.(dy);
+  }, [graphStructure, viewedBranchId, translateViewport]);
 
   const labelInterval = viewportDimensions.width
     ? viewportDimensions.width / BASE_SCALE
@@ -787,14 +870,30 @@ export const RevisionsGraphConnected = ({
   );
 
   const selectRevision = useCallback(
-    (event: React.MouseEvent, branchId: string, revisionId: string | null) => {
+    (
+      event: React.MouseEvent,
+      branchId: string,
+      revisionId: string | null,
+      labelAnchorNodeId?: string
+    ) => {
       if (event.button !== 0 || !isSelectableBranch(branchId)) return;
       const selection = { branchId, revisionId };
       stopFocusMotion();
+      viewBranch(
+        branchId,
+        revisionId === null,
+        revisionId ?? labelAnchorNodeId
+      );
       dispatch(setSelection(selection));
       notifyRevisionSelected(onRevisionSelected, selection);
     },
-    [dispatch, onRevisionSelected, isSelectableBranch, stopFocusMotion]
+    [
+      dispatch,
+      onRevisionSelected,
+      isSelectableBranch,
+      stopFocusMotion,
+      viewBranch,
+    ]
   );
 
   const buildBranchClickPayload = useCallback(
@@ -1019,14 +1118,14 @@ export const RevisionsGraphConnected = ({
   // Selects without panning: both clicks of a double-click land here first,
   // and moving the label under the cursor would drop the dblclick.
   const handleBranchLabelPrimaryClick = useCallback(
-    (branchId: string, event: React.MouseEvent) => {
+    (branchId: string, anchorNodeId: string, event: React.MouseEvent) => {
       if (!onBranchLabelClick && !onRevisionSelected && !onSwitchBranchRequest)
         return;
       if (event.button !== 0 || isOtherUsersPersonalBranch(branchId)) return;
       // Drops focus requests still in flight, which would move it back.
       dispatch(branchLaneSelected(branchId));
       selectBranchLane(branchId);
-      selectRevision(event, branchId, null);
+      selectRevision(event, branchId, null, anchorNodeId);
       branchStateController?.pulse(branchId);
       if (!onBranchLabelClick) return;
       try {
@@ -1221,7 +1320,9 @@ export const RevisionsGraphConnected = ({
     return (
       <g
         key={node.id}
-        onClick={(e) => handleBranchLabelPrimaryClick(node.branchId, e)}
+        onClick={(e) =>
+          handleBranchLabelPrimaryClick(node.branchId, node.id, e)
+        }
         onContextMenu={(e) => handleBranchLabelClick(node.branchId, e)}
         onDoubleClick={(e) => handleBranchLabelDoubleClick(node.branchId, e)}
       >
@@ -1241,7 +1342,9 @@ export const RevisionsGraphConnected = ({
       <BranchLabel
         key={key}
         {...buildLabelProps(appearance, label, laneY)}
-        onClick={(e) => handleBranchLabelPrimaryClick(label.branchId, e)}
+        onClick={(e) =>
+          handleBranchLabelPrimaryClick(label.branchId, label.leftNodeId, e)
+        }
         onRightClick={(e) => handleBranchLabelClick(label.branchId, e)}
         onDoubleClick={(e) => handleBranchLabelDoubleClick(label.branchId, e)}
       />

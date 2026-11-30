@@ -2,18 +2,22 @@
 // SPDX-License-Identifier: MIT
 
 import { LoreBranchLocation } from "@lore-vcs/sdk/types/enums";
+import { configureStore, Tuple } from "@reduxjs/toolkit";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createArchiveVisibilityMiddleware } from "./archiveVisibilityMiddleware";
 import { archivedBranchesVisibilityChanged } from "../actions/archiveVisibility";
 import { revisionHistoryRequested } from "../actions/revisionHistory";
-import {
+import branchesSlice, {
   archivedBranchInfoReceived,
+  hideArchivedBranches,
+  revealArchivedBranches,
+  viewedBranchChanged,
   visibleArchivedBranchesReceived,
 } from "../slices/branchesSlice";
 
 import type { LoreBranchListEntryEventData } from "@lore-vcs/sdk/types/events";
-import type { Store } from "@reduxjs/toolkit";
+import type { Middleware, Store } from "@reduxjs/toolkit";
 
 interface IMockBranchesSlice {
   archivedBranches: Record<string, LoreBranchListEntryEventData>;
@@ -23,6 +27,7 @@ interface IMockBranchesSlice {
     string,
     Array<{ revisionId: string; onlyRemote: boolean }>
   >;
+  viewedBranchId: string | null;
 }
 
 interface IMockState {
@@ -37,6 +42,7 @@ const createMockState = (
     revealedArchivedBranchIds: [],
     pendingVisibleArchivedBranchIds: [],
     hiddenArchivedParents: {},
+    viewedBranchId: null,
     ...overrides,
   },
 });
@@ -495,5 +501,110 @@ describe("archiveVisibilityMiddleware", () => {
     expect(dispatchMock).toHaveBeenCalledWith(
       archivedBranchesVisibilityChanged({ hidden: ["b1"], shown: [] })
     );
+  });
+
+  describe("temporary reveal of the viewed branch", () => {
+    const b1 = archivedEntry({
+      id: "b1",
+      name: "feature",
+      branchPointRevisionId: "rev-1",
+      latest: "rev-latest",
+    });
+    const history = revisionHistoryRequested({
+      branchId: "b1",
+      revisionId: "rev-latest",
+      onlyRemote: true,
+    });
+
+    it("requests history and sends no host notification when the viewed branch becomes a hidden archived branch", () => {
+      beforeState = createMockState({ archivedBranches: { b1 } });
+      afterState = createMockState({
+        archivedBranches: { b1 },
+        viewedBranchId: "b1",
+      });
+
+      dispatchThrough({ type: "test/view" });
+
+      expect(dispatchMock).toHaveBeenCalledWith(history);
+      expect(dispatchMock).not.toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: archivedBranchesVisibilityChanged.type,
+        })
+      );
+    });
+
+    it("sends no host notification and no history when the temporary reveal ends", () => {
+      beforeState = createMockState({
+        archivedBranches: { b1 },
+        viewedBranchId: "b1",
+      });
+      afterState = createMockState({ archivedBranches: { b1 } });
+
+      dispatchThrough({ type: "test/view" });
+
+      expect(dispatchMock).not.toHaveBeenCalled();
+    });
+
+    it("requests history when the entry of the viewed branch arrives later", () => {
+      beforeState = createMockState({ viewedBranchId: "b1" });
+      afterState = createMockState({
+        archivedBranches: { b1 },
+        viewedBranchId: "b1",
+      });
+
+      dispatchThrough(archivedBranchInfoReceived(b1));
+
+      expect(dispatchMock).toHaveBeenCalledWith(history);
+      expect(dispatchMock).not.toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: archivedBranchesVisibilityChanged.type,
+        })
+      );
+    });
+
+    it.each(["toString", "constructor", "__proto__"])(
+      "does not throw or request history when the viewed branch is the prototype key %s",
+      (key) => {
+        beforeState = createMockState();
+        afterState = createMockState({ viewedBranchId: key });
+
+        expect(() => dispatchThrough({ type: "test/view" })).not.toThrow();
+        expect(dispatchMock).not.toHaveBeenCalled();
+      }
+    );
+
+    it("walks once and reports only the sticky transitions across temporary, sticky, temporary", () => {
+      const dispatched: Array<{ type: string }> = [];
+      const record: Middleware = () => (next) => (action) => {
+        dispatched.push(action as { type: string });
+        return next(action);
+      };
+      const store = configureStore({
+        reducer: { branchesSlice },
+        middleware: () =>
+          new Tuple(
+            createArchiveVisibilityMiddleware() as unknown as Middleware,
+            record
+          ),
+      });
+      store.dispatch(archivedBranchInfoReceived(b1));
+      dispatched.length = 0;
+
+      store.dispatch(viewedBranchChanged("b1"));
+      store.dispatch(revealArchivedBranches({ branchIds: ["b1"] }));
+      store.dispatch(viewedBranchChanged("other"));
+      store.dispatch(viewedBranchChanged("b1"));
+      store.dispatch(hideArchivedBranches({ branchIds: ["b1"] }));
+
+      const walks = dispatched.filter((a) => a.type === history.type);
+      const notifications = dispatched.filter(
+        (a) => a.type === archivedBranchesVisibilityChanged.type
+      );
+      expect(walks).toHaveLength(1);
+      expect(notifications).toEqual([
+        archivedBranchesVisibilityChanged({ hidden: [], shown: ["b1"] }),
+        archivedBranchesVisibilityChanged({ hidden: ["b1"], shown: [] }),
+      ]);
+    });
   });
 });

@@ -8,6 +8,7 @@ import {
   selectBranches,
   selectCurrentBranchId,
 } from "../../state/selectors/selectBranches";
+import { selectRevealedArchivedBranchIds } from "../../state/selectors/selectRevealedArchivedBranchIds";
 import { selectRevisions } from "../../state/selectors/selectRevisions";
 import { selectCurrentUser } from "../../state/selectors/selectUsers";
 import { findEffectiveSyncedBranchId } from "../../utils/findEffectiveSyncedBranchId";
@@ -47,7 +48,7 @@ export const GraphLayoutProviderConnected = ({
     (state: RootState) => state.branchesSlice.archivedBranches
   );
   const revealedArchivedBranchIds = useAppSelector(
-    (state: RootState) => state.branchesSlice.revealedArchivedBranchIds
+    selectRevealedArchivedBranchIds
   );
   const layoutAnchorNodeId = useAppSelector(
     (state: RootState) => state.branchesSlice.layoutAnchorNodeId

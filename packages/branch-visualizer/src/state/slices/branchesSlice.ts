@@ -33,6 +33,7 @@ export interface IInitialStateType {
   pendingVisibleArchivedBranchIds: string[];
   hiddenArchivedParents: HiddenArchivedParents;
   layoutAnchorNodeId: string | null;
+  viewedBranchId: string | null;
 }
 
 const initialState: IInitialStateType = {
@@ -46,6 +47,7 @@ const initialState: IInitialStateType = {
   pendingVisibleArchivedBranchIds: [],
   hiddenArchivedParents: {},
   layoutAnchorNodeId: null,
+  viewedBranchId: null,
 };
 const branchesSlice = createSlice({
   name: "branchesSlice",
@@ -167,6 +169,29 @@ const branchesSlice = createSlice({
       const branchId = action.payload;
       state.list.local = state.list.local.filter((b) => b.id !== branchId);
       state.list.remote = state.list.remote.filter((b) => b.id !== branchId);
+      if (
+        state.viewedBranchId === branchId &&
+        !Object.prototype.hasOwnProperty.call(state.archivedBranches, branchId)
+      ) {
+        state.viewedBranchId = null;
+      }
+    },
+    viewedBranchChanged: {
+      reducer: (
+        state,
+        action: PayloadAction<{
+          branchId: string | null;
+          anchorNodeId?: string;
+        }>
+      ) => {
+        state.viewedBranchId = action.payload.branchId;
+        if (action.payload.anchorNodeId) {
+          state.layoutAnchorNodeId = action.payload.anchorNodeId;
+        }
+      },
+      prepare: (branchId: string | null, anchorNodeId?: string) => ({
+        payload: anchorNodeId ? { branchId, anchorNodeId } : { branchId },
+      }),
     },
     branchCopyConfirmed: (
       state,
@@ -262,6 +287,9 @@ const branchesSlice = createSlice({
       state.revealedArchivedBranchIds = state.revealedArchivedBranchIds.filter(
         (id) => !removing.has(id)
       );
+      if (state.viewedBranchId !== null && removing.has(state.viewedBranchId)) {
+        state.viewedBranchId = null;
+      }
     },
     visibleArchivedBranchesReceived: (
       state,
@@ -320,5 +348,6 @@ export const {
   revealArchivedBranches,
   hideArchivedBranches,
   visibleArchivedBranchesReceived,
+  viewedBranchChanged,
 } = branchesSlice.actions;
 export default branchesSlice.reducer;

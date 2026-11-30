@@ -225,6 +225,37 @@ describe("useViewport", () => {
     expect(result.current.fitToViewport).toBeDefined();
   });
 
+  it("translateViewportY moves the viewport vertically, keeps x and scale and is not reported as an interaction, so an open menu stays open", () => {
+    const container = createContainerWithRef();
+    const onInteractionStart = vi.fn();
+    const { result, rerender } = renderHook(
+      ({ svgRef }) => useViewport(svgRef, { onInteractionStart }),
+      { initialProps: { svgRef: createSvgRef() } }
+    );
+    act(() => {
+      (
+        result.current.containerRef as React.MutableRefObject<HTMLDivElement>
+      ).current = container;
+    });
+    rerender({ svgRef: createSvgRef() });
+    act(() => {
+      result.current.fitToViewport({ x: 100, y: 50 });
+    });
+    const before = result.current.viewport;
+    onInteractionStart.mockClear();
+
+    act(() => {
+      result.current.translateViewportY(25);
+    });
+
+    expect(result.current.viewport).toEqual({
+      x: before.x,
+      y: before.y + 25,
+      scale: before.scale,
+    });
+    expect(onInteractionStart).not.toHaveBeenCalled();
+  });
+
   it("handles mouseout event when RMB zoom is not active", () => {
     const svgRef = createSvgRef();
     document.body.appendChild(svgRef.current);

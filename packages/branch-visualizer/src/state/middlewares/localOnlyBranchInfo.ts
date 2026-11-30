@@ -34,7 +34,7 @@ export const isLocalOnlyMode = (state: RootState) =>
 export const LORE_NOT_FOUND = 79;
 
 export type BranchInfoScope = "default" | "remote";
-export type ResolveSource = "list" | "target" | "notify";
+export type ResolveSource = "list" | "target" | "view" | "notify";
 export type LocalOnlyInfoPurpose =
   | "refreshCommit"
   | "refreshPush"
@@ -345,7 +345,8 @@ export const createLocalOnlyBranchInfo = (deps: ILocalOnlyBranchInfoDeps) => {
     delete runs[branchId];
     const sources = run.sources;
     const has = (s: ResolveSource) => sources.has(s);
-    const nonNotify = has("target") || has("list");
+    const asTarget = has("target") || has("view");
+    const nonNotify = asTarget || has("list");
 
     if (isListed(branchId)) return drainPhase4(branchId, "drop");
     markKnown(branchId);
@@ -367,7 +368,7 @@ export const createLocalOnlyBranchInfo = (deps: ILocalOnlyBranchInfoDeps) => {
 
     if (isPersonal(local)) {
       parentWalkCategories.markPersonal(branchId);
-      if (has("target") || has("notify")) {
+      if (asTarget || has("notify")) {
         if (localActive) {
           walkTargetCopy(
             copyFromInfo(merged, LoreBranchLocation.LOCAL),
@@ -376,7 +377,7 @@ export const createLocalOnlyBranchInfo = (deps: ILocalOnlyBranchInfoDeps) => {
           applyCurrentBranchSideEffect(local);
           if (remoteActive)
             confirmCopy(copyFromInfo(merged, LoreBranchLocation.REMOTE), true);
-        } else if (has("target") && remoteActive) {
+        } else if (asTarget && remoteActive) {
           walkTargetCopy(
             copyFromInfo(merged, LoreBranchLocation.REMOTE),
             LoreBranchLocation.REMOTE
@@ -391,7 +392,7 @@ export const createLocalOnlyBranchInfo = (deps: ILocalOnlyBranchInfoDeps) => {
     const drawn: { kind: "lane" | "marker" | "nothing" } = { kind: "nothing" };
     const lane = (location: LoreBranchLocation) => {
       const entry = copyFromInfo(merged, location);
-      if (has("target") || has("notify")) {
+      if (asTarget || has("notify")) {
         walkTargetCopy(entry, location);
       } else {
         confirmCopy(entry, false);
@@ -420,7 +421,7 @@ export const createLocalOnlyBranchInfo = (deps: ILocalOnlyBranchInfoDeps) => {
       else {
         lane(LoreBranchLocation.LOCAL);
         if (remoteActive) lane(LoreBranchLocation.REMOTE);
-        if (has("target") || has("notify")) applyCurrentBranchSideEffect(local);
+        if (asTarget || has("notify")) applyCurrentBranchSideEffect(local);
       }
     }
 

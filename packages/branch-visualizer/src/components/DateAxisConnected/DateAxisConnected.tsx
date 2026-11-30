@@ -6,6 +6,7 @@ import { Fragment, useEffect, useMemo, useRef } from "react";
 import { useAppSelector } from "../../state/hooks";
 import { selectBranches } from "../../state/selectors/selectBranches";
 import { selectLocale } from "../../state/selectors/selectLanguage";
+import { selectRevealedArchivedBranchIds } from "../../state/selectors/selectRevealedArchivedBranchIds";
 import {
   DATE_AXIS_BORDER_COLOR,
   DATE_AXIS_BORDER_PX,
@@ -50,7 +51,7 @@ export const DateAxisConnected = ({
     (state: RootState) => state.branchesSlice.archivedBranches
   );
   const revealedArchivedBranchIds = useAppSelector(
-    (state: RootState) => state.branchesSlice.revealedArchivedBranchIds
+    selectRevealedArchivedBranchIds
   );
   const filters = useAppSelector((state: RootState) => state.filtersSlice);
   const branches = useAppSelector(selectBranches);

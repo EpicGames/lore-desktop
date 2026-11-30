@@ -99,6 +99,7 @@ export const GraphViewport = memo(function GraphViewport({
     settledScale,
     containerRef,
     fitToViewport,
+    translateViewportY,
     setGraphBounds,
     zoomIn,
     zoomOut,
@@ -180,6 +181,7 @@ export const GraphViewport = memo(function GraphViewport({
               viewportDimensions={dimensions}
               viewport={viewport}
               fitNodesInViewport={fitNodesInViewport}
+              translateViewport={translateViewportY}
               setGraphBounds={setGraphBoundsWrapped}
               onMenuTrigger={onMenuTrigger}
               onSwitchBranchRequest={onSwitchBranchRequest}

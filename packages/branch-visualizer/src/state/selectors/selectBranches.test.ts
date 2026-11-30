@@ -43,6 +43,7 @@ const createState = (overrides: Partial<RootState> = {}): RootState =>
       pendingVisibleArchivedBranchIds: [],
       hiddenArchivedParents: {},
       layoutAnchorNodeId: null,
+      viewedBranchId: null,
     },
     usersSlice: {
       list: {},
@@ -122,6 +123,7 @@ describe("selectBranches filtering", () => {
         pendingVisibleArchivedBranchIds: [],
         hiddenArchivedParents: {},
         layoutAnchorNodeId: null,
+        viewedBranchId: null,
       },
       filtersSlice: {
         showAllPersonalBranches: false,
@@ -147,6 +149,7 @@ describe("selectBranches filtering", () => {
         pendingVisibleArchivedBranchIds: [],
         hiddenArchivedParents: {},
         layoutAnchorNodeId: null,
+        viewedBranchId: null,
       },
       usersSlice: {
         list: {},
@@ -181,6 +184,7 @@ describe("selectBranches filtering", () => {
         pendingVisibleArchivedBranchIds: [],
         hiddenArchivedParents: {},
         layoutAnchorNodeId: null,
+        viewedBranchId: null,
       },
       usersSlice: {
         list: {},
@@ -214,6 +218,7 @@ describe("selectBranches filtering", () => {
         pendingVisibleArchivedBranchIds: [],
         hiddenArchivedParents: {},
         layoutAnchorNodeId: null,
+        viewedBranchId: null,
       },
       usersSlice: {
         list: {},
@@ -252,6 +257,7 @@ describe("selectBranches filtering", () => {
         pendingVisibleArchivedBranchIds: [],
         hiddenArchivedParents: {},
         layoutAnchorNodeId: null,
+        viewedBranchId: null,
       },
       usersSlice: {
         list: {},
@@ -283,6 +289,7 @@ describe("selectBranches filtering", () => {
         pendingVisibleArchivedBranchIds: [],
         hiddenArchivedParents: {},
         layoutAnchorNodeId: null,
+        viewedBranchId: null,
       },
       usersSlice: {
         list: {},
@@ -314,6 +321,7 @@ describe("selectBranches displayName", () => {
         pendingVisibleArchivedBranchIds: [],
         hiddenArchivedParents: {},
         layoutAnchorNodeId: null,
+        viewedBranchId: null,
       },
     });
 
@@ -342,6 +350,7 @@ describe("selectBranches displayName", () => {
         pendingVisibleArchivedBranchIds: [],
         hiddenArchivedParents: {},
         layoutAnchorNodeId: null,
+        viewedBranchId: null,
       },
       usersSlice: {
         list: { "user-1": { name: "John Doe" } },
@@ -378,6 +387,7 @@ describe("selectBranches displayName", () => {
         pendingVisibleArchivedBranchIds: [],
         hiddenArchivedParents: {},
         layoutAnchorNodeId: null,
+        viewedBranchId: null,
       },
       usersSlice: {
         list: {},
@@ -415,6 +425,7 @@ describe("selectBranches displayName", () => {
         pendingVisibleArchivedBranchIds: [],
         hiddenArchivedParents: {},
         layoutAnchorNodeId: null,
+        viewedBranchId: null,
       },
       usersSlice: {
         list: { "user-alice": { name: "Alice" } },
@@ -447,6 +458,7 @@ describe("selectBranches displayName", () => {
         pendingVisibleArchivedBranchIds: [],
         hiddenArchivedParents: {},
         layoutAnchorNodeId: null,
+        viewedBranchId: null,
       },
       usersSlice: { list: {}, currentUserId: "current-user" },
       filtersSlice: {
@@ -739,6 +751,7 @@ describe("selectCurrentBranchId", () => {
         pendingVisibleArchivedBranchIds: [],
         hiddenArchivedParents: {},
         layoutAnchorNodeId: null,
+        viewedBranchId: null,
       },
     });
     expect(selectCurrentBranchId(state)).toBe("branch-123");

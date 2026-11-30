@@ -16,6 +16,7 @@ import branchesSlice, {
   archivedBranchCleared,
   hiddenArchivedParentRegistered,
   branchCopyConfirmed,
+  viewedBranchChanged,
 } from "./branchesSlice";
 import { BranchCategory } from "../../types/types";
 import { sliceTester } from "../../utils/sliceTester";
@@ -75,6 +76,7 @@ const initialState: IInitialStateType = {
   pendingVisibleArchivedBranchIds: [],
   hiddenArchivedParents: {},
   layoutAnchorNodeId: null,
+  viewedBranchId: null,
 };
 
 const createMockArchivedBranchListEntry = (
@@ -1411,5 +1413,58 @@ describe("branchCopyConfirmed", () => {
       branchesSlice(pending, confirmed({ location: LoreBranchLocation.LOCAL }))
         .pendingVisibleArchivedBranchIds
     ).toEqual(["b1"]);
+  });
+});
+
+describe("viewedBranchId", () => {
+  it("is set by viewedBranchChanged and cleared by null", () => {
+    const viewed = branchesSlice(initialState, viewedBranchChanged("b1"));
+    expect(viewed.viewedBranchId).toBe("b1");
+    expect(
+      branchesSlice(viewed, viewedBranchChanged(null)).viewedBranchId
+    ).toBeNull();
+  });
+
+  it("is cleared when that branch is deleted and kept for another", () => {
+    const state = { ...initialState, viewedBranchId: "b1" };
+    expect(branchesSlice(state, deleteBranch("b1")).viewedBranchId).toBeNull();
+    expect(branchesSlice(state, deleteBranch("b2")).viewedBranchId).toBe("b1");
+  });
+
+  it("deleteBranch keeps the viewed branch when it leaves an archive marker behind: the listed copy turned out to be archived", () => {
+    const state = {
+      ...initialState,
+      viewedBranchId: "b1",
+      archivedBranches: {
+        b1: { id: "b1" } as IInitialStateType["archivedBranches"][string],
+      },
+    };
+    expect(branchesSlice(state, deleteBranch("b1")).viewedBranchId).toBe("b1");
+  });
+
+  it("is cleared when hideArchivedBranches names it and kept otherwise", () => {
+    const state = { ...initialState, viewedBranchId: "b1" };
+    expect(
+      branchesSlice(state, hideArchivedBranches({ branchIds: ["b1", "b2"] }))
+        .viewedBranchId
+    ).toBeNull();
+    expect(
+      branchesSlice(state, hideArchivedBranches({ branchIds: ["b2"] }))
+        .viewedBranchId
+    ).toBe("b1");
+  });
+
+  it("survives branchListRequested, revealArchivedBranches and archivedBranchCleared", () => {
+    const state = { ...initialState, viewedBranchId: "b1" };
+    expect(branchesSlice(state, branchListRequested()).viewedBranchId).toBe(
+      "b1"
+    );
+    expect(
+      branchesSlice(state, revealArchivedBranches({ branchIds: ["b1"] }))
+        .viewedBranchId
+    ).toBe("b1");
+    expect(
+      branchesSlice(state, archivedBranchCleared("b1")).viewedBranchId
+    ).toBe("b1");
   });
 });

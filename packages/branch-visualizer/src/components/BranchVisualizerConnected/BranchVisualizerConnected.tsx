@@ -25,6 +25,7 @@ import { selectCurrentBranchRevisionsLoaded } from "../../state/selectors/select
 import { selectHasNoRevisions } from "../../state/selectors/selectHasNoRevisions";
 import { selectMissingRevisions } from "../../state/selectors/selectMissingRevisions";
 import { selectRevisionsById } from "../../state/selectors/selectRevisions";
+import { viewedBranchChanged } from "../../state/slices/branchesSlice";
 import {
   clearSelectedRevision,
   focusRequested,
@@ -202,6 +203,7 @@ export const BranchVisualizerConnected = ({
 
   const handleFocus = useCallback(() => {
     if (currentRevisionId && currentBranchId) {
+      dispatch(viewedBranchChanged(currentBranchId));
       dispatch(
         focusRequested({
           revisionId: currentRevisionId,

@@ -4,18 +4,22 @@ All notable changes to `@lore-vcs/branch-visualizer`. The format follows [Keep a
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-11-30
+
 ### Added
 
 - Added branch-only focus: a `focusRevision` event with an empty `revisionId` pans to the branch's head, only when the head is out of view and keeping the zoom, and pulses the branch once it is there.
 - A `focusRevision` event with a loaded revision now selects that revision and its lane, without calling `onRevisionSelected`.
+- A `focusRevision` event for a hidden archived branch now draws that branch for as long as it is the viewed branch, and loads its history. It is hidden again when another branch becomes the viewed one (another focus, or a click on a node or on a label once the double-click window has passed). The archive icon shows it as revealed and hides it on the first click; a background click and the zoom-controls Focus button do not change the viewed branch. Hiding it by a click on another branch keeps the clicked node where it is on screen. The temporary reveal is never reported through `archivedBranchesVisibilityChanged` and is not restored after a restart.
 - A left-click on a branch label that selects its lane now also pulses the branch once, without panning; a double-click that switches branch stops the pulse.
 
 ### Changed
 
+- With a Lore that lists only local branches, a `focusRevision` event for an archived branch no longer reveals it permanently; it is revealed temporarily like any other hidden archived branch.
 - A `focusRevision` event that arrives before the current branch has loaded is held and applied once the graph loads, taking the place of the initial fit to the current tip, instead of being ignored.
 - A focus pans only when its target is out of view. A revision that is not loaded is focused as a branch-only focus of its branch, a revision that sits on an ancestor of the named branch (an empty branch whose current revision is still on its parent) is focused on that ancestor, and a revision on any other branch is ignored with a warning.
 - A focus for a branch that has no lane waits up to 5 s from the moment the graph is loaded, then is dropped with a warning; a branch hidden by the personal-branch filter is dropped at once. A newer focus replaces the older one, and a click, a background click or a pan or zoom gesture drops a waiting focus.
-- The Focus button in the zoom controls selects the current revision and reports it through `onRevisionSelected`, like a click on its node.
+- The Focus button in the zoom controls selects the current revision and reports it through `onRevisionSelected`, like a click on its node; a temporarily revealed archived branch is hidden unless it is the current branch.
 
 ### Fixed
 
