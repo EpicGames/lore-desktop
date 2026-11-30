@@ -66,7 +66,10 @@ function writeResolvedSide(
   const suffix =
     resolution === ConflictResolutionSide.OURS ? MINE_SUFFIX : THEIRS_SUFFIX;
   const contentFile = filesBucket[`/${filePath}${suffix}`];
-  if (!contentFile) return null;
+  // A side over the preview limit loads as binary with empty content;
+  // writing it would empty the working file. Commit resolves it from
+  // lore's revision instead.
+  if (!contentFile || contentFile.file.isBinary) return null;
 
   const content = decodeWithBom(contentFile.file.content);
 

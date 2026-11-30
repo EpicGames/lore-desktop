@@ -59,6 +59,9 @@ export const filesTreeLoadFile = createAsyncThunk<
     const file = isSupportedImage(path)
       ? { ...fileResult, content: EMPTY_BUFFER }
       : fileResult;
+    if (file.isTooLargeToPreview) {
+      return { file, fileDiffData: null, metadata: null };
+    }
     const relativePath = path.replace(/^\//, ""); // drop leading slash if present
     // A conflict's view needs the full load; its raw markers must not show first.
     // Its side files pass filePath, and each early update would rebuild the view.

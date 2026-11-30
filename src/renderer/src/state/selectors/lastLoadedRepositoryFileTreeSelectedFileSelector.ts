@@ -98,6 +98,20 @@ const selectedFileUassetPreviewSelector = createSelector(
   }
 );
 
+const selectedFileIsTooLargeToPreviewSelector = createSelector(
+  [
+    (s: RootState) => s.filesTree.files,
+    lastLoadedRepositoryRevisionSelector,
+    fileTreeSelectedPathSelector,
+  ],
+  (filesByRev, revision, path) =>
+    !!(
+      revision &&
+      path &&
+      filesByRev[revision]?.[path]?.file.isTooLargeToPreview
+    )
+);
+
 export const selectedFileTextContentSelector = createSelector(
   [selectedFileContentSelector, selectedFileIsBinarySelector],
   (content, isBinary) => {
@@ -518,6 +532,7 @@ export type FilesTreeFile = {
   isBinary: boolean;
   byteLength: number;
   uassetPreview?: UassetPreview | null;
+  isTooLargeToPreview?: boolean;
 };
 
 export const lastLoadedRepositoryFileTreeSelectedFileSelector = createSelector(
@@ -530,6 +545,7 @@ export const lastLoadedRepositoryFileTreeSelectedFileSelector = createSelector(
     selectedFileIsBinarySelector,
     selectedFileByteLengthSelector,
     selectedFileUassetPreviewSelector,
+    selectedFileIsTooLargeToPreviewSelector,
   ],
   (
     revision,
@@ -539,7 +555,8 @@ export const lastLoadedRepositoryFileTreeSelectedFileSelector = createSelector(
     rows,
     isBinary,
     byteLength,
-    uassetPreview
+    uassetPreview,
+    isTooLargeToPreview
   ) => {
     if (!revision || !path) {
       return null;
@@ -555,6 +572,7 @@ export const lastLoadedRepositoryFileTreeSelectedFileSelector = createSelector(
       isBinary,
       byteLength,
       uassetPreview,
+      isTooLargeToPreview,
     } as FilesTreeFile;
   }
 );

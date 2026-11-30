@@ -1,10 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
-import { lstat, open, readFile } from "fs/promises";
+import { open, readFile, stat } from "fs/promises";
 import path from "path";
 
-import { PREVIEWABLE_BINARY_EXTENSIONS } from "@shared/fs";
+import {
+  PREVIEWABLE_BINARY_EXTENSIONS,
+  TEXT_PREVIEW_MAX_BYTES,
+} from "@shared/fs";
 import { isBinaryFileSync } from "isbinaryfile";
 
 import { isTextWithNullBytes } from "./isTextWithNullBytes";
@@ -22,7 +25,8 @@ const UTF8_BOUNDARY_RESERVE = 3;
 const EMPTY_CONTENT = new ArrayBuffer(0);
 
 // Scans to the first binary window rather than probing the head: a text header
-// would hide the rest, and a file that scans clean is read in full anyway.
+// would hide the rest, and a file that scans clean is read in full anyway, or
+// is over the preview limit and scanned up to it.
 async function detectIsBinary(fullPath: string, size: number) {
   const readLength = SCAN_CHUNK_BYTES + UTF8_BOUNDARY_RESERVE;
   const buffer = Buffer.alloc(readLength);
@@ -60,11 +64,23 @@ async function detectIsBinary(fullPath: string, size: number) {
 
 // Binaries return size only, skipping the content read + IPC clone that froze
 // the app on large files; .uasset/.umap add a preview parsed off-thread here.
-export async function readFileForRenderer(fullPath: string) {
+export async function readFileForRenderer(
+  fullPath: string,
+  // Conflict backups and temp files are always read whole: resolving a
+  // conflict needs the content.
+  options: { previewLimit?: boolean } = {}
+) {
   const generation = uassetPreviewGeneration();
-  const stats = await lstat(fullPath);
+  const stats = await stat(fullPath);
+  const isOverPreviewLimit =
+    !!options.previewLimit && stats.size > TEXT_PREVIEW_MAX_BYTES;
   const isBinary =
-    stats.size > 0 ? await detectIsBinary(fullPath, stats.size) : false;
+    stats.size > 0
+      ? await detectIsBinary(
+          fullPath,
+          isOverPreviewLimit ? TEXT_PREVIEW_MAX_BYTES : stats.size
+        )
+      : false;
 
   // Strip the ~base/~mine/~theirs conflict suffix so the real extension is read.
   const ext = path
@@ -80,6 +96,15 @@ export async function readFileForRenderer(fullPath: string) {
       ...(PREVIEWABLE_BINARY_EXTENSIONS.has(ext) && {
         uassetPreview: await readUassetPreview(fullPath, generation),
       }),
+    };
+  }
+  if (isOverPreviewLimit) {
+    return {
+      content: EMPTY_CONTENT,
+      byteLength: stats.size,
+      size: stats.size,
+      isBinary: true,
+      isTooLargeToPreview: true,
     };
   }
 

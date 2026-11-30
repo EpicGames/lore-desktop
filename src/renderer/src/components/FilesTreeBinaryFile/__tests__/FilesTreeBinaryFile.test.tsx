@@ -82,4 +82,19 @@ describe("FilesTreeBinaryFile", () => {
 
     expect(screen.getByText("MP4 file")).toBeTruthy();
   });
+
+  it("says a file is too large to preview rather than unsupported", () => {
+    renderFile("/Logs/huge.log", {
+      ...baseFile,
+      path: "/Logs/huge.log",
+      isTooLargeToPreview: true,
+    });
+
+    expect(
+      screen.getByText(i18n.t("filesTree.files.too-large-to-preview"))
+    ).toBeTruthy();
+    expect(
+      screen.queryByText(i18n.t("filesTree.files.preview-not-supported"))
+    ).toBeNull();
+  });
 });

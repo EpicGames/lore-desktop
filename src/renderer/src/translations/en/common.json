@@ -116,6 +116,7 @@
   "filesTree.files.no-selected": "Select a file to preview",
   "filesTree.files.uasset-metadata-caption": "Asset metadata: partial summary",
   "filesTree.files.preview-not-supported": "Preview is not supported for this file type",
+  "filesTree.files.too-large-to-preview": "This file is too large to preview",
   "filesTree.files.conflictingBinaryFile.label": "Conflicting binary file, current and incoming versions",
   "filesTree.files.contains-changes": "Contains changes",
   "filesTree.files.imageFile.loadError": "Failed to load image",

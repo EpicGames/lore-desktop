@@ -138,7 +138,7 @@ export function initFsIPC(
             allowMissing: true,
           }
         );
-        return await readFileForRenderer(fullPath);
+        return await readFileForRenderer(fullPath, { previewLimit: true });
       } catch {
         // Expected for deleted files
         return { content: "", byteLength: 0, isBinary: false };
