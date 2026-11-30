@@ -75,12 +75,16 @@ export const repositoryMetaMiddleware: Middleware = (
     const branchId = state.branches.selectedBranchId;
     if (!repositoryId || !branchId) return;
 
-    storeApi.dispatch(markBranchRevisionsStale({ repositoryId, branchId }));
+    // A local read starts at the local tip, so on a repo with a server it can't
+    // confirm newer server rows; pruning would delete them. Only add rows there.
+    const canPrune = repository.isLocalOnly === true;
+    if (canPrune) {
+      storeApi.dispatch(markBranchRevisionsStale({ repositoryId, branchId }));
+    }
 
-    // Local-only repos have no remote; skip the remote fetch (fails on localhost).
-    const isLocalOnly = repository?.isLocalOnly === true;
-
-    const fetches = [
+    // Local history only: a .lore change is a local event, and a forced remote
+    // walk here competed for the repository lock on every signal.
+    const results = await Promise.allSettled([
       storeApi.dispatch(
         loreRevisionHistory({
           globalArgs: { local: true, remote: false },
@@ -93,26 +97,9 @@ export const repositoryMetaMiddleware: Middleware = (
           onlyBranch: true,
         })
       ),
-    ];
-    if (!isLocalOnly) {
-      fetches.push(
-        storeApi.dispatch(
-          loreRevisionHistory({
-            globalArgs: { local: false, remote: true },
-            background: true,
-            repositoryId,
-            branch: branchId,
-            path: repositoryPath,
-            force: true,
-            onlyBranch: true,
-          })
-        )
-      );
-    }
+    ]);
 
-    const results = await Promise.allSettled(fetches);
-
-    if (!anyRevisionFetchUnconfirmed(results)) {
+    if (canPrune && !anyRevisionFetchUnconfirmed(results)) {
       storeApi.dispatch(pruneStaleBranchRevisions({ repositoryId, branchId }));
     }
   });

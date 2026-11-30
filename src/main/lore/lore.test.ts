@@ -12,6 +12,10 @@ import { isCancellable } from "@shared/loreWorker";
 import log from "electron-log";
 
 import { initLoreIPC } from "./lore";
+import {
+  __resetOwnLoreActivityForTests,
+  isOwnLoreActivity,
+} from "./ownLoreActivity";
 import { createScratchCloneDirectory } from "../fs/scratchCloneDirectory";
 import { createTmpFilesDir, removeTmpFilesDir } from "../fs/tmpFilesDir";
 import { LORE_COMMAND_NAMES } from "../lore-allowlist";
@@ -574,6 +578,46 @@ describe("initLoreIPC", () => {
       ([channel]: [string]) => channel
     );
     expect(broadcastChannels).toContain(ipcEvent.LORE_INVOKE_END);
+  });
+
+  describe("own Lore activity", () => {
+    const afterQuietWindow = () => Date.now() + 60_000;
+
+    beforeEach(() => {
+      __resetOwnLoreActivityForTests();
+    });
+
+    it("marks the repository busy only while the command runs", async () => {
+      let finish = () => {};
+      const gate = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      vi.mocked(lore).branchInfo = vi.fn().mockReturnValue({
+        asyncIter: async function* () {
+          await gate;
+          yield { tag: LoreEventTag.COMPLETE, data: { status: 0 } };
+        },
+      });
+
+      const running = handler(makeIpcEvent(), makeArgs());
+      await vi.waitFor(() => expect(lore.branchInfo).toHaveBeenCalled());
+      expect(isOwnLoreActivity(loadedRoot, afterQuietWindow())).toBe(true);
+
+      finish();
+      await running;
+      expect(isOwnLoreActivity(loadedRoot)).toBe(true);
+      expect(isOwnLoreActivity(loadedRoot, afterQuietWindow())).toBe(false);
+    });
+
+    it("releases the repository when the stream throws", async () => {
+      vi.mocked(lore).branchInfo = vi.fn().mockReturnValue({
+        asyncIter: () => throwingAsyncIter(new Error("stream crash")),
+      });
+
+      await handler(makeIpcEvent(), makeArgs());
+
+      expect(isOwnLoreActivity(loadedRoot, afterQuietWindow())).toBe(false);
+    });
   });
 
   it("throws on missing loreLibCall", async () => {

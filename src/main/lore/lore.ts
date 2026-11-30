@@ -27,6 +27,7 @@ import {
   runInWorker,
   warmupLoreWorker,
 } from "./loreWorkerManager";
+import { beginOwnLoreActivity } from "./ownLoreActivity";
 import { redactLoreEvent } from "./redactLoreEvent";
 import { resolveRepositoryPathArgs } from "./repositoryPathArgs";
 import { cleanupViewFile, writeViewFile } from "./viewFile";
@@ -269,6 +270,8 @@ export function initLoreIPC(
     // Track so finally cleans up exactly what was written.
     let viewFilePath: string | undefined;
 
+    // Paired with the finally below so a throw can't leave the repo marked busy.
+    const endOwnLoreActivity = beginOwnLoreActivity(args.repositoryPath);
     try {
       // Strip renderer-controlled globals before dispatch.
       if (args.loreLibArgs && typeof args.loreLibArgs === "object") {
@@ -318,6 +321,7 @@ export function initLoreIPC(
       // Stream ended abnormally; log for diagnosis.
       log.error(formatLoreThrow(errorContext(), error));
     } finally {
+      endOwnLoreActivity();
       // Recycle on credential changes even if command failed.
       if (mutatesCredentials(args)) recycleWorkers();
       // Flush before LORE_INVOKE_END so renderer can drop per-command buffers.

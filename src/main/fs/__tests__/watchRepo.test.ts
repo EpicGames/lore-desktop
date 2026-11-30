@@ -101,6 +101,16 @@ describe("createMetaChangeLog", () => {
     expect(metaLog.drain()).toBe("Repository meta change (4 events): a, b, …");
   });
 
+  it("remembers when the batch's first change happened until drained", () => {
+    const metaLog = createMetaChangeLog();
+    expect(metaLog.firstEventAt()).toBeUndefined();
+    metaLog.add("a", 100);
+    metaLog.add("b", 200);
+    expect(metaLog.firstEventAt()).toBe(100);
+    metaLog.drain();
+    expect(metaLog.firstEventAt()).toBeUndefined();
+  });
+
   it("starts empty after a drain", () => {
     const metaLog = createMetaChangeLog(1);
     metaLog.add("a");

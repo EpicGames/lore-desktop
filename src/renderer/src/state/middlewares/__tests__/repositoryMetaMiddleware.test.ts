@@ -111,6 +111,13 @@ function install(storeApi: MiddlewareAPI<AppDispatch, RootState>) {
   return { metaCallback: () => captured!, invoke };
 }
 
+const setLocalOnly = () =>
+  vi.mocked(lastLoadedRepositorySelector).mockReturnValue({
+    id: "repo-1",
+    repositoryPath: "/repo",
+    isLocalOnly: true,
+  } as unknown as ReturnType<typeof lastLoadedRepositorySelector>);
+
 describe("repositoryMetaMiddleware", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -132,12 +139,35 @@ describe("repositoryMetaMiddleware", () => {
       background: true,
       statusArgs: { staged: true, checkDirty: true },
     });
+    expect(loreRevisionHistory).toHaveBeenCalledTimes(1);
+    expect(loreRevisionHistory).toHaveBeenCalledWith(
+      expect.objectContaining({ globalArgs: { local: true, remote: false } })
+    );
+  });
+
+  // The local read starts at the local tip, so newer server rows would be
+  // pruned as unconfirmed.
+  it("keeps server revisions: adds local rows without pruning", async () => {
+    const { storeApi } = makeStoreApi();
+    const { metaCallback } = install(storeApi);
+
+    await metaCallback()();
+
+    expect(markBranchRevisionsStale).not.toHaveBeenCalled();
+    expect(pruneStaleBranchRevisions).not.toHaveBeenCalled();
+  });
+
+  it("prunes rows the local read no longer confirms on a local-only repo", async () => {
+    setLocalOnly();
+    const { storeApi } = makeStoreApi();
+    const { metaCallback } = install(storeApi);
+
+    await metaCallback()();
+
     expect(markBranchRevisionsStale).toHaveBeenCalledWith({
       repositoryId: "repo-1",
       branchId: "branch-1",
     });
-    // Local + remote fetch for a non-local-only repo.
-    expect(loreRevisionHistory).toHaveBeenCalledTimes(2);
     expect(pruneStaleBranchRevisions).toHaveBeenCalledWith({
       repositoryId: "repo-1",
       branchId: "branch-1",
@@ -149,6 +179,7 @@ describe("repositoryMetaMiddleware", () => {
   // and a mid-stream cancel leaves a non-empty partial set, so the slice's
   // empty-set bail does not catch it.
   it("does not prune when a revision fetch was cancelled", async () => {
+    setLocalOnly();
     const { storeApi } = makeStoreApi({
       dispatchImpl: (action) =>
         (action as { type?: string })?.type === "lore/revisionHistory/mock"
@@ -162,16 +193,11 @@ describe("repositoryMetaMiddleware", () => {
 
     await metaCallback()();
 
-    expect(loreRevisionHistory).toHaveBeenCalledTimes(2);
+    expect(loreRevisionHistory).toHaveBeenCalledTimes(1);
     expect(pruneStaleBranchRevisions).not.toHaveBeenCalled();
   });
 
-  it("skips the remote revision fetch for local-only repos", async () => {
-    vi.mocked(lastLoadedRepositorySelector).mockReturnValue({
-      id: "repo-1",
-      repositoryPath: "/repo",
-      isLocalOnly: true,
-    } as unknown as ReturnType<typeof lastLoadedRepositorySelector>);
+  it("never fetches remote history on a metadata change", async () => {
     const { storeApi } = makeStoreApi();
     const { metaCallback } = install(storeApi);
 

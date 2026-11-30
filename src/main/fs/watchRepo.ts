@@ -91,19 +91,24 @@ export function createMetaChangeLog(limit = META_CHANGE_LOG_LIMIT) {
   let names = new Set<string>();
   let events = 0;
   let truncated = false;
+  let firstEventAt: number | undefined;
   return {
-    add(name: string) {
+    add(name: string, at = Date.now()) {
       events++;
+      firstEventAt ??= at;
       if (names.has(name)) return;
       if (names.size < limit) names.add(name);
       else truncated = true;
     },
+    // When the batch's first change happened, read before drain() resets it.
+    firstEventAt: () => firstEventAt,
     drain(): string {
       const shown = [...names].join(", ");
       const message = `Repository meta change (${events} events): ${shown}${truncated ? ", …" : ""}`;
       names = new Set();
       events = 0;
       truncated = false;
+      firstEventAt = undefined;
       return message;
     },
   };
@@ -122,7 +127,7 @@ export function watchRepo(
   onChanges: (changes: FsChangeSet) => void,
   // Fired (debounced) when an excluded metadata dir (.lore/.urc) changes, e.g.
   // a CLI commit on the same repo. No file list — it's a repo-wide signal.
-  onMetaChange: (() => void) | undefined,
+  onMetaChange: ((firstEventAt: number) => void) | undefined,
   // Fired instead of onChanges for a burst above MAX_PENDING_PATHS, with the
   // deepest folder holding every changed path. Its contents need a rescan.
   onOverflow: (folder: string) => void
@@ -306,8 +311,9 @@ export function watchRepo(
   const metaChanges = createMetaChangeLog();
   const debouncedMetaFlush = onMetaChange
     ? debounce({ delay: DEBOUNCE_CHANGES_MS }, () => {
+        const firstEventAt = metaChanges.firstEventAt() ?? Date.now();
         log.info(metaChanges.drain());
-        onMetaChange();
+        onMetaChange(firstEventAt);
       })
     : undefined;
 

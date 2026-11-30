@@ -18,6 +18,7 @@ import {
 } from "./conflictBackupDir";
 import { downloadAsset } from "./downloadAsset";
 import { clampListingDepth } from "./listingDepth";
+import { metaChangeSignal, replayMissedMetaChanges } from "./metaChangeSignal";
 import { createActiveViewRulesHandler } from "./readActiveViewRules";
 import { readDirTree } from "./readDirTree";
 import { readFileForRenderer } from "./readFileForRenderer";
@@ -27,10 +28,10 @@ import {
   getTmpFilesDir,
   removeTmpFilesDir,
 } from "./tmpFilesDir";
+import { replayIgnoredMetaChangesOnFocus } from "../lore/ownLoreActivity";
 import { shutdownUassetPreviewWorker } from "./uasset/uassetPreview";
 import { watchRepo, type WatchRepoHandle } from "./watchRepo";
 import { broadCastEventToViews } from "../utils/broadcastEventToViews";
-import { hasRepositoryMarker } from "../utils/repositoryMarker";
 import { resolveRepositoryContentPath } from "../utils/repositoryMetadataPath";
 import {
   clearRealpathRootCache,
@@ -40,6 +41,8 @@ import {
 import type { WebContents } from "electron";
 
 let watcherHandle: WatchRepoHandle | null = null;
+let stopReplayingMetaChanges: (() => void) | null = null;
+const replayOnFocus = () => replayIgnoredMetaChangesOnFocus();
 let currentIpcMain: Electron.IpcMain | null = null;
 
 function requireTmpFilesDir(): string {
@@ -61,6 +64,9 @@ function requireConflictBackupDir(): string {
 export const shutdownFsIPC = () => {
   watcherHandle?.close();
   watcherHandle = null;
+  stopReplayingMetaChanges?.();
+  stopReplayingMetaChanges = null;
+  app.off("browser-window-focus", replayOnFocus);
   shutdownUassetPreviewWorker();
 
   // Drop cached root realpaths so a repo switch doesn't reuse a stale entry.
@@ -262,19 +268,20 @@ export function initFsIPC(
     (changes) => {
       broadcast(ipcEvent.REPOSITORY_FS_CHANGE, changes);
     },
-    () => {
-      // Deleting .lore/.urc lands here too; without one every Lore call fails.
-      broadcast(
-        hasRepositoryMarker(repositoryPath)
-          ? ipcEvent.REPOSITORY_META_CHANGE
-          : ipcEvent.REPOSITORY_METADATA_MISSING,
-        null
-      );
+    (firstEventAt) => {
+      const signal = metaChangeSignal(repositoryPath, firstEventAt);
+      if (signal) broadcast(signal, null);
     },
     (folder) => {
       broadcast(ipcEvent.REPOSITORY_FS_OVERFLOW, folder);
     }
   );
+  stopReplayingMetaChanges?.();
+  stopReplayingMetaChanges = replayMissedMetaChanges(repositoryPath, (signal) =>
+    broadcast(signal, null)
+  );
+  app.off("browser-window-focus", replayOnFocus);
+  app.on("browser-window-focus", replayOnFocus);
 
   ipcMain.handle(
     ipcEvent.SET_REPOSITORY_EXCLUDED_PATHS,

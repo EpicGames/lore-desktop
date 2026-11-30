@@ -26,7 +26,7 @@ const { downloadAsset, userData } = vi.hoisted(() => ({
 // A real userData lets initFsIPC create the conflict backup folder, so the
 // copy handler reaches its metadata check.
 vi.mock("electron", () => ({
-  app: { getPath: () => userData.path },
+  app: { getPath: () => userData.path, on: vi.fn(), off: vi.fn() },
 }));
 
 vi.mock("../downloadAsset", () => ({ downloadAsset }));
