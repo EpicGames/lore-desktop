@@ -144,7 +144,7 @@ export function RepositoriesRemote() {
     });
   }, [serverUrl, cachedRepos, dispatch]);
 
-  // Abort only on unmount or server change: the uncapped repositoryInfo burst
+  // Abort only on unmount or server change: the repositoryInfo burst
   // (one invoke per listed repo) is worthless once the page is left.
   //
   // Deliberately NOT keyed on cachedRepos. The thunk keeps one in-flight

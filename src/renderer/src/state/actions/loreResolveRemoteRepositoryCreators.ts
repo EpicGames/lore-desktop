@@ -22,6 +22,10 @@ import type {
 // One in-flight resolve per server.
 const inFlight = new Set<string>();
 
+// repositoryInfo calls in flight at once. A server can list thousands of
+// repositories; starting one call each at once queued them all in main.
+export const MAX_CONCURRENT_REPOSITORY_INFO = 8;
+
 export const loreResolveRemoteRepositoryCreators = createAsyncThunk<
   void,
   { serverUrl: string },
@@ -32,7 +36,11 @@ export const loreResolveRemoteRepositoryCreators = createAsyncThunk<
     if (inFlight.has(serverUrl)) return;
 
     const cached = getState().servers.repositoriesCache[serverUrl] ?? [];
-    const pending = cached.filter((r) => r.creatorUsername === undefined);
+    // Only repos with an org can be personal namespaces, as in the local
+    // resolver; the rest would be one repositoryInfo call each for nothing.
+    const pending = cached.filter(
+      (r) => r.orgName && r.creatorUsername === undefined
+    );
     if (pending.length === 0) return;
 
     inFlight.add(serverUrl);
@@ -43,36 +51,48 @@ export const loreResolveRemoteRepositoryCreators = createAsyncThunk<
       // per-entry catch so aborted entries stay unresolved (retried on the
       // next visit) instead of being recorded as creator-less.
       const creatorByRepoId: Record<string, string | null> = {};
+      const resolveCreator = async (entry: (typeof pending)[number]) => {
+        try {
+          const url = buildRemoteRepositoryUrl(
+            serverUrl,
+            entry.repoPath || entry.name
+          );
+          let creatorId: string | null = null;
+          await awaitLoreInvoke<LoreRepositoryInfoArgs>({
+            signal,
+            args: {
+              commandId: ulid(),
+              loreLibCall: "repositoryInfo",
+              repositoryPath: "",
+              loreLibArgs: { repositoryUrl: url },
+            },
+            onEvent: (event) => {
+              if (event.tag === LoreEventTag.REPOSITORY_DATA) {
+                creatorId =
+                  String((event as LoreRepositoryDataEvent).data.creator) ||
+                  null;
+              }
+            },
+          });
+          creatorByRepoId[entry.id] = creatorId;
+        } catch (err) {
+          if (isAbortError(err)) throw err;
+          creatorByRepoId[entry.id] = null;
+        }
+      };
+      // A worker pool, so one slow repository does not idle the other slots.
+      // An abort rethrown by one worker rejects the whole burst.
+      let next = 0;
+      const worker = async () => {
+        while (next < pending.length) {
+          await resolveCreator(pending[next++]);
+        }
+      };
       await Promise.all(
-        pending.map(async (entry) => {
-          try {
-            const url = buildRemoteRepositoryUrl(
-              serverUrl,
-              entry.repoPath || entry.name
-            );
-            let creatorId: string | null = null;
-            await awaitLoreInvoke<LoreRepositoryInfoArgs>({
-              signal,
-              args: {
-                commandId: ulid(),
-                loreLibCall: "repositoryInfo",
-                repositoryPath: "",
-                loreLibArgs: { repositoryUrl: url },
-              },
-              onEvent: (event) => {
-                if (event.tag === LoreEventTag.REPOSITORY_DATA) {
-                  creatorId =
-                    String((event as LoreRepositoryDataEvent).data.creator) ||
-                    null;
-                }
-              },
-            });
-            creatorByRepoId[entry.id] = creatorId;
-          } catch (err) {
-            if (isAbortError(err)) throw err;
-            creatorByRepoId[entry.id] = null;
-          }
-        })
+        Array.from(
+          { length: Math.min(MAX_CONCURRENT_REPOSITORY_INFO, pending.length) },
+          worker
+        )
       );
 
       // 2. Resolve all unique creator ids to usernames in one batch.
