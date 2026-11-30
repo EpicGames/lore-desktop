@@ -4,6 +4,10 @@ All notable changes to `@lore-vcs/branch-visualizer`. The format follows [Keep a
 
 ## [Unreleased]
 
+### Fixed
+
+- Fixed the graph failing to render once it holds more than about 125,000 nodes; working out its bounds no longer passes every node as a function argument.
+
 ## [2.1.1] - 2026-11-26
 
 ### Fixed

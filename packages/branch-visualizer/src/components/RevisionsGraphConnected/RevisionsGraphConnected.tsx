@@ -57,6 +57,7 @@ import {
   buildNodeProps,
 } from "../../utils/graph/appearance/elementProps";
 import { collectRewoundRevisionIds } from "../../utils/graph/collectRewoundRevisionIds";
+import { computeGraphBounds } from "../../utils/graph/computeGraphBounds";
 import {
   BASE_SCALE,
   DEFAULT_LABEL_INTERVAL,
@@ -219,19 +220,10 @@ export const RevisionsGraphConnected = ({
     [graphStructure, labelInterval]
   );
 
-  const graphBounds = useMemo(() => {
-    const allNodes = Object.values(graphStructure.nodes);
-    if (allNodes.length === 0) return null;
-
-    const bounds: IGraphBounds = {
-      minX: Math.min(...allNodes.map((n) => n.x)),
-      maxX: Math.max(...allNodes.map((n) => n.x)),
-      minY: Math.min(...allNodes.map((n) => n.y)),
-      maxY: Math.max(...allNodes.map((n) => n.y)),
-    };
-
-    return bounds;
-  }, [graphStructure.nodes]);
+  const graphBounds = useMemo(
+    () => computeGraphBounds(graphStructure.nodes),
+    [graphStructure.nodes]
+  );
 
   // Track previous bounds to avoid unnecessary updates
   const prevBoundsRef = useRef<IGraphBounds | null>(null);
