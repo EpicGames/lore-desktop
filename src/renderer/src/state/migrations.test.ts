@@ -178,6 +178,17 @@ describe("runMigrations", () => {
     ).toBeNull();
   });
 
+  it("v7 drops an older row's saved revisions and keeps the rest", () => {
+    const state = {
+      revisions: { list: { "repo-1": { main: { abc: {} } } } },
+      repositories: { list: { [HASH_A]: repo({ repositoryPath: PATH_A }) } },
+    } as unknown as MigrationState;
+    // fromVersion=6 means only v7 runs
+    const { state: migrated } = runMigrations(state, 6);
+    expect(migrated.revisions).toBeUndefined();
+    expect(migrated.repositories?.list?.[HASH_A]?.repositoryPath).toBe(PATH_A);
+  });
+
   it("skips already-applied migrations when fromVersion is set", () => {
     const state: MigrationState = {
       repositories: {

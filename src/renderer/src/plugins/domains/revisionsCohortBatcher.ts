@@ -92,11 +92,9 @@ function cohortKey(opts: CohortBatcherOpts): string {
 
 type SliceRevision = ReturnType<typeof selectRevisionsForBranch>[number];
 
-// The revisions slice persists across sessions and accumulates every page ever
-// walked, so handing back the whole slice makes the result depend on cache
-// history rather than the requested window — a warm cache pushes the
-// branch-explorer's seeded time cutoff months back and its initial revision
-// count drifts run to run. `sorted` is revisionNumber DESC (newest first).
+// The revisions slice keeps every page walked this session, so returning all of
+// it ties the result to cache history, not the window: a warm cache moves the
+// explorer's cutoff back and its count drifts. `sorted` is newest first.
 function windowRevisions(
   sorted: SliceRevision[],
   opts: CohortBatcherOpts,

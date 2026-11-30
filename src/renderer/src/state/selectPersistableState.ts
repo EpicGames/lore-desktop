@@ -82,11 +82,8 @@ export const selectPersistableState = (state: RootState) => ({
       )
     ),
   },
-  // staleBranches/selection/loading flags are all session-scoped; only the
-  // fetched revision history is worth carrying across restarts.
-  revisions: {
-    list: state.revisions.list,
-  },
+  // revisions is not saved: it grew to most of the row and every save froze
+  // main. Each reader loads history from Lore when the cache is empty.
   // SDK has no call reporting the active view (ref 25250); persist it or a
   // restart loses which named file was applied.
   repositoryView: state.repositoryView,

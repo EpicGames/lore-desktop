@@ -28,6 +28,17 @@ function stateWithRepo(repo: Partial<SliceRepository>): RootState {
 }
 
 describe("selectPersistableState", () => {
+  // Each reader loads history from Lore when the cache is empty, and saving
+  // it made every write large enough to freeze main.
+  it("never persists the revisions cache", () => {
+    const state = stateWithRepo({ repositoryPath: "/repo" });
+    (state as unknown as { revisions: unknown }).revisions = {
+      list: { "repo-1": { main: { abc: { revision: "abc" } } } },
+    };
+
+    expect(selectPersistableState(state)).not.toHaveProperty("revisions");
+  });
+
   // scanCommandId points at a live command in this session's worker, so a
   // restored one is always dead. Persisting it would let the banner render a
   // Stop bound to a command that no longer exists, which cancels nothing.

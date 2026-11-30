@@ -133,6 +133,13 @@ const clearPersistedOrgNames = (state: MigrationState): MigrationState => {
   return state;
 };
 
+// Revisions are no longer saved; drop an older row's copy so restoring it
+// doesn't load megabytes of stale history into memory one last time.
+const dropPersistedRevisions = (state: MigrationState): MigrationState => {
+  delete state.revisions;
+  return state;
+};
+
 // Ordered list. Versions must be monotonically increasing. Each migration
 // must be safe to run on already-migrated state (idempotent), since existing
 // installs upgrading to a versioned migration system will start at version 0
@@ -144,6 +151,7 @@ const migrations: Migration[] = [
   { version: 4, apply: pathKeyToHash },
   { version: 5, apply: dedupeNormalizedPath },
   { version: 6, apply: clearPersistedOrgNames },
+  { version: 7, apply: dropPersistedRevisions },
 ];
 
 export const LATEST_MIGRATION_VERSION =
