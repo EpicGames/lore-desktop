@@ -51,6 +51,7 @@ export function isCancellable(args: InvokeArguments): boolean {
     case "fileDiff":
     case "fileHistory":
     case "branchList":
+    case "branchDiff":
     case "revisionHistory":
     // Includes all repositoryStatus variants: scan, plain, and count
     // (loreRepositoryCount). Nothing cancels count's commandId, but the worker
@@ -67,8 +68,14 @@ export function isCancellable(args: InvokeArguments): boolean {
 // Clone and scan get a single-use worker so cancel can KILL it: asyncIter only
 // stops delivering events, so the native work would otherwise run to completion.
 // Cheap list/info stay shared, where startup cost outweighs a hard stop.
+// branchDiff builds the whole three-way diff in memory before its first
+// event, so stopping it needs a kill, as clone and scan do.
 export function usesDedicatedWorker(args: InvokeArguments): boolean {
-  return args.loreLibCall === "repositoryClone" || isScanningStatus(args);
+  return (
+    args.loreLibCall === "repositoryClone" ||
+    args.loreLibCall === "branchDiff" ||
+    isScanningStatus(args)
+  );
 }
 
 // revisionHistory needs the same kill-based cancel as clone/scan, but it is

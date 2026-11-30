@@ -1249,6 +1249,8 @@ describe("isCancellable — writes are never cancellable", () => {
     "fileDiff",
     "fileHistory",
     "branchList",
+    // Read-only: computes the three-way diff and writes nothing.
+    "branchDiff",
     "revisionHistory",
     "repositoryStatus",
   ]);

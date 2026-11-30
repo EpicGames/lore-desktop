@@ -38,6 +38,7 @@ import {
 import { setMergingBranch } from "@renderer/state/slices/branchesSlice";
 import { selectRevisionsBranch } from "@renderer/state/slices/revisionsSlice";
 import { spacing } from "@renderer/theme/spacing";
+import { isCancellation } from "@renderer/utils/awaitLoreInvoke";
 import { isDefaultBranch } from "@renderer/utils/sortBranchList";
 import {
   buildBranchCreateUrl,
@@ -173,7 +174,7 @@ export const BranchListItemCTAConnected = ({
         </div>
       );
 
-      dispatch(
+      const checkingDialog = dispatch(
         confirmationDialog({
           title: t("branches.dialog.merge.title"),
           content: dialogContent,
@@ -184,14 +185,19 @@ export const BranchListItemCTAConnected = ({
 
       if (repositoryId && repositoryPath && currentBranch) {
         try {
-          const diffResult = await dispatch(
+          const diff = dispatch(
             loreBranchDiff({
               repositoryId,
               repositoryPath,
               source: branch.name,
               target: currentBranch.name,
             })
-          ).unwrap();
+          );
+          // Closing the checking dialog abandons the check. Its promise only
+          // settles on the user's answer to this dialog, not when the result
+          // replaces it.
+          void checkingDialog.then(() => diff.abort());
+          const diffResult = await diff.unwrap();
 
           // Don't reopen if the user closed the dialog mid-check.
           if (!confirmationDialogOpenRef.current) return;
@@ -289,6 +295,7 @@ export const BranchListItemCTAConnected = ({
             }
           }
         } catch (error) {
+          if (isCancellation(error)) return;
           console.error((error as Error).message ?? String(error));
           // Don't reopen if the user closed the dialog mid-check.
           if (!confirmationDialogOpenRef.current) return;

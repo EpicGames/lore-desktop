@@ -77,7 +77,7 @@ export const confirmAndMergeBranch = createAsyncThunk<
     // Confirm stays disabled while lore computes the diff: whether there's
     // anything to merge, and whether it conflicts, is an ancestry question only
     // lore can answer, so it can't be decided up front in the context menu.
-    dispatch(
+    const checkingDialog = dispatch(
       confirmationDialog({
         title: t("branches.dialog.merge.title"),
         content: (
@@ -97,15 +97,19 @@ export const confirmAndMergeBranch = createAsyncThunk<
     let diffResult:
       | { conflictsCount: number; changesCount: number }
       | undefined;
+    const diff = dispatch(
+      loreBranchDiff({
+        repositoryId: repository.id,
+        repositoryPath: repository.repositoryPath,
+        source: branchName,
+        target: currentBranch.name,
+      })
+    );
+    // Closing the checking dialog abandons the check. Its promise only settles
+    // on the user's answer to this dialog, not when the result replaces it.
+    void checkingDialog.then(() => diff.abort());
     try {
-      diffResult = await dispatch(
-        loreBranchDiff({
-          repositoryId: repository.id,
-          repositoryPath: repository.repositoryPath,
-          source: branchName,
-          target: currentBranch.name,
-        })
-      ).unwrap();
+      diffResult = await diff.unwrap();
     } catch {
       // On check failure, let the user proceed; the merge itself surfaces any real problem.
     }

@@ -22,12 +22,14 @@ export const loreBranchDiff = createAsyncThunk<
   BranchDiffRequest & BranchDiffMetadata
 >(
   "lore/branchDiff",
-  async ({ repositoryPath, source, target, repositoryId }) => {
+  async ({ repositoryPath, source, target, repositoryId }, { signal }) => {
     let conflictsCount = -1;
     // Auto-resolved changes the merge would apply; zero means a no-op merge.
     let changesCount = 0;
 
     await awaitLoreInvoke<LoreBranchDiffArgs>({
+      // Aborting kills the worker running the diff.
+      signal,
       args: {
         commandId: ulid(),
         loreLibCall: "branchDiff",
