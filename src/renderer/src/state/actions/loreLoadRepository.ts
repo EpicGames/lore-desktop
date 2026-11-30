@@ -284,7 +284,7 @@ async function runRepositoryStatus(
       }
     },
     // minIntervalMs: 0 — status must never be served stale; in-flight dedup only.
-    { minIntervalMs: 0, force: false }
+    { minIntervalMs: 0, force: false, scope: repositoryPath }
   );
 }
 

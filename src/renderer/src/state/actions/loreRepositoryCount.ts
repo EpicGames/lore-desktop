@@ -58,7 +58,7 @@ export const loreRepositoryCount = createAsyncThunk<
       return { directories: data?.directories ?? 0, files: data?.files ?? 0 };
     },
     // minIntervalMs: 0 — counts must never be served stale; in-flight dedup only.
-    { minIntervalMs: 0, force: false }
+    { minIntervalMs: 0, force: false, scope: repositoryPath }
   );
 
   return {

@@ -4,7 +4,9 @@
 import {
   enqueueLoreCall,
   isSoleAwaiter,
+  MAX_BACKGROUND_PER_SCOPE,
   MAX_CACHED_RESULTS,
+  MAX_CONCURRENT_PER_SCOPE,
 } from "./loreQueue";
 
 // Each test uses a UNIQUE key. loreQueue keeps module-level state (queue,
@@ -50,9 +52,7 @@ describe("enqueueLoreCall", () => {
     await expect(pB).resolves.toBe("B");
   });
 
-  it("starts every distinct key immediately (no concurrency cap)", async () => {
-    // The SDK owns any parallelism limit; the queue must not throttle distinct
-    // keys of its own accord.
+  it("starts every distinct unscoped key immediately", async () => {
     const deferreds = Array.from({ length: 50 }, () => makeDeferred<string>());
     const fns = deferreds.map((d) => vi.fn(() => d.promise));
     const promises = fns.map((fn) => enqueueLoreCall(uniqueKey("nocap"), fn));
@@ -285,6 +285,19 @@ describe("enqueueLoreCall", () => {
     );
     expect(second).not.toHaveBeenCalled();
   });
+
+  it("schedules one queue pass for a burst of calls enqueued in the same tick", async () => {
+    const scheduled = vi.spyOn(globalThis, "queueMicrotask");
+    const fns = Array.from({ length: 50 }, () => vi.fn(async () => "done"));
+
+    const promises = fns.map((fn) => enqueueLoreCall(uniqueKey("pass"), fn));
+
+    expect(scheduled).toHaveBeenCalledTimes(1);
+    scheduled.mockRestore();
+
+    await Promise.all(promises);
+    expect(fns.every((fn) => fn.mock.calls.length === 1)).toBe(true);
+  });
 });
 
 describe("isSoleAwaiter", () => {
@@ -348,6 +361,153 @@ describe("isSoleAwaiter", () => {
 
   it("is true for a key with nothing in flight", () => {
     expect(isSoleAwaiter(uniqueKey("idle"))).toBe(true);
+  });
+});
+
+describe("enqueueLoreCall per-scope concurrency", () => {
+  let scopeCounter = 0;
+  const uniqueScope = () => `/repos/scope-${++scopeCounter}`;
+
+  const flush = async () => {
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+  };
+
+  const startScoped = (
+    scope: string,
+    count: number,
+    priority?: "foreground" | "background"
+  ) => {
+    const deferreds = Array.from({ length: count }, () =>
+      makeDeferred<string>()
+    );
+    const fns = deferreds.map((d) => vi.fn(() => d.promise));
+    const promises = fns.map((fn) =>
+      enqueueLoreCall(uniqueKey("scoped"), fn, { scope, priority })
+    );
+    return { deferreds, fns, promises };
+  };
+
+  const started = (fns: Array<{ mock: { calls: unknown[] } }>) =>
+    fns.filter((fn) => fn.mock.calls.length > 0).length;
+
+  it(`runs at most ${MAX_CONCURRENT_PER_SCOPE} calls per scope and starts the next when one settles`, async () => {
+    const scope = uniqueScope();
+    const { deferreds, fns, promises } = startScoped(
+      scope,
+      MAX_CONCURRENT_PER_SCOPE + 2
+    );
+    await flush();
+    expect(started(fns)).toBe(MAX_CONCURRENT_PER_SCOPE);
+
+    deferreds[0].resolve("done");
+    await flush();
+    expect(started(fns)).toBe(MAX_CONCURRENT_PER_SCOPE + 1);
+
+    deferreds.forEach((d) => d.resolve("done"));
+    await Promise.all(promises);
+    expect(started(fns)).toBe(MAX_CONCURRENT_PER_SCOPE + 2);
+  });
+
+  it("frees the slot when a run rejects", async () => {
+    const scope = uniqueScope();
+    const { deferreds, fns, promises } = startScoped(
+      scope,
+      MAX_CONCURRENT_PER_SCOPE + 1
+    );
+    promises.forEach((p) => p.catch(() => {}));
+    await flush();
+
+    deferreds[0].reject(new Error("boom"));
+    await flush();
+    expect(started(fns)).toBe(MAX_CONCURRENT_PER_SCOPE + 1);
+
+    deferreds.forEach((d) => d.resolve("done"));
+    await Promise.allSettled(promises);
+  });
+
+  it("does not share the cap between scopes", async () => {
+    const a = startScoped(uniqueScope(), MAX_CONCURRENT_PER_SCOPE);
+    const b = startScoped(uniqueScope(), MAX_CONCURRENT_PER_SCOPE);
+    await flush();
+    expect(started(a.fns)).toBe(MAX_CONCURRENT_PER_SCOPE);
+    expect(started(b.fns)).toBe(MAX_CONCURRENT_PER_SCOPE);
+
+    [...a.deferreds, ...b.deferreds].forEach((d) => d.resolve("done"));
+    await Promise.all([...a.promises, ...b.promises]);
+  });
+
+  it("treats a trailing separator as the same scope", async () => {
+    const scope = uniqueScope();
+    const a = startScoped(scope, MAX_CONCURRENT_PER_SCOPE);
+    const b = startScoped(`${scope}/`, 1);
+    await flush();
+    expect(started(b.fns)).toBe(0);
+
+    [...a.deferreds, ...b.deferreds].forEach((d) => d.resolve("done"));
+    await Promise.all([...a.promises, ...b.promises]);
+  });
+
+  it("runs background calls in their own pool, so foreground calls never wait behind them", async () => {
+    const scope = uniqueScope();
+    const background = startScoped(
+      scope,
+      MAX_BACKGROUND_PER_SCOPE + 1,
+      "background"
+    );
+    const foreground = startScoped(scope, MAX_CONCURRENT_PER_SCOPE);
+    await flush();
+    expect(started(background.fns)).toBe(64);
+    expect(started(foreground.fns)).toBe(16);
+
+    background.deferreds[0].resolve("done");
+    await flush();
+    expect(started(background.fns)).toBe(65);
+
+    [...background.deferreds, ...foreground.deferreds].forEach((d) =>
+      d.resolve("done")
+    );
+    await Promise.all([...background.promises, ...foreground.promises]);
+  });
+
+  it("drops a queued call from the queue when its signal aborts", async () => {
+    const scope = uniqueScope();
+    const running = startScoped(scope, MAX_CONCURRENT_PER_SCOPE);
+    const controller = new AbortController();
+    const key = uniqueKey("aborted");
+    const fn = vi.fn(async () => "late");
+    const aborted = enqueueLoreCall(key, fn, {
+      scope,
+      signal: controller.signal,
+    });
+    await flush();
+    expect(isSoleAwaiter(key)).toBe(false);
+
+    controller.abort();
+    await expect(aborted).rejects.toMatchObject({ name: "AbortError" });
+    expect(isSoleAwaiter(key)).toBe(true);
+
+    running.deferreds.forEach((d) => d.resolve("done"));
+    await Promise.all(running.promises);
+    await flush();
+    expect(fn).not.toHaveBeenCalled();
+  });
+
+  it("runs one queue pass for a burst of calls settling together", async () => {
+    const scope = uniqueScope();
+    const running = startScoped(scope, MAX_CONCURRENT_PER_SCOPE);
+    const queued = startScoped(scope, MAX_CONCURRENT_PER_SCOPE);
+    await flush();
+
+    const scheduled = vi.spyOn(globalThis, "queueMicrotask");
+    running.deferreds.forEach((d) => d.resolve("done"));
+    await Promise.all(running.promises);
+    await flush();
+    expect(scheduled).toHaveBeenCalledTimes(1);
+    scheduled.mockRestore();
+    expect(started(queued.fns)).toBe(MAX_CONCURRENT_PER_SCOPE);
+
+    queued.deferreds.forEach((d) => d.resolve("done"));
+    await Promise.all(queued.promises);
   });
 });
 

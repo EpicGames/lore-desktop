@@ -1,10 +1,23 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
-// Dedup + short-lived cache for read-only lore calls. Distinct keys run in
-// parallel; an identical key reuses the in-flight call, then a result cached
-// within minIntervalMs. This avoids spamming expensive online reads. `force`
-// bypasses both the cache and in-flight reuse.
+import { createAbortError } from "./awaitLoreInvoke";
+
+// Dedup + short-lived cache for read-only lore calls. An identical key reuses
+// the in-flight call, then a result cached within minIntervalMs. This avoids
+// spamming expensive online reads. `force` bypasses both the cache and
+// in-flight reuse.
+//
+// Distinct keys run in parallel, up to a per-`scope` (repository path) limit
+// for each priority: MAX_CONCURRENT_PER_SCOPE foreground items and, in a
+// separate pool, MAX_BACKGROUND_PER_SCOPE background items, so background
+// items never take a foreground slot. Foreground items start first. History
+// walks run in their own worker process and against the server take as long
+// with 39 in flight as with 14, so a low background limit only cuts
+// throughput; 64 lets a few hundred branches load at full speed while still
+// bounding a burst of thousands (Branch Explorer starts one walk per branch).
+// A run holds its slot until fn() settles; Lore calls have no deadline yet, so
+// a hung read keeps its slot.
 //
 // Cancellation invariant: a cancelled run rejects every awaiter of its key
 // (in-flight sharers and queued dupes alike) with an AbortError. Callers
@@ -25,7 +38,15 @@ interface QueueItem {
   // fn(). force items opt out of this coalescing and always run their own fn().
   minIntervalMs: number;
   force: boolean;
+  scope?: string;
+  priority: LoreQueuePriority;
 }
+
+export type LoreQueuePriority = "foreground" | "background";
+
+export const MAX_CONCURRENT_PER_SCOPE = 16;
+
+export const MAX_BACKGROUND_PER_SCOPE = 64;
 
 interface LastResult {
   value: unknown;
@@ -51,6 +72,13 @@ function cacheResult(key: string, value: unknown) {
     if (oldest !== undefined) lastResultByKey.delete(oldest);
   }
 }
+
+const runningByScope: Record<LoreQueuePriority, Record<string, number>> = {
+  foreground: Object.create(null),
+  background: Object.create(null),
+};
+
+let isPassScheduled = false;
 
 // Callers handed an in-flight run's promise instead of starting their own.
 const joinersByKey: Record<string, number | undefined> = Object.create(null);
@@ -93,23 +121,57 @@ function rejectQueuedDupes(key: string, err: unknown) {
   }
 }
 
+function hasFreeSlot(
+  scope: string | undefined,
+  priority: LoreQueuePriority
+): boolean {
+  if (scope === undefined) return true;
+  const limit =
+    priority === "background"
+      ? MAX_BACKGROUND_PER_SCOPE
+      : MAX_CONCURRENT_PER_SCOPE;
+  return (runningByScope[priority][scope] ?? 0) < limit;
+}
+
+function schedulePass() {
+  if (isPassScheduled) return;
+  isPassScheduled = true;
+  queueMicrotask(() => {
+    isPassScheduled = false;
+    processQueue();
+  });
+}
+
 function processQueue() {
   // One item per key per pass; the synchronous in-flight registration below
   // keeps a same-key item queued until the running one settles.
   const seen = new Set<string>();
   const toRun: QueueItem[] = [];
 
-  for (const item of queue) {
-    if (!inFlightByKey[item.key] && !seen.has(item.key)) {
-      seen.add(item.key);
-      toRun.push(item);
+  const pick = (priority: LoreQueuePriority) => {
+    for (const item of queue) {
+      if (
+        item.priority === priority &&
+        !inFlightByKey[item.key] &&
+        !seen.has(item.key) &&
+        hasFreeSlot(item.scope, priority)
+      ) {
+        seen.add(item.key);
+        toRun.push(item);
+        if (item.scope !== undefined) {
+          const running = runningByScope[priority];
+          running[item.scope] = (running[item.scope] ?? 0) + 1;
+        }
+      }
     }
-  }
+  };
+  pick("foreground");
+  pick("background");
 
   for (const item of toRun) {
     queue.splice(queue.indexOf(item), 1);
 
-    const { key, fn, resolve, reject, minIntervalMs } = item;
+    const { key, fn, resolve, reject, minIntervalMs, scope, priority } = item;
 
     // Register the in-flight promise synchronously (before any await) so a
     // fast-settling fn() can't delete the slot before it's assigned.
@@ -138,13 +200,20 @@ function processQueue() {
         rejectQueuedDupes(key, err);
         throw err;
       } finally {
+        if (scope !== undefined) {
+          const running = runningByScope[priority];
+          running[scope] -= 1;
+          if (running[scope] === 0) delete running[scope];
+        }
         // Only clear if the slot still points at this run; a force enqueue
         // may have replaced it with a newer run for the same key.
         if (inFlightByKey[key] === promise) {
           delete inFlightByKey[key];
           delete joinersByKey[key];
         }
-        processQueue();
+        // Scheduled, not called: each pass scans the whole queue, so a burst
+        // of runs settling together must share one pass.
+        schedulePass();
       }
     };
 
@@ -160,9 +229,27 @@ function processQueue() {
 export function enqueueLoreCall<T>(
   key: string,
   fn: () => Promise<T>,
-  options?: { minIntervalMs?: number; force?: boolean }
+  options?: {
+    minIntervalMs?: number;
+    force?: boolean;
+    // Repository path; omit for calls not bound to one repository, or that run
+    // in their own worker (the scan).
+    scope?: string;
+    priority?: LoreQueuePriority;
+    // Drops the call from the queue on abort; once started, fn() owns the
+    // cancellation.
+    signal?: AbortSignal;
+  }
 ): Promise<T> {
-  const { minIntervalMs = 0, force = false } = options ?? {};
+  const {
+    minIntervalMs = 0,
+    force = false,
+    scope: scopePath,
+    priority = "foreground",
+    signal,
+  } = options ?? {};
+  // Same normalisation as isSameRepositoryPath, so one repository is one scope.
+  const scope = scopePath?.replace(/[\\/]+$/, "");
 
   // Reuse an in-flight call for the same key unless force bypasses dedup.
   const inFlight = inFlightByKey[key];
@@ -177,17 +264,35 @@ export function enqueueLoreCall<T>(
     return Promise.resolve(last.value as T);
   }
 
+  if (signal?.aborted) return Promise.reject(createAbortError());
+
   return new Promise<T>((resolve, reject) => {
-    queue.push({
+    const onAbort = () => {
+      const index = queue.indexOf(item);
+      if (index === -1) return;
+      queue.splice(index, 1);
+      reject(createAbortError());
+    };
+    const item: QueueItem = {
       key,
       fn: fn as () => Promise<unknown>,
-      resolve: (value: unknown) => resolve(value as T),
-      reject,
+      resolve: (value: unknown) => {
+        signal?.removeEventListener("abort", onAbort);
+        resolve(value as T);
+      },
+      reject: (reason?: unknown) => {
+        signal?.removeEventListener("abort", onAbort);
+        reject(reason);
+      },
       minIntervalMs,
       force,
-    });
+      scope,
+      priority,
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+    queue.push(item);
     // Microtask dispatch so the first batch of distinct-key reads starts this
     // tick instead of after a macrotask timer.
-    queueMicrotask(() => processQueue());
+    schedulePass();
   });
 }

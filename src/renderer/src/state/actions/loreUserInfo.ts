@@ -43,7 +43,7 @@ export const loreUserInfo = createAsyncThunk<void, UserInfoArgs>(
             },
           },
         }),
-      { minIntervalMs: 5_000, force }
+      { minIntervalMs: 5_000, force, scope: path }
     );
 
     return;

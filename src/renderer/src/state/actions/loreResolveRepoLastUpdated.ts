@@ -77,7 +77,8 @@ export const loreResolveRepoLastUpdated = createAsyncThunk<
         }
 
         return value;
-      }
+      },
+      { scope: repositoryPath }
     );
 
     let timestamp: number | null = null;

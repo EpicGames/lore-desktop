@@ -64,7 +64,12 @@ export const loreBranchList = createAsyncThunk<void, BranchListArgs>(
               },
             },
           }),
-        { minIntervalMs: 60_000, force }
+        {
+          minIntervalMs: 60_000,
+          force,
+          scope: path,
+          signal: controller.signal,
+        }
       );
     } finally {
       unregister();

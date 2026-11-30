@@ -20,6 +20,7 @@ import { revisionHistoryGapDropped } from "./revisionHistoryGapDropped";
 
 import type { LoreEvent } from "@lore-vcs/sdk/types/events";
 import type { AwaitLoreInvokeOptions } from "@renderer/utils/awaitLoreInvoke";
+import type * as LoreQueueModule from "@renderer/utils/loreQueue";
 
 const REPO_PATH = "/repo";
 
@@ -34,9 +35,24 @@ const awaitLoreInvokeMock = vi.fn();
 vi.mock("@renderer/utils/awaitLoreInvoke", () => ({
   awaitLoreInvoke: (options: AwaitLoreInvokeOptions<unknown>) =>
     awaitLoreInvokeMock(options),
+  createAbortError: () =>
+    Object.assign(new Error("Aborted"), { name: "AbortError" }),
   isAbortError: (err: unknown) =>
     err instanceof Error && err.name === "AbortError",
 }));
+
+const enqueueLoreCallSpy = vi.fn();
+
+vi.mock("@renderer/utils/loreQueue", async (importOriginal) => {
+  const actual = await importOriginal<typeof LoreQueueModule>();
+  return {
+    ...actual,
+    enqueueLoreCall: (...args: Parameters<typeof actual.enqueueLoreCall>) => {
+      enqueueLoreCallSpy(...args);
+      return actual.enqueueLoreCall(...args);
+    },
+  };
+});
 
 // Replay events through onEvent (as the real awaitLoreInvoke does while the
 // command streams), then reject — simulating a walk that emits some entries
@@ -370,5 +386,74 @@ describe("loreRevisionHistory delta-stop", () => {
     expect(run.dispatch).not.toHaveBeenCalledWith(
       expect.objectContaining({ type: revisionHistoryGapDropped.type })
     );
+  });
+});
+
+describe("loreRevisionHistory queue priority", () => {
+  const SELECTED_BRANCH = "selected-branch";
+
+  const priorityOf = async (branch: string, surface?: "branchExplorer") => {
+    runCounter++;
+    const getState = vi.fn().mockReturnValue({
+      revisions: { list: {}, selectedRevisionsBranchId: null },
+      branches: { selectedBranchId: SELECTED_BRANCH },
+    });
+    await loreRevisionHistory({
+      repositoryId: `repo-${runCounter}`,
+      branch,
+      path: REPO_PATH,
+      force: true,
+      ...(surface ? { surface } : {}),
+    })(vi.fn(), getState, undefined);
+    return enqueueLoreCallSpy.mock.lastCall?.[2]?.priority;
+  };
+
+  it("queues only Branch Explorer walks of other branches as background", async () => {
+    awaitLoreInvokeMock.mockResolvedValue({ status: 0 });
+
+    expect(await priorityOf("other-branch", "branchExplorer")).toBe(
+      "background"
+    );
+    expect(await priorityOf(SELECTED_BRANCH, "branchExplorer")).toBe(
+      "foreground"
+    );
+    expect(await priorityOf("other-branch")).toBe("foreground");
+  });
+
+  it("leaves the queue without invoking Lore when aborted while queued", async () => {
+    const scope = "/repo-full";
+    let release: (() => void) | undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const actual = await vi.importActual<typeof LoreQueueModule>(
+      "@renderer/utils/loreQueue"
+    );
+    const reads = Array.from(
+      { length: actual.MAX_CONCURRENT_PER_SCOPE },
+      (_, i) => actual.enqueueLoreCall(`held-read:${i}`, () => held, { scope })
+    );
+    awaitLoreInvokeMock.mockResolvedValue({ status: 0 });
+    runCounter++;
+    const getState = vi.fn().mockReturnValue({
+      revisions: { list: {}, selectedRevisionsBranchId: null },
+      branches: { selectedBranchId: SELECTED_BRANCH },
+    });
+
+    const walk = loreRevisionHistory({
+      repositoryId: `repo-${runCounter}`,
+      branch: "other-branch",
+      path: scope,
+      force: true,
+    })(vi.fn(), getState, undefined);
+    await Promise.resolve();
+    walk.abort();
+    const result = await walk;
+
+    expect(result.meta.requestStatus).toBe("rejected");
+    release?.();
+    await Promise.all(reads);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(awaitLoreInvokeMock).not.toHaveBeenCalled();
   });
 });

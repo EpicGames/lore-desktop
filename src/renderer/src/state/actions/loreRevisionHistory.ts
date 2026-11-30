@@ -235,7 +235,19 @@ export const loreRevisionHistory = createAsyncThunk<
             ? { status: 0 }
             : Promise.reject(err)
         ),
-      { minIntervalMs: 30_000, force }
+      {
+        minIntervalMs: 30_000,
+        force,
+        scope: path,
+        signal: controller.signal,
+        // Branch Explorer walks every branch; only the current one is what the
+        // user is looking at.
+        priority:
+          surface === "branchExplorer" &&
+          branchKey !== state.branches.selectedBranchId
+            ? "background"
+            : "foreground",
+      }
     );
     completed = true;
   } catch (err) {

@@ -44,6 +44,6 @@ export const loreResolveCurrentUser = createAsyncThunk<
       });
       return user;
     },
-    { minIntervalMs: 60_000 }
+    { minIntervalMs: 60_000, scope: path }
   )
 );

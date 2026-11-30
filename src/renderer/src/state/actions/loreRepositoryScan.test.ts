@@ -2,6 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 import { LoreEventTag } from "@lore-vcs/sdk/types/enums";
+import {
+  enqueueLoreCall,
+  MAX_CONCURRENT_PER_SCOPE,
+} from "@renderer/utils/loreQueue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { loreRepositoryScan } from "./loreRepositoryScan";
@@ -211,6 +215,26 @@ describe("loreRepositoryScan cancellation", () => {
     expect(awaitLoreInvokeMock.mock.calls[0][0].args.commandId).toBe(
       action.meta.requestId
     );
+  });
+
+  it("starts while the repository's queue slots are all taken, so its id is known to cancel", async () => {
+    const repositoryPath = "/repo-busy";
+    let release: (() => void) | undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const reads = Array.from({ length: MAX_CONCURRENT_PER_SCOPE }, (_, i) =>
+      enqueueLoreCall(`busy-read:${i}`, () => held, { scope: repositoryPath })
+    );
+    resolveWith([]);
+
+    const scan = start(repositoryPath);
+    await Promise.resolve();
+
+    expect(awaitLoreInvokeMock).toHaveBeenCalledTimes(1);
+
+    release?.();
+    await Promise.all([scan, ...reads]);
   });
 
   it("does not fire loreCancel when the scan completes normally", async () => {
