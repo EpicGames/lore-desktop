@@ -222,6 +222,9 @@ export default defineConfig({
       // renderer (`useMemo` of null). Covers icons too — plugins reach them
       // through this barrel, leaving no icon subpaths to discover lazily.
       include: ["@epicgames/eds-react"],
+      // Vite's default pre-bundle targets (chrome87, edge88, …) are older than
+      // esbuild 0.28 can lower destructuring to; match the renderer build target.
+      esbuildOptions: { target: CHROME_TARGET },
     },
   },
 });
