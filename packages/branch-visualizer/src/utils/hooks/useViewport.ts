@@ -61,7 +61,7 @@ export interface IFitToViewportOptions {
 }
 
 export interface IUseViewportCallbacks {
-  onInteractionStart?: () => void;
+  onInteractionStart?: (userInitiated: boolean) => void;
   shouldIgnoreEvent?: (event: Event) => boolean;
 }
 
@@ -83,7 +83,7 @@ export const useViewport = (
   callbacksRef.current = callbacks; // latest ref pattern
   const rmbZoomActiveRef = useRef(false);
   const panFrameRef = useRef<number | null>(null);
-  const settlePanRef = useRef<(() => void) | null>(null);
+  const settlePanRef = useRef<((completed?: boolean) => void) | null>(null);
   const cancelPan = useCallback(() => {
     if (panFrameRef.current !== null) {
       cancelAnimationFrame(panFrameRef.current);
@@ -178,7 +178,7 @@ export const useViewport = (
               target: src.target,
             };
           }
-          callbacksRef.current?.onInteractionStart?.();
+          callbacksRef.current?.onInteractionStart?.(Boolean(src));
         })
         .on("end", (e: D3ZoomEvent<HTMLDivElement, unknown>) => {
           const src = e.sourceEvent as Event | undefined;
@@ -312,10 +312,13 @@ export const useViewport = (
   }, [containerRef]);
 
   const fitToViewport = useCallback(
-    (point: IFocusPoint, options?: IFitToViewportOptions): Promise<void> => {
+    (
+      point: IFocusPoint | null,
+      options?: IFitToViewportOptions
+    ): Promise<boolean> => {
       cancelPan();
       if (!containerRef.current || !point) {
-        return Promise.resolve();
+        return Promise.resolve(true);
       }
 
       const { width: containerWidth, height: containerHeight } =
@@ -328,7 +331,7 @@ export const useViewport = (
       const transformY = containerHeight / 2 - point.y * targetScale;
 
       if (!Number.isFinite(transformX) || !Number.isFinite(transformY)) {
-        return Promise.resolve();
+        return Promise.resolve(true);
       }
 
       const transform = zoomIdentity
@@ -336,10 +339,10 @@ export const useViewport = (
         .scale(targetScale);
 
       const selection = select(container);
-      return new Promise<void>((resolve) => {
+      return new Promise<boolean>((resolve) => {
         selection.call((sel) => {
           if (!zoomRef.current) {
-            resolve();
+            resolve(true);
             return;
           }
           const minZoom = calculateMinZoom(
@@ -353,13 +356,13 @@ export const useViewport = (
           setZoomExtent({ min: minZoom, max: maxZoom });
           if (!options?.animate) {
             zoomRef.current.transform(sel, transform);
-            resolve();
+            resolve(true);
             return;
           }
-          const settle = () => {
+          const settle = (completed = false) => {
             panFrameRef.current = null;
             settlePanRef.current = null;
-            resolve();
+            resolve(completed);
           };
           settlePanRef.current = settle;
           const startTime = performance.now();
@@ -373,7 +376,7 @@ export const useViewport = (
             const eased = t < 0.5 ? 4 * t ** 3 : 1 - (-2 * t + 2) ** 3 / 2;
             if (t >= 1) {
               zoomBehavior.transform(sel, transform);
-              settle();
+              settle(true);
               return;
             }
             zoomBehavior.transform(

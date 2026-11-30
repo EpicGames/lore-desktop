@@ -9,10 +9,8 @@ import {
   unlistedBranchResolveRequested,
 } from "../../actions/branchList";
 import { selectKnownBranchById } from "../../selectors/selectBranches";
-import { selectCurrentBranchRevisionsLoaded } from "../../selectors/selectCurrentBranchRevisionsLoaded";
-import { selectRevisionsById } from "../../selectors/selectRevisions";
 import { revealArchivedBranches } from "../../slices/branchesSlice";
-import { setFocusTarget, setPendingFocus } from "../../slices/revisionsSlice";
+import { focusRequested } from "../../slices/revisionsSlice";
 import { isLocalOnlyMode } from "../localOnlyBranchInfo";
 
 import type { PlatformEventHandler } from "./types";
@@ -23,29 +21,19 @@ const handleFocusRevisionImpl: PlatformEventHandler = (event, storeApi) => {
   if (platformEvent.tagName !== PlatformEventTag.FOCUS_REVISION) return;
 
   const state = storeApi.getState();
-  const currentBranchLoaded = selectCurrentBranchRevisionsLoaded(state);
-  if (!currentBranchLoaded) {
-    return;
-  }
 
   const { branchId, revisionId } = platformEvent.data;
   if (!branchId || branchId.trim() === "") {
     console.warn("[FocusRevision] Invalid branchId: empty or whitespace");
     return;
   }
-  if (!revisionId || revisionId.trim() === "") {
-    console.warn("[FocusRevision] Invalid revisionId: empty or whitespace");
-    return;
-  }
 
-  const revisionsById = selectRevisionsById(state);
-  const revision = revisionsById[revisionId];
-
-  if (revision) {
-    storeApi.dispatch(setFocusTarget({ revisionId, branchId }));
-  } else {
-    storeApi.dispatch(setPendingFocus({ revisionId, branchId }));
-  }
+  storeApi.dispatch(
+    focusRequested({
+      branchId,
+      revisionId: revisionId?.trim() ? revisionId : null,
+    })
+  );
 
   if (isLocalOnlyMode(state)) {
     if (state.branchesSlice.archivedBranches[branchId]) {

@@ -87,19 +87,19 @@ import {
 } from "../slices/branchesSlice";
 import {
   branchLaneSelected,
+  focusRequestDropped,
   branchRefreshFailed,
-  clearPendingFocus,
+  clearSelectedRevision,
   loreRevisionHistoryBatch,
   parentFetchSettled,
   parentFetchStarted,
   revisionsForBranchLoaded,
   setCurrentCutoffDate,
   setCurrentRevision,
-  setFocusTarget,
   setInitialTimeSpan,
-  setPendingFocus,
   setGraphVisibility,
   setProgressiveLoadStatus,
+  setSelection,
 } from "../slices/revisionsSlice";
 import { loreUserInfoEntry, setCurrentUserId } from "../slices/usersSlice";
 
@@ -142,8 +142,6 @@ const batchedRevisionEntries: {
 
 let currentUserCommandId: string;
 let currentRevisionCommandId: string | null = null;
-let pendingFocusTimeoutId: ReturnType<typeof setTimeout> | null = null;
-const PENDING_FOCUS_TIMEOUT = 5000;
 
 // Tracks in-flight BRANCH_INFO requests
 const pendingBranchInfoRequests: Set<string> = new Set();
@@ -1210,58 +1208,13 @@ export const createIPCMiddleware =
     return (next) => async (action) => {
       next(action);
 
-      if (setPendingFocus.match(action)) {
-        if (pendingFocusTimeoutId !== null) {
-          clearTimeout(pendingFocusTimeoutId);
-        }
-
-        pendingFocusTimeoutId = setTimeout(() => {
-          const state = storeApi.getState();
-          const { pendingFocus } = state.revisionsSlice;
-          if (pendingFocus !== null) {
-            console.warn(
-              `[IpcMiddleware] Pending focus timeout: revisionId=${pendingFocus.revisionId} after ${PENDING_FOCUS_TIMEOUT}ms`
-            );
-            storeApi.dispatch(clearPendingFocus());
-          }
-          pendingFocusTimeoutId = null;
-        }, PENDING_FOCUS_TIMEOUT);
-      }
-
-      // A queued trailing focus would otherwise land after the click and pan
-      // back to the older branch.
-      if (branchLaneSelected.match(action)) {
+      if (
+        setSelection.match(action) ||
+        clearSelectedRevision.match(action) ||
+        branchLaneSelected.match(action) ||
+        (focusRequestDropped.match(action) && action.payload === undefined)
+      ) {
         handleFocusRevision.cancel();
-      }
-
-      if (clearPendingFocus.match(action) || branchLaneSelected.match(action)) {
-        if (pendingFocusTimeoutId !== null) {
-          clearTimeout(pendingFocusTimeoutId);
-          pendingFocusTimeoutId = null;
-        }
-      }
-
-      if (loreRevisionHistoryBatch.match(action)) {
-        // Check if we need to focus on one of the new revisions
-        const state = storeApi.getState();
-        const { pendingFocus } = state.revisionsSlice;
-
-        if (pendingFocus) {
-          const batch = action.payload.entries;
-          const matchingRevision = batch.find(
-            (entry) => entry.event.revision === pendingFocus.revisionId
-          );
-
-          if (matchingRevision) {
-            storeApi.dispatch(
-              setFocusTarget({
-                revisionId: pendingFocus.revisionId,
-                branchId: pendingFocus.branchId,
-              })
-            );
-            storeApi.dispatch(clearPendingFocus());
-          }
-        }
       }
 
       if (deleteBranch.match(action)) {

@@ -8,6 +8,7 @@ export interface IBranchStateController {
   unregister(branchId: string, layer: TBranchLayer, el: Element): void;
   setSelected(branchId: string | null): void;
   pulse(branchId: string): void;
+  clearPulse(): void;
 }
 
 type TLayerElements = Record<TBranchLayer, Element[]>;
@@ -25,6 +26,7 @@ export const createBranchStateController = (): IBranchStateController => {
   let selected: string | null = null;
   let pulsing: string | null = null;
   let pulseTimeout: ReturnType<typeof setTimeout> | null = null;
+  let pendingPulse: { branchId: string } | null = null;
 
   const forEachElement = (branchId: string, apply: (el: Element) => void) => {
     const layers = elementsByBranch[branchId];
@@ -50,10 +52,17 @@ export const createBranchStateController = (): IBranchStateController => {
       forEachElement(pulsing, (el) => el.removeAttribute("data-pulse"));
     }
     pulsing = null;
+    pendingPulse = null;
   };
+
+  const hasElements = (branchId: string) =>
+    Object.values(elementsByBranch[branchId] ?? emptyLayers()).some(
+      (layer) => layer.length > 0
+    );
 
   const pulse = (branchId: string) => {
     clearPulse();
+    if (!hasElements(branchId)) pendingPulse = { branchId };
     forEachElement(branchId, (el) => el.getBoundingClientRect());
     pulsing = branchId;
     forEachElement(branchId, (el) => el.setAttribute("data-pulse", ""));
@@ -65,6 +74,12 @@ export const createBranchStateController = (): IBranchStateController => {
       const layers = (elementsByBranch[branchId] ??= emptyLayers());
       if (!layers[layer].includes(el)) layers[layer].push(el);
       if (selected === branchId) el.setAttribute("data-selected", "");
+      const pending = pendingPulse;
+      if (pending?.branchId === branchId) {
+        queueMicrotask(() => {
+          if (pendingPulse === pending) pulse(branchId);
+        });
+      }
     },
     unregister(branchId, layer, el) {
       const layers = elementsByBranch[branchId];
@@ -73,5 +88,6 @@ export const createBranchStateController = (): IBranchStateController => {
     },
     setSelected: writeSelected,
     pulse,
+    clearPulse,
   };
 };

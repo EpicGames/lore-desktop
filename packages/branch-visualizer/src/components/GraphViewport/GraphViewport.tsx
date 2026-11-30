@@ -3,7 +3,7 @@
 
 import { css } from "@emotion/react";
 import throttle from "lodash/throttle";
-import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { BranchStateControllerContext } from "./BranchStateControllerContext";
 import { Grid } from "./Grid";
@@ -31,7 +31,6 @@ import type {
 import type { IViewportDimensions, TGraphNode } from "../../types/types";
 import type {
   IFitToViewportOptions,
-  IFocusPoint,
   IGraphBounds,
   IUseViewportCallbacks,
 } from "../../utils/hooks/useViewport";
@@ -85,6 +84,16 @@ export const GraphViewport = memo(function GraphViewport({
 
   const svgRef = useRef<SVGSVGElement>(null);
   const [branchStateController] = useState(createBranchStateController);
+  const callbacksWithPulseStop = useMemo<IUseViewportCallbacks>(
+    () => ({
+      ...viewportCallbacks,
+      onInteractionStart: (userInitiated) => {
+        if (userInitiated) branchStateController.clearPulse();
+        viewportCallbacks?.onInteractionStart?.(userInitiated);
+      },
+    }),
+    [viewportCallbacks, branchStateController]
+  );
   const {
     viewport,
     settledScale,
@@ -95,7 +104,7 @@ export const GraphViewport = memo(function GraphViewport({
     zoomOut,
     canZoomIn,
     canZoomOut,
-  } = useViewport(svgRef, viewportCallbacks);
+  } = useViewport(svgRef, callbacksWithPulseStop);
   const setGraphBoundsWrapped = useCallback(
     (bounds: IGraphBounds) => {
       setGraphBounds(bounds);
@@ -103,16 +112,8 @@ export const GraphViewport = memo(function GraphViewport({
     [setGraphBounds]
   );
   const fitNodesInViewport = useCallback(
-    (node: TGraphNode | null, options?: IFitToViewportOptions) => {
-      if (!node) {
-        return Promise.resolve();
-      }
-      const focusPoint: IFocusPoint = {
-        x: node.x,
-        y: node.y,
-      };
-      return fitToViewport(focusPoint, options);
-    },
+    (node: TGraphNode | null, options?: IFitToViewportOptions) =>
+      fitToViewport(node && { x: node.x, y: node.y }, options),
     [fitToViewport]
   );
 

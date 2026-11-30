@@ -32,7 +32,12 @@ export type IRevisionData = LoreRevisionHistoryEntryEventData & {
   metadata: IRevisionMetadata;
 };
 
-export type FocusTarget = { revisionId: string; branchId: string };
+export type FocusRequest = {
+  seq: number;
+  branchId: string;
+  revisionId: string | null;
+  notify?: boolean;
+};
 
 export interface IInitialStateType {
   repositoryId: string | null;
@@ -61,12 +66,11 @@ export interface IInitialStateType {
   };
   currentRevision: string | null;
   rewound: boolean;
-  focusTarget: FocusTarget | null;
+  focusRequest: FocusRequest | null;
+  focusSeq: number;
   branchPulse: { branchId: string; seq: number } | null;
   selectedRevisionId: string | null;
   selectedBranchId: string | null;
-  pendingFocus: FocusTarget | null;
-  pendingFocusTimestamp: number | null;
   progressiveLoadStatus: "idle" | "loading";
   // Host-driven: false while the keep-alive page is hidden, so progressive
   // loading stands down instead of grinding behind a display:none graph.
@@ -101,12 +105,11 @@ const initialState: IInitialStateType = {
   parentRevisionsLoading: {},
   currentRevision: null,
   rewound: false,
-  focusTarget: null,
+  focusRequest: null,
+  focusSeq: 0,
   branchPulse: null,
   selectedRevisionId: null,
   selectedBranchId: null,
-  pendingFocus: null,
-  pendingFocusTimestamp: null,
   progressiveLoadStatus: "idle",
   graphVisible: true,
   currentCutoffDate: null,
@@ -282,24 +285,42 @@ const revisionsSlice = createSlice({
     setRewoundState: (state, action: PayloadAction<boolean>) => {
       state.rewound = action.payload;
     },
-    // Supersedes a parked focus: left in place, its revision arriving later
-    // would move the focus back to the older request.
-    setFocusTarget: (state, action: PayloadAction<FocusTarget>) => {
-      state.focusTarget = action.payload;
-      state.pendingFocus = null;
-      state.pendingFocusTimestamp = null;
+    focusRequested: (
+      state,
+      action: PayloadAction<{
+        branchId: string;
+        revisionId: string | null;
+        notify?: boolean;
+      }>
+    ) => {
+      state.focusSeq += 1;
+      state.focusRequest = { seq: state.focusSeq, ...action.payload };
     },
-    // A lane picked in the graph supersedes focus requests still in flight;
-    // the IPC middleware also cancels the throttled one. The focus target goes
-    // too: subscribers are notified once per frame, so one installed just
-    // before the click may not have rendered and would reselect and pan.
+    focusApplied: (
+      state,
+      action: PayloadAction<{
+        seq: number;
+        branchId: string;
+        revisionId: string | null;
+      }>
+    ) => {
+      const { seq, branchId, revisionId } = action.payload;
+      if (state.focusRequest?.seq !== seq) return;
+      state.selectedBranchId = branchId;
+      state.selectedRevisionId = revisionId;
+      state.focusRequest = null;
+    },
+    focusRequestDropped: (state, action: PayloadAction<number | undefined>) => {
+      if (
+        action.payload !== undefined &&
+        state.focusRequest?.seq !== action.payload
+      ) {
+        return;
+      }
+      state.focusRequest = null;
+    },
     branchLaneSelected: (state, _action: PayloadAction<string>) => {
-      state.focusTarget = null;
-      state.pendingFocus = null;
-      state.pendingFocusTimestamp = null;
-    },
-    clearFocusTarget: (state) => {
-      state.focusTarget = null;
+      state.focusRequest = null;
     },
     clearBranchPulse: (state) => {
       state.branchPulse = null;
@@ -319,18 +340,12 @@ const revisionsSlice = createSlice({
     ) => {
       state.selectedBranchId = action.payload.branchId;
       state.selectedRevisionId = action.payload.revisionId;
+      state.focusRequest = null;
     },
     clearSelectedRevision: (state) => {
       state.selectedRevisionId = null;
       state.selectedBranchId = null;
-    },
-    setPendingFocus: (state, action: PayloadAction<FocusTarget>) => {
-      state.pendingFocus = action.payload;
-      state.pendingFocusTimestamp = Date.now();
-    },
-    clearPendingFocus: (state) => {
-      state.pendingFocus = null;
-      state.pendingFocusTimestamp = null;
+      state.focusRequest = null;
     },
     setProgressiveLoadStatus: (
       state,
@@ -454,16 +469,15 @@ export const {
   parentFetchSettled,
   setCurrentRevision,
   setRewoundState,
-  setFocusTarget,
+  focusRequested,
+  focusApplied,
+  focusRequestDropped,
   branchLaneSelected,
-  clearFocusTarget,
   pulseBranch,
   clearBranchPulse,
   setSelectedRevision,
   setSelection,
   clearSelectedRevision,
-  setPendingFocus,
-  clearPendingFocus,
   setProgressiveLoadStatus,
   setGraphVisibility,
   setCurrentCutoffDate,

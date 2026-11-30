@@ -16,14 +16,19 @@ import {
   loreBranchListEntry,
   visibleArchivedBranchesReceived,
 } from "../../state/slices/branchesSlice";
+import { setFilter } from "../../state/slices/filtersSlice";
 import {
   loreRevisionHistoryBatch,
   revisionsForBranchLoaded,
-  setFocusTarget,
-  setPendingFocus,
+  focusRequested,
 } from "../../state/slices/revisionsSlice";
+import {
+  loreUserInfoEntry,
+  setCurrentUserId,
+} from "../../state/slices/usersSlice";
 import { rootReducer } from "../../state/store";
 import { PlatformEventTag } from "../../types/platformEvents";
+import { BranchCategory } from "../../types/types";
 import { createBranchStateController } from "../../utils/graph/branchStateController";
 import { GraphLayoutProviderConnected } from "../GraphLayoutProviderConnected/GraphLayoutProviderConnected";
 import { BranchStateControllerContext } from "../GraphViewport/BranchStateControllerContext";
@@ -36,6 +41,7 @@ import type {
 } from "../../types/contextMenu";
 import type { IpcCallbackPayload } from "../../types/types";
 import type {
+  LoreAuthUserInfoEventData,
   LoreBranchListEntryEventData,
   LoreRevisionHistoryEntryEventData,
 } from "@lore-vcs/sdk/types/events";
@@ -118,22 +124,24 @@ const renderGraph = ({
   onSwitchBranchRequest,
   fitNodesInViewport = vi.fn(),
   store = makeStore(),
+  controller = createBranchStateController(),
+  viewport = { x: 400, y: 300, scale: 1 },
 }: {
   onBranchLabelClick?: BranchLabelClickHandler;
   onSwitchBranchRequest?: SwitchBranchRequestHandler;
   fitNodesInViewport?: ReturnType<typeof vi.fn>;
   store?: Store<RootState>;
+  controller?: ReturnType<typeof createBranchStateController>;
+  viewport?: { x: number; y: number; scale: number };
 }) =>
   render(
     <Provider store={store}>
-      <BranchStateControllerContext.Provider
-        value={createBranchStateController()}
-      >
+      <BranchStateControllerContext.Provider value={controller}>
         <GraphLayoutProviderConnected>
           <svg>
             <RevisionsGraphConnected
               viewportDimensions={{ width: 800, height: 600 }}
-              viewport={{ x: 400, y: 300, scale: 1 }}
+              viewport={viewport}
               fitNodesInViewport={fitNodesInViewport}
               setGraphBounds={vi.fn()}
               onMenuTrigger={() => null}
@@ -169,6 +177,15 @@ const selectedLanes = (container: HTMLElement) =>
     )
   );
 
+const pulsingBranches = (container: HTMLElement) =>
+  Array.from(
+    new Set(
+      Array.from(container.querySelectorAll("[data-pulse]")).map((el) =>
+        el.getAttribute("data-branch-id")
+      )
+    )
+  );
+
 describe("RevisionsGraphConnected label click", () => {
   beforeAll(() => {
     Object.defineProperty(SVGElement.prototype, "getComputedTextLength", {
@@ -194,6 +211,151 @@ describe("RevisionsGraphConnected label click", () => {
     expect(fitNodesInViewport).toHaveBeenCalledTimes(fitsBefore);
   });
 
+  it("a left-click on a label pulses the clicked branch without panning", () => {
+    const fitNodesInViewport = vi.fn();
+    const { container } = renderGraph({
+      onBranchLabelClick: vi.fn(),
+      fitNodesInViewport,
+    });
+    const fitsBefore = fitNodesInViewport.mock.calls.length;
+
+    fireEvent.click(labelHitTarget(container, "feature"), { button: 0 });
+
+    expect(pulsingBranches(container)).toEqual(["b3"]);
+    expect(fitNodesInViewport).toHaveBeenCalledTimes(fitsBefore);
+  });
+
+  it("pulses when the host only passes onSwitchBranchRequest", () => {
+    const { container } = renderGraph({ onSwitchBranchRequest: vi.fn() });
+
+    fireEvent.click(labelHitTarget(container, "feature"), { button: 0 });
+
+    expect(pulsingBranches(container)).toEqual(["b3"]);
+  });
+
+  it("does not pulse for a non-primary button", () => {
+    const { container } = renderGraph({ onBranchLabelClick: vi.fn() });
+
+    fireEvent.click(labelHitTarget(container, "feature"), { button: 1 });
+
+    expect(pulsingBranches(container)).toEqual([]);
+  });
+
+  it("does not pulse another user's personal branch", () => {
+    const store = makeStore();
+    store.dispatch(
+      setCurrentUserId({ id: "user-1" } as LoreAuthUserInfoEventData)
+    );
+    store.dispatch(
+      setFilter({
+        showAllPersonalBranches: true,
+        shownPersonalBranchOwners: [],
+      })
+    );
+    store.dispatch(
+      loreBranchListEntry(
+        branch({
+          id: "b4",
+          name: "personal-other",
+          category: BranchCategory.PERSONAL,
+          creator: "user-2",
+          latest: "p1",
+          stack: [{ branch: "b1", revision: "r1" }],
+          created: 1003,
+        })
+      )
+    );
+    store.dispatch(
+      loreUserInfoEntry({ id: "user-1", name: "User One" } as Parameters<
+        typeof loreUserInfoEntry
+      >[0])
+    );
+    store.dispatch(
+      loreRevisionHistoryBatch({ entries: [revision("p1", 4, "r1", "b4")] })
+    );
+    const { container } = renderGraph({
+      onBranchLabelClick: vi.fn(),
+      store,
+    });
+
+    const labelText = container.querySelector(
+      '[data-branch-id="b4"] .label text'
+    );
+    const hitTarget = labelText?.parentElement?.querySelector(":scope > rect");
+    if (!hitTarget) throw new Error("label for b4 not found");
+
+    fireEvent.click(hitTarget, { button: 0 });
+
+    expect(pulsingBranches(container)).toEqual([]);
+  });
+
+  it("a double-click requests the switch and leaves no pulse running", () => {
+    const onSwitchBranchRequest = vi.fn();
+    const { container } = renderGraph({
+      onBranchLabelClick: vi.fn(),
+      onSwitchBranchRequest,
+    });
+    const target = labelHitTarget(container, "feature");
+
+    fireEvent.click(target, { button: 0, detail: 1 });
+    fireEvent.click(target, { button: 0, detail: 2 });
+    expect(pulsingBranches(container)).toEqual(["b3"]);
+    fireEvent.doubleClick(target, { button: 0 });
+
+    expect(onSwitchBranchRequest).toHaveBeenCalledWith("b3");
+    expect(pulsingBranches(container)).toEqual([]);
+  });
+
+  it("a click during a focus pan cancels it, so only the clicked branch pulses", async () => {
+    const store = makeStore();
+    for (const branchId of ["b1", "b3"]) {
+      store.dispatch(
+        revisionsForBranchLoaded({
+          location: LoreBranchLocation.REMOTE,
+          branchId,
+        })
+      );
+    }
+    for (const location of [
+      LoreBranchLocation.LOCAL,
+      LoreBranchLocation.REMOTE,
+    ])
+      store.dispatch(loreBranchListEnd({ location } as never));
+    const settles: Array<(completed?: boolean) => void> = [];
+    const fitNodesInViewport = vi.fn(
+      () =>
+        new Promise<boolean | void>((resolve) => {
+          settles.push(resolve);
+        })
+    );
+    const controller = createBranchStateController();
+    const pulse = vi.spyOn(controller, "pulse");
+    const { container } = renderGraph({
+      onBranchLabelClick: vi.fn(),
+      fitNodesInViewport,
+      store,
+      controller,
+      viewport: { x: 1000, y: 300, scale: 1 },
+    });
+    fitNodesInViewport.mockClear();
+    settles.length = 0;
+
+    act(() => {
+      store.dispatch(focusRequested({ branchId: "b1", revisionId: null }));
+    });
+    expect(fitNodesInViewport).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "r2" }),
+      { animate: true }
+    );
+    fireEvent.click(labelHitTarget(container, "feature"), { button: 0 });
+    await act(async () => {
+      settles.forEach((settle) => settle(true));
+      await Promise.resolve();
+    });
+
+    expect(pulse.mock.calls.map(([id]) => id)).toEqual(["b3"]);
+  });
+
   it("selects a revealed archived branch's lane", () => {
     const onBranchLabelClick = vi.fn();
     const { container } = renderGraph({ onBranchLabelClick });
@@ -206,9 +368,9 @@ describe("RevisionsGraphConnected label click", () => {
     expect(selectedLanes(container)).toEqual(["b2"]);
   });
 
-  it("drops a parked focus, so it cannot move the selection back when its revision arrives", () => {
+  it("drops a waiting focus request, so it cannot move the selection back once it resolves", () => {
     const store = makeStore();
-    store.dispatch(setPendingFocus({ revisionId: "late", branchId: "b1" }));
+    store.dispatch(focusRequested({ revisionId: "late", branchId: "b1" }));
     const { container } = renderGraph({
       onBranchLabelClick: vi.fn(),
       store,
@@ -216,7 +378,7 @@ describe("RevisionsGraphConnected label click", () => {
 
     fireEvent.click(labelHitTarget(container, "feature"), { button: 0 });
 
-    expect(store.getState().revisionsSlice.pendingFocus).toBeNull();
+    expect(store.getState().revisionsSlice.focusRequest).toBeNull();
   });
 
   it("ignores a non-primary button", () => {
@@ -347,7 +509,7 @@ describe("RevisionsGraphConnected label click against a throttled focus", () => 
 
   // The real store notifies subscribers once per animation frame, so a focus
   // target can sit in state for a frame before the graph renders and consumes it.
-  it("a label click supersedes a focus target the graph has not rendered yet", () => {
+  it("a label click supersedes a focus request the graph has not rendered yet", () => {
     vi.useFakeTimers();
     const store = makeStore(
       configureStore({
@@ -366,7 +528,7 @@ describe("RevisionsGraphConnected label click against a throttled focus", () => 
       vi.runOnlyPendingTimers();
     });
 
-    store.dispatch(setFocusTarget({ revisionId: "r2", branchId: "b1" }));
+    store.dispatch(focusRequested({ revisionId: "r2", branchId: "b1" }));
     fireEvent.click(labelHitTarget(container, "feature"), { button: 0 });
     const fitsAfterClick = fitNodesInViewport.mock.calls.length;
     act(() => {
@@ -375,7 +537,7 @@ describe("RevisionsGraphConnected label click against a throttled focus", () => 
 
     expect(selectedLanes(container)).toEqual(["b3"]);
     expect(fitNodesInViewport).toHaveBeenCalledTimes(fitsAfterClick);
-    expect(store.getState().revisionsSlice.focusTarget).toBeNull();
+    expect(store.getState().revisionsSlice.focusRequest).toBeNull();
   });
 });
 

@@ -26,6 +26,13 @@ export const BranchStateControls = () => {
     );
   }, []);
 
+  const handleBranchFocus = useCallback(() => {
+    sendPlatformEvent(
+      correlationId(),
+      focusRevisionEventFor(getActiveFixture(), FOCUS_BRANCH_ID, "")
+    );
+  }, []);
+
   const handlePulse = useCallback(() => {
     dispatch(pulseBranch(FOCUS_BRANCH_ID));
   }, [dispatch]);
@@ -34,6 +41,9 @@ export const BranchStateControls = () => {
     <>
       <Button disabled={!canFocus} onClick={handleFocus}>
         Focus {FOCUS_BRANCH_ID}
+      </Button>
+      <Button disabled={!canFocus} onClick={handleBranchFocus}>
+        Focus branch {FOCUS_BRANCH_ID}
       </Button>
       <Button disabled={!canFocus} onClick={handlePulse}>
         Pulse {FOCUS_BRANCH_ID}

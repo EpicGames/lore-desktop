@@ -8,12 +8,14 @@ import { Provider } from "react-redux";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 
 import { RevisionsGraphConnected } from "./RevisionsGraphConnected";
+import { loreBranchListEnd } from "../../state/actions/branchList";
 import { loreBranchListEntry } from "../../state/slices/branchesSlice";
 import { setFilter } from "../../state/slices/filtersSlice";
 import {
   loreRevisionHistoryBatch,
   pulseBranch,
-  setFocusTarget,
+  focusRequested,
+  revisionsForBranchLoaded,
   setSelectedRevision,
 } from "../../state/slices/revisionsSlice";
 import {
@@ -74,7 +76,8 @@ const renderGraph = (
   controller = createBranchStateController(),
   fitNodesInViewport: (...args: unknown[]) => void | Promise<void> = vi.fn(),
   onRevisionSelected = vi.fn(),
-  onMenuTrigger: (() => null) | undefined = () => null
+  onMenuTrigger: (() => null) | undefined = () => null,
+  viewport = { x: 400, y: 300, scale: 1 }
 ) =>
   render(
     <Provider store={store}>
@@ -83,7 +86,7 @@ const renderGraph = (
           <svg>
             <RevisionsGraphConnected
               viewportDimensions={{ width: 800, height: 600 }}
-              viewport={{ x: 400, y: 300, scale: 1 }}
+              viewport={viewport}
               fitNodesInViewport={fitNodesInViewport}
               setGraphBounds={vi.fn()}
               onMenuTrigger={onMenuTrigger}
@@ -319,10 +322,26 @@ describe("RevisionsGraphConnected branch pulse", () => {
           settlePan = resolve;
         })
     );
-    renderGraph(store, controller, fitNodesInViewport);
+    store.dispatch(
+      revisionsForBranchLoaded({
+        location: LoreBranchLocation.REMOTE,
+        branchId: "b1",
+      })
+    );
+    for (const location of [
+      LoreBranchLocation.LOCAL,
+      LoreBranchLocation.REMOTE,
+    ]) {
+      store.dispatch(loreBranchListEnd({ location } as never));
+    }
+    renderGraph(store, controller, fitNodesInViewport, undefined, undefined, {
+      x: -100000,
+      y: 300,
+      scale: 1,
+    });
 
     act(() => {
-      store.dispatch(setFocusTarget({ revisionId: "r2", branchId: "b1" }));
+      store.dispatch(focusRequested({ revisionId: "r2", branchId: "b1" }));
       store.dispatch(pulseBranch("b1"));
     });
 

@@ -9,7 +9,7 @@ import { createMockStoreApi } from "./testUtils.test";
 import { PlatformEventTag } from "../../../types/platformEvents";
 import { branchInfoRequested } from "../../actions/branchList";
 import { revisionHistoryRequested } from "../../actions/revisionHistory";
-import { setFocusTarget, setPendingFocus } from "../../slices/revisionsSlice";
+import { focusRequested } from "../../slices/revisionsSlice";
 
 import type { PlatformEventHandler } from "./types";
 import type { PlatformEvent } from "../../../types/platformEvents";
@@ -26,11 +26,31 @@ const createFocusRevisionEvent = (
   revisionId: string
 ): PlatformEvent => ({
   tagName: PlatformEventTag.FOCUS_REVISION,
-  data: {
-    branchId,
-    revisionId,
-  },
+  data: { branchId, revisionId },
 });
+
+const listedBranch = (id: string) => ({
+  location: LoreBranchLocation.LOCAL,
+  id,
+  name: id,
+  category: "default",
+  latest: "abc123",
+  stack: [],
+  creator: "user-1",
+  created: 1700000000,
+  isCurrent: false,
+  archived: false,
+});
+
+const storeWithBranches = (ids: string[]) => {
+  const base = createMockStoreApi().getState();
+  return createMockStoreApi({
+    branchesSlice: {
+      ...base.branchesSlice,
+      list: { local: ids.map(listedBranch), remote: [] },
+    },
+  });
+};
 
 describe("handleFocusRevision", () => {
   const throttledHandler = handleFocusRevision as ThrottledHandler;
@@ -46,838 +66,107 @@ describe("handleFocusRevision", () => {
     vi.useRealTimers();
   });
 
-  it("Should return early when event tagName does not match FOCUS_REVISION", () => {
+  it("ignores an event with another tagName", () => {
     const storeApi = createMockStoreApi();
-    const wrongEvent = {
-      tagName: PlatformEventTag.BRANCH_CREATED,
-      data: { branchId: "branch-1" },
-    };
 
-    handleFocusRevision(wrongEvent, storeApi);
+    handleFocusRevision(
+      {
+        tagName: PlatformEventTag.BRANCH_CREATED,
+        data: { branchId: "branch-1" },
+      },
+      storeApi
+    );
 
     expect(storeApi.dispatch).not.toHaveBeenCalled();
   });
 
-  it("Should return early when the current branch's revisions are not loaded", () => {
-    const storeApi = createMockStoreApi({
-      branchesSlice: {
-        list: { local: [], remote: [] },
-        currentBranchId: "branch-1",
-        archivedBranches: {},
-        revealedArchivedBranchIds: [],
-        pendingVisibleArchivedBranchIds: [],
-        hiddenArchivedParents: {},
-        layoutAnchorNodeId: null,
-      },
-      revisionsSlice: {
-        repositoryId: null,
-        list: {
-          local: {},
-          remote: {},
-        },
-        revisionsLoaded: {
-          local: {
-            "branch-1": false,
-          },
-          remote: {},
-        },
-        parentRevisionsLoading: {},
-        currentRevision: null,
-        rewound: false,
-        focusTarget: null,
-        branchPulse: null,
-        selectedRevisionId: null,
-        selectedBranchId: null,
-        pendingFocus: null,
-        pendingFocusTimestamp: null,
-        progressiveLoadStatus: "idle",
-        graphVisible: true,
-        currentCutoffDate: null,
-        initialTimeSpan: null,
-        parentResolutionRevisions: {},
-        branchListEndedLocations: { local: true, remote: true },
-        remoteArchiveDetectionPending: {},
-        branchRefreshPending: {},
-        branchRefreshTotal: 0,
-        parentFetchPending: {},
-        parentFetchTotal: 0,
-      },
-    });
+  it.each(["", "   "])("warns and ignores branchId %j", (branchId) => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const storeApi = createMockStoreApi();
 
-    const event = createFocusRevisionEvent("branch-1", "rev-1");
-
-    handleFocusRevision(event, storeApi);
+    handleFocusRevision(createFocusRevisionEvent(branchId, "rev-1"), storeApi);
 
     expect(storeApi.dispatch).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledTimes(1);
   });
 
-  it("Should dispatch setFocusTarget for the current branch while other branches are still loading", () => {
-    const storeApi = createMockStoreApi({
-      branchesSlice: {
-        list: {
-          local: [
-            {
-              location: LoreBranchLocation.LOCAL,
-              id: "branch-1",
-              name: "main",
-              category: "default",
-              latest: "abc123",
-              stack: [],
-              creator: "user-1",
-              created: 1700000000,
-              isCurrent: true,
-              archived: false,
-            },
-          ],
-          remote: [],
-        },
-        currentBranchId: "branch-1",
-        archivedBranches: {},
-        revealedArchivedBranchIds: [],
-        pendingVisibleArchivedBranchIds: [],
-        hiddenArchivedParents: {},
-        layoutAnchorNodeId: null,
-      },
-      revisionsSlice: {
-        repositoryId: null,
-        list: {
-          local: {
-            "branch-1": {
-              "rev-1": {
-                revision: "rev-1",
-                revisionNumber: 1,
-                parent: ["", ""],
-                metadata: {
-                  timestamp: 1700000000,
-                  message: "test",
-                  branch: "branch-1",
-                  "merged-by": "",
-                  "created-by": "user-1",
-                  "committed-by": "user-1",
-                  "reviewed-by": "",
-                  "change-request": "",
-                  "status-checks": "",
-                },
-              },
-            },
-          },
-          remote: {},
-        },
-        revisionsLoaded: {
-          local: { "branch-1": true, "branch-2": false },
-          remote: {},
-        },
-        parentRevisionsLoading: {},
-        currentRevision: null,
-        rewound: false,
-        focusTarget: null,
-        branchPulse: null,
-        selectedRevisionId: null,
-        selectedBranchId: null,
-        pendingFocus: null,
-        pendingFocusTimestamp: null,
-        progressiveLoadStatus: "idle",
-        graphVisible: true,
-        currentCutoffDate: null,
-        initialTimeSpan: null,
-        parentResolutionRevisions: {},
-        branchListEndedLocations: { local: true, remote: true },
-        remoteArchiveDetectionPending: {},
-        branchRefreshPending: {},
-        branchRefreshTotal: 0,
-        parentFetchPending: {},
-        parentFetchTotal: 0,
-      },
-    });
+  it("queues a request even before the current branch is loaded", () => {
+    const storeApi = storeWithBranches(["branch-1"]);
 
-    const event = createFocusRevisionEvent("branch-1", "rev-1");
-
-    handleFocusRevision(event, storeApi);
+    handleFocusRevision(
+      createFocusRevisionEvent("branch-1", "rev-1"),
+      storeApi
+    );
 
     expect(storeApi.dispatch).toHaveBeenCalledWith(
-      setFocusTarget({ revisionId: "rev-1", branchId: "branch-1" })
+      focusRequested({
+        branchId: "branch-1",
+        revisionId: "rev-1",
+      })
     );
   });
 
-  it("Should return early when no branches have loaded revisions", () => {
-    const storeApi = createMockStoreApi({
-      revisionsSlice: {
-        repositoryId: null,
-        list: {
-          local: {},
-          remote: {},
-        },
-        revisionsLoaded: {
-          local: {},
-          remote: {},
-        },
-        parentRevisionsLoading: {},
-        currentRevision: null,
-        rewound: false,
-        focusTarget: null,
-        branchPulse: null,
-        selectedRevisionId: null,
-        selectedBranchId: null,
-        pendingFocus: null,
-        pendingFocusTimestamp: null,
-        progressiveLoadStatus: "idle",
-        graphVisible: true,
-        currentCutoffDate: null,
-        initialTimeSpan: null,
-        parentResolutionRevisions: {},
-        branchListEndedLocations: { local: true, remote: true },
-        remoteArchiveDetectionPending: {},
-        branchRefreshPending: {},
-        branchRefreshTotal: 0,
-        parentFetchPending: {},
-        parentFetchTotal: 0,
-      },
-    });
+  it.each(["", "  "])(
+    "turns revisionId %j into a branch-only request without a warning",
+    (revisionId) => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const storeApi = storeWithBranches(["branch-1"]);
 
-    const event = createFocusRevisionEvent("branch-1", "rev-1");
+      handleFocusRevision(
+        createFocusRevisionEvent("branch-1", revisionId),
+        storeApi
+      );
 
-    handleFocusRevision(event, storeApi);
+      expect(storeApi.dispatch).toHaveBeenCalledWith(
+        focusRequested({ branchId: "branch-1", revisionId: null })
+      );
+      expect(warn).not.toHaveBeenCalled();
+    }
+  );
 
-    expect(storeApi.dispatch).not.toHaveBeenCalled();
-  });
+  it("requests branch info for an unknown branch and never requests history", () => {
+    const storeApi = createMockStoreApi();
 
-  it("Should return early and warn when branchId is empty", () => {
-    const consoleWarnSpy = vi
-      .spyOn(console, "warn")
-      .mockImplementation(() => {});
-
-    const storeApi = createMockStoreApi({
-      revisionsSlice: {
-        repositoryId: null,
-        list: { local: {}, remote: {} },
-        revisionsLoaded: { local: { "branch-1": true }, remote: {} },
-        parentRevisionsLoading: {},
-        currentRevision: null,
-        rewound: false,
-        focusTarget: null,
-        branchPulse: null,
-        selectedRevisionId: null,
-        selectedBranchId: null,
-        pendingFocus: null,
-        pendingFocusTimestamp: null,
-        progressiveLoadStatus: "idle",
-        graphVisible: true,
-        currentCutoffDate: null,
-        initialTimeSpan: null,
-        parentResolutionRevisions: {},
-        branchListEndedLocations: { local: true, remote: true },
-        remoteArchiveDetectionPending: {},
-        branchRefreshPending: {},
-        branchRefreshTotal: 0,
-        parentFetchPending: {},
-        parentFetchTotal: 0,
-      },
-    });
-    const event = createFocusRevisionEvent("", "rev-1");
-
-    handleFocusRevision(event, storeApi);
-
-    expect(storeApi.dispatch).not.toHaveBeenCalled();
-    expect(consoleWarnSpy).toHaveBeenCalledWith(
-      "[FocusRevision] Invalid branchId: empty or whitespace"
+    handleFocusRevision(
+      createFocusRevisionEvent("branch-x", "rev-1"),
+      storeApi
     );
-
-    consoleWarnSpy.mockRestore();
-  });
-
-  it("Should return early and warn when branchId is whitespace", () => {
-    const consoleWarnSpy = vi
-      .spyOn(console, "warn")
-      .mockImplementation(() => {});
-
-    const storeApi = createMockStoreApi({
-      revisionsSlice: {
-        repositoryId: null,
-        list: { local: {}, remote: {} },
-        revisionsLoaded: { local: { "branch-1": true }, remote: {} },
-        parentRevisionsLoading: {},
-        currentRevision: null,
-        rewound: false,
-        focusTarget: null,
-        branchPulse: null,
-        selectedRevisionId: null,
-        selectedBranchId: null,
-        pendingFocus: null,
-        pendingFocusTimestamp: null,
-        progressiveLoadStatus: "idle",
-        graphVisible: true,
-        currentCutoffDate: null,
-        initialTimeSpan: null,
-        parentResolutionRevisions: {},
-        branchListEndedLocations: { local: true, remote: true },
-        remoteArchiveDetectionPending: {},
-        branchRefreshPending: {},
-        branchRefreshTotal: 0,
-        parentFetchPending: {},
-        parentFetchTotal: 0,
-      },
-    });
-    const event = createFocusRevisionEvent("   ", "rev-1");
-
-    handleFocusRevision(event, storeApi);
-
-    expect(storeApi.dispatch).not.toHaveBeenCalled();
-    expect(consoleWarnSpy).toHaveBeenCalledWith(
-      "[FocusRevision] Invalid branchId: empty or whitespace"
-    );
-
-    consoleWarnSpy.mockRestore();
-  });
-
-  it("Should return early and warn when revisionId is empty", () => {
-    const consoleWarnSpy = vi
-      .spyOn(console, "warn")
-      .mockImplementation(() => {});
-
-    const storeApi = createMockStoreApi({
-      revisionsSlice: {
-        repositoryId: null,
-        list: { local: {}, remote: {} },
-        revisionsLoaded: { local: { "branch-1": true }, remote: {} },
-        parentRevisionsLoading: {},
-        currentRevision: null,
-        rewound: false,
-        focusTarget: null,
-        branchPulse: null,
-        selectedRevisionId: null,
-        selectedBranchId: null,
-        pendingFocus: null,
-        pendingFocusTimestamp: null,
-        progressiveLoadStatus: "idle",
-        graphVisible: true,
-        currentCutoffDate: null,
-        initialTimeSpan: null,
-        parentResolutionRevisions: {},
-        branchListEndedLocations: { local: true, remote: true },
-        remoteArchiveDetectionPending: {},
-        branchRefreshPending: {},
-        branchRefreshTotal: 0,
-        parentFetchPending: {},
-        parentFetchTotal: 0,
-      },
-    });
-    const event = createFocusRevisionEvent("branch-1", "");
-
-    handleFocusRevision(event, storeApi);
-
-    expect(storeApi.dispatch).not.toHaveBeenCalled();
-    expect(consoleWarnSpy).toHaveBeenCalledWith(
-      "[FocusRevision] Invalid revisionId: empty or whitespace"
-    );
-
-    consoleWarnSpy.mockRestore();
-  });
-
-  it("Should return early and warn when revisionId is whitespace", () => {
-    const consoleWarnSpy = vi
-      .spyOn(console, "warn")
-      .mockImplementation(() => {});
-
-    const storeApi = createMockStoreApi({
-      revisionsSlice: {
-        repositoryId: null,
-        list: { local: {}, remote: {} },
-        revisionsLoaded: { local: { "branch-1": true }, remote: {} },
-        parentRevisionsLoading: {},
-        currentRevision: null,
-        rewound: false,
-        focusTarget: null,
-        branchPulse: null,
-        selectedRevisionId: null,
-        selectedBranchId: null,
-        pendingFocus: null,
-        pendingFocusTimestamp: null,
-        progressiveLoadStatus: "idle",
-        graphVisible: true,
-        currentCutoffDate: null,
-        initialTimeSpan: null,
-        parentResolutionRevisions: {},
-        branchListEndedLocations: { local: true, remote: true },
-        remoteArchiveDetectionPending: {},
-        branchRefreshPending: {},
-        branchRefreshTotal: 0,
-        parentFetchPending: {},
-        parentFetchTotal: 0,
-      },
-    });
-    const event = createFocusRevisionEvent("branch-1", "   ");
-
-    handleFocusRevision(event, storeApi);
-
-    expect(storeApi.dispatch).not.toHaveBeenCalled();
-    expect(consoleWarnSpy).toHaveBeenCalledWith(
-      "[FocusRevision] Invalid revisionId: empty or whitespace"
-    );
-
-    consoleWarnSpy.mockRestore();
-  });
-
-  it("Should dispatch setFocusTarget when revision exists", () => {
-    const storeApi = createMockStoreApi({
-      branchesSlice: {
-        list: {
-          local: [
-            {
-              location: LoreBranchLocation.LOCAL,
-              id: "branch-1",
-              name: "main",
-              category: "default",
-              latest: "abc123",
-              stack: [],
-              creator: "user-1",
-              created: 1700000000,
-              isCurrent: false,
-              archived: false,
-            },
-          ],
-          remote: [],
-        },
-        currentBranchId: null,
-        archivedBranches: {},
-        revealedArchivedBranchIds: [],
-        pendingVisibleArchivedBranchIds: [],
-        hiddenArchivedParents: {},
-        layoutAnchorNodeId: null,
-      },
-      revisionsSlice: {
-        repositoryId: null,
-        list: {
-          local: {
-            "branch-1": {
-              "rev-1": {
-                revision: "rev-1",
-                revisionNumber: 1,
-                parent: ["", ""],
-                metadata: {
-                  timestamp: 1700000000,
-                  message: "test",
-                  branch: "branch-1",
-                  "merged-by": "",
-                  "created-by": "user-1",
-                  "committed-by": "user-1",
-                  "reviewed-by": "",
-                  "change-request": "",
-                  "status-checks": "",
-                },
-              },
-            },
-          },
-          remote: {},
-        },
-        revisionsLoaded: {
-          local: {
-            "branch-1": true,
-          },
-          remote: {},
-        },
-        parentRevisionsLoading: {},
-        currentRevision: null,
-        rewound: false,
-        focusTarget: null,
-        branchPulse: null,
-        selectedRevisionId: null,
-        selectedBranchId: null,
-        pendingFocus: null,
-        pendingFocusTimestamp: null,
-        progressiveLoadStatus: "idle",
-        graphVisible: true,
-        currentCutoffDate: null,
-        initialTimeSpan: null,
-        parentResolutionRevisions: {},
-        branchListEndedLocations: { local: true, remote: true },
-        remoteArchiveDetectionPending: {},
-        branchRefreshPending: {},
-        branchRefreshTotal: 0,
-        parentFetchPending: {},
-        parentFetchTotal: 0,
-      },
-    });
-
-    const event = createFocusRevisionEvent("branch-1", "rev-1");
-
-    handleFocusRevision(event, storeApi);
 
     expect(storeApi.dispatch).toHaveBeenCalledWith(
-      setFocusTarget({ revisionId: "rev-1", branchId: "branch-1" })
+      branchInfoRequested("branch-x")
     );
-  });
-
-  it("Should arm pending focus without requesting history when the revision is not loaded", () => {
-    const storeApi = createMockStoreApi({
-      branchesSlice: {
-        list: {
-          local: [
-            {
-              location: LoreBranchLocation.LOCAL,
-              id: "branch-1",
-              name: "main",
-              category: "default",
-              latest: "abc123",
-              stack: [],
-              creator: "user-1",
-              created: 1700000000,
-              isCurrent: false,
-              archived: false,
-            },
-          ],
-          remote: [],
-        },
-        currentBranchId: null,
-        archivedBranches: {},
-        revealedArchivedBranchIds: [],
-        pendingVisibleArchivedBranchIds: [],
-        hiddenArchivedParents: {},
-        layoutAnchorNodeId: null,
-      },
-      revisionsSlice: {
-        repositoryId: null,
-        list: { local: {}, remote: {} },
-        revisionsLoaded: { local: { "branch-1": true }, remote: {} },
-        parentRevisionsLoading: {},
-        currentRevision: null,
-        rewound: false,
-        focusTarget: null,
-        branchPulse: null,
-        selectedRevisionId: null,
-        selectedBranchId: null,
-        pendingFocus: null,
-        pendingFocusTimestamp: null,
-        progressiveLoadStatus: "idle",
-        graphVisible: true,
-        currentCutoffDate: null,
-        initialTimeSpan: null,
-        parentResolutionRevisions: {},
-        branchListEndedLocations: { local: true, remote: true },
-        remoteArchiveDetectionPending: {},
-        branchRefreshPending: {},
-        branchRefreshTotal: 0,
-        parentFetchPending: {},
-        parentFetchTotal: 0,
-      },
-    });
-
-    const event = createFocusRevisionEvent("branch-1", "non-existent-rev");
-
-    handleFocusRevision(event, storeApi);
-
     expect(storeApi.dispatch).not.toHaveBeenCalledWith(
       expect.objectContaining({ type: revisionHistoryRequested.type })
     );
-    expect(storeApi.dispatch).toHaveBeenCalledWith(
-      setPendingFocus({ revisionId: "non-existent-rev", branchId: "branch-1" })
-    );
   });
 
-  it("Should dispatch branchInfoRequested when branch does not exist", () => {
-    const storeApi = createMockStoreApi({
-      revisionsSlice: {
-        repositoryId: null,
-        list: {
-          local: {
-            "branch-1": {
-              "rev-1": {
-                revision: "rev-1",
-                revisionNumber: 1,
-                parent: ["", ""],
-                metadata: {
-                  timestamp: 1700000000,
-                  message: "test",
-                  branch: "branch-1",
-                  "merged-by": "",
-                  "created-by": "user-1",
-                  "committed-by": "user-1",
-                  "reviewed-by": "",
-                  "change-request": "",
-                  "status-checks": "",
-                },
-              },
-            },
-          },
-          remote: {},
-        },
-        revisionsLoaded: {
-          local: {
-            "branch-1": true,
-          },
-          remote: {},
-        },
-        parentRevisionsLoading: {},
-        currentRevision: null,
-        rewound: false,
-        focusTarget: null,
-        branchPulse: null,
-        selectedRevisionId: null,
-        selectedBranchId: null,
-        pendingFocus: null,
-        pendingFocusTimestamp: null,
-        progressiveLoadStatus: "idle",
-        graphVisible: true,
-        currentCutoffDate: null,
-        initialTimeSpan: null,
-        parentResolutionRevisions: {},
-        branchListEndedLocations: { local: true, remote: true },
-        remoteArchiveDetectionPending: {},
-        branchRefreshPending: {},
-        branchRefreshTotal: 0,
-        parentFetchPending: {},
-        parentFetchTotal: 0,
-      },
-    });
+  it("does not request branch info for a listed branch", () => {
+    const storeApi = storeWithBranches(["branch-1"]);
 
-    const event = createFocusRevisionEvent("non-existent-branch", "rev-1");
-
-    handleFocusRevision(event, storeApi);
-
-    expect(storeApi.dispatch).toHaveBeenCalledWith(
-      branchInfoRequested("non-existent-branch")
+    handleFocusRevision(
+      createFocusRevisionEvent("branch-1", "rev-1"),
+      storeApi
     );
-  });
 
-  it("Should dispatch both setFocusTarget and branchInfoRequested when revision exists but branch does not", () => {
-    const storeApi = createMockStoreApi({
-      revisionsSlice: {
-        repositoryId: null,
-        list: {
-          local: {
-            "branch-1": {
-              "rev-1": {
-                revision: "rev-1",
-                revisionNumber: 1,
-                parent: ["", ""],
-                metadata: {
-                  timestamp: 1700000000,
-                  message: "test",
-                  branch: "branch-1",
-                  "merged-by": "",
-                  "created-by": "user-1",
-                  "committed-by": "user-1",
-                  "reviewed-by": "",
-                  "change-request": "",
-                  "status-checks": "",
-                },
-              },
-            },
-          },
-          remote: {},
-        },
-        revisionsLoaded: {
-          local: {
-            "branch-1": true,
-          },
-          remote: {},
-        },
-        parentRevisionsLoading: {},
-        currentRevision: null,
-        rewound: false,
-        focusTarget: null,
-        branchPulse: null,
-        selectedRevisionId: null,
-        selectedBranchId: null,
-        pendingFocus: null,
-        pendingFocusTimestamp: null,
-        progressiveLoadStatus: "idle",
-        graphVisible: true,
-        currentCutoffDate: null,
-        initialTimeSpan: null,
-        parentResolutionRevisions: {},
-        branchListEndedLocations: { local: true, remote: true },
-        remoteArchiveDetectionPending: {},
-        branchRefreshPending: {},
-        branchRefreshTotal: 0,
-        parentFetchPending: {},
-        parentFetchTotal: 0,
-      },
-    });
-
-    const event = createFocusRevisionEvent("non-existent-branch", "rev-1");
-
-    handleFocusRevision(event, storeApi);
-
-    expect(storeApi.dispatch).toHaveBeenCalledWith(
-      setFocusTarget({ revisionId: "rev-1", branchId: "non-existent-branch" })
-    );
-    expect(storeApi.dispatch).toHaveBeenCalledWith(
-      branchInfoRequested("non-existent-branch")
-    );
-  });
-
-  it("Should not dispatch branchInfoRequested when branch exists in remote list", () => {
-    const storeApi = createMockStoreApi({
-      branchesSlice: {
-        list: {
-          local: [],
-          remote: [
-            {
-              location: LoreBranchLocation.REMOTE,
-              id: "branch-1",
-              name: "main",
-              category: "default",
-              latest: "abc123",
-              stack: [],
-              creator: "user-1",
-              created: 1700000000,
-              isCurrent: false,
-              archived: false,
-            },
-          ],
-        },
-        currentBranchId: null,
-        archivedBranches: {},
-        revealedArchivedBranchIds: [],
-        pendingVisibleArchivedBranchIds: [],
-        hiddenArchivedParents: {},
-        layoutAnchorNodeId: null,
-      },
-      revisionsSlice: {
-        repositoryId: null,
-        list: {
-          local: {
-            "branch-1": {
-              "rev-1": {
-                revision: "rev-1",
-                revisionNumber: 1,
-                parent: ["", ""],
-                metadata: {
-                  timestamp: 1700000000,
-                  message: "test",
-                  branch: "branch-1",
-                  "merged-by": "",
-                  "created-by": "user-1",
-                  "committed-by": "user-1",
-                  "reviewed-by": "",
-                  "change-request": "",
-                  "status-checks": "",
-                },
-              },
-            },
-          },
-          remote: {},
-        },
-        revisionsLoaded: {
-          local: {
-            "branch-1": true,
-          },
-          remote: {},
-        },
-        parentRevisionsLoading: {},
-        currentRevision: null,
-        rewound: false,
-        focusTarget: null,
-        branchPulse: null,
-        selectedRevisionId: null,
-        selectedBranchId: null,
-        pendingFocus: null,
-        pendingFocusTimestamp: null,
-        progressiveLoadStatus: "idle",
-        graphVisible: true,
-        currentCutoffDate: null,
-        initialTimeSpan: null,
-        parentResolutionRevisions: {},
-        branchListEndedLocations: { local: true, remote: true },
-        remoteArchiveDetectionPending: {},
-        branchRefreshPending: {},
-        branchRefreshTotal: 0,
-        parentFetchPending: {},
-        parentFetchTotal: 0,
-      },
-    });
-
-    const event = createFocusRevisionEvent("branch-1", "rev-1");
-
-    handleFocusRevision(event, storeApi);
-
-    expect(storeApi.dispatch).toHaveBeenCalledWith(
-      setFocusTarget({ revisionId: "rev-1", branchId: "branch-1" })
-    );
     expect(storeApi.dispatch).not.toHaveBeenCalledWith(
       branchInfoRequested("branch-1")
     );
   });
 
-  it("Should not dispatch branchInfoRequested when the focused branch is archived", () => {
+  it("does not request branch info for an archived branch", () => {
+    const base = createMockStoreApi().getState();
     const storeApi = createMockStoreApi({
       branchesSlice: {
-        list: { local: [], remote: [] },
-        currentBranchId: null,
-        archivedBranches: {
-          "branch-1": {
-            location: LoreBranchLocation.REMOTE,
-            id: "branch-1",
-            name: "feature",
-            category: "default",
-            latest: "abc123",
-            stack: [],
-            creator: "user-1",
-            created: 1700000000,
-            isCurrent: false,
-            archived: false,
-          },
-        },
+        ...base.branchesSlice,
+        archivedBranches: { "branch-1": listedBranch("branch-1") },
         revealedArchivedBranchIds: ["branch-1"],
-        pendingVisibleArchivedBranchIds: [],
-        hiddenArchivedParents: {},
-        layoutAnchorNodeId: null,
-      },
-      revisionsSlice: {
-        repositoryId: null,
-        list: {
-          local: {
-            "branch-1": {
-              "rev-1": {
-                revision: "rev-1",
-                revisionNumber: 1,
-                parent: ["", ""],
-                metadata: {
-                  timestamp: 1700000000,
-                  message: "test",
-                  branch: "branch-1",
-                  "merged-by": "",
-                  "created-by": "user-1",
-                  "committed-by": "user-1",
-                  "reviewed-by": "",
-                  "change-request": "",
-                  "status-checks": "",
-                },
-              },
-            },
-          },
-          remote: {},
-        },
-        revisionsLoaded: {
-          local: { "branch-1": true },
-          remote: {},
-        },
-        parentRevisionsLoading: {},
-        currentRevision: null,
-        rewound: false,
-        focusTarget: null,
-        branchPulse: null,
-        selectedRevisionId: null,
-        selectedBranchId: null,
-        pendingFocus: null,
-        pendingFocusTimestamp: null,
-        progressiveLoadStatus: "idle",
-        graphVisible: true,
-        currentCutoffDate: null,
-        initialTimeSpan: null,
-        parentResolutionRevisions: {},
-        branchListEndedLocations: { local: true, remote: true },
-        remoteArchiveDetectionPending: {},
-        branchRefreshPending: {},
-        branchRefreshTotal: 0,
-        parentFetchPending: {},
-        parentFetchTotal: 0,
       },
     });
 
-    const event = createFocusRevisionEvent("branch-1", "rev-1");
-
-    handleFocusRevision(event, storeApi);
+    handleFocusRevision(
+      createFocusRevisionEvent("branch-1", "rev-1"),
+      storeApi
+    );
 
     expect(storeApi.dispatch).not.toHaveBeenCalledWith(
       branchInfoRequested("branch-1")
@@ -885,116 +174,24 @@ describe("handleFocusRevision", () => {
   });
 
   describe("throttle behavior", () => {
-    it("Should be a throttled function with cancel and flush methods", () => {
+    it("is a throttled function with cancel and flush methods", () => {
       expect(typeof handleFocusRevision).toBe("function");
       expect(typeof throttledHandler.cancel).toBe("function");
       expect(typeof throttledHandler.flush).toBe("function");
     });
 
-    it("Should run the first call at once and the newest call of a burst when the window closes", () => {
-      const storeApi = createMockStoreApi({
-        branchesSlice: {
-          list: {
-            local: [
-              {
-                location: LoreBranchLocation.LOCAL,
-                id: "branch-1",
-                name: "main",
-                category: "default",
-                latest: "abc123",
-                stack: [],
-                creator: "user-1",
-                created: 1700000000,
-                isCurrent: false,
-                archived: false,
-              },
-            ],
-            remote: [],
-          },
-          currentBranchId: null,
-          archivedBranches: {},
-          revealedArchivedBranchIds: [],
-          pendingVisibleArchivedBranchIds: [],
-          hiddenArchivedParents: {},
-          layoutAnchorNodeId: null,
-        },
-        revisionsSlice: {
-          repositoryId: null,
-          list: {
-            local: {
-              "branch-1": {
-                "rev-1": {
-                  revision: "rev-1",
-                  revisionNumber: 1,
-                  parent: ["", ""],
-                  metadata: {
-                    timestamp: 1700000000,
-                    message: "test",
-                    branch: "branch-1",
-                    "merged-by": "",
-                    "created-by": "user-1",
-                    "committed-by": "user-1",
-                    "reviewed-by": "",
-                    "change-request": "",
-                    "status-checks": "",
-                  },
-                },
-                "rev-2": {
-                  revision: "rev-2",
-                  revisionNumber: 2,
-                  parent: ["rev-1", ""],
-                  metadata: {
-                    timestamp: 1700000001,
-                    message: "test 2",
-                    branch: "branch-1",
-                    "merged-by": "",
-                    "created-by": "user-1",
-                    "committed-by": "user-1",
-                    "reviewed-by": "",
-                    "change-request": "",
-                    "status-checks": "",
-                  },
-                },
-              },
-            },
-            remote: {},
-          },
-          revisionsLoaded: {
-            local: {
-              "branch-1": true,
-            },
-            remote: {},
-          },
-          parentRevisionsLoading: {},
-          currentRevision: null,
-          rewound: false,
-          focusTarget: null,
-          branchPulse: null,
-          selectedRevisionId: null,
-          selectedBranchId: null,
-          pendingFocus: null,
-          pendingFocusTimestamp: null,
-          progressiveLoadStatus: "idle",
-          graphVisible: true,
-          currentCutoffDate: null,
-          initialTimeSpan: null,
-          parentResolutionRevisions: {},
-          branchListEndedLocations: { local: true, remote: true },
-          remoteArchiveDetectionPending: {},
-          branchRefreshPending: {},
-          branchRefreshTotal: 0,
-          parentFetchPending: {},
-          parentFetchTotal: 0,
-        },
-      });
-
+    it("runs the first call at once and the newest call of a burst when the window closes", () => {
+      const storeApi = storeWithBranches(["branch-1"]);
       const event1 = createFocusRevisionEvent("branch-1", "rev-1");
       const event2 = createFocusRevisionEvent("branch-1", "rev-2");
 
       handleFocusRevision(event1, storeApi);
       expect(storeApi.dispatch).toHaveBeenCalledTimes(1);
       expect(storeApi.dispatch).toHaveBeenCalledWith(
-        setFocusTarget({ revisionId: "rev-1", branchId: "branch-1" })
+        focusRequested({
+          branchId: "branch-1",
+          revisionId: "rev-1",
+        })
       );
 
       handleFocusRevision(event1, storeApi);
@@ -1005,11 +202,12 @@ describe("handleFocusRevision", () => {
 
       expect(storeApi.dispatch).toHaveBeenCalledTimes(2);
       expect(storeApi.dispatch).toHaveBeenLastCalledWith(
-        setFocusTarget({ revisionId: "rev-2", branchId: "branch-1" })
+        focusRequested({
+          branchId: "branch-1",
+          revisionId: "rev-2",
+        })
       );
 
-      // A second store's handler keeps its own window: inside this one's,
-      // its first call still runs at once.
       handleFocusRevision(event1, storeApi);
       handleFocusRevision(event1, storeApi);
       expect(storeApi.dispatch).toHaveBeenCalledTimes(3);

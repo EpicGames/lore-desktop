@@ -8,7 +8,8 @@ import type { IMockFixture } from "../utils/fixtures/types.js";
 
 export const focusRevisionEventFor = (
   fixture: IMockFixture,
-  branchId: string
+  branchId: string,
+  revisionId?: string
 ): PlatformEvent => {
   const branch = fixture.branches[branchId];
   if (!branch) {
@@ -16,6 +17,6 @@ export const focusRevisionEventFor = (
   }
   return {
     tagName: PlatformEventTag.FOCUS_REVISION,
-    data: { branchId, revisionId: branch.latest },
+    data: { branchId, revisionId: revisionId ?? branch.latest },
   };
 };

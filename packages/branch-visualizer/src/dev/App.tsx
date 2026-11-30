@@ -25,7 +25,7 @@ import { currentUserInfoRequested } from "../state/actions/userInfo";
 import { useAppDispatch, useAppSelector } from "../state/hooks";
 import { selectCurrentBranchId } from "../state/selectors/selectBranches";
 import { hideArchivedBranches } from "../state/slices/branchesSlice";
-import { setFocusTarget } from "../state/slices/revisionsSlice";
+import { focusRequested } from "../state/slices/revisionsSlice";
 import { createStoreWithIpcProvider } from "../state/store";
 import { spacing } from "../theme/spacing";
 import { BranchStateControls } from "./components/BranchStateControls";
@@ -100,7 +100,7 @@ const AppRoot = () => {
     void scriptedPan(svg, () => {
       if (currentRevisionId && currentBranchId) {
         dispatch(
-          setFocusTarget({
+          focusRequested({
             revisionId: currentRevisionId,
             branchId: currentBranchId,
           })

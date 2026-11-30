@@ -4,8 +4,23 @@ All notable changes to `@lore-vcs/branch-visualizer`. The format follows [Keep a
 
 ## [Unreleased]
 
+### Added
+
+- Added branch-only focus: a `focusRevision` event with an empty `revisionId` pans to the branch's head, only when the head is out of view and keeping the zoom, and pulses the branch once it is there.
+- A `focusRevision` event with a loaded revision now selects that revision and its lane, without calling `onRevisionSelected`.
+- A left-click on a branch label that selects its lane now also pulses the branch once, without panning; a double-click that switches branch stops the pulse.
+
+### Changed
+
+- A `focusRevision` event that arrives before the current branch has loaded is held and applied once the graph loads, taking the place of the initial fit to the current tip, instead of being ignored.
+- A focus pans only when its target is out of view. A revision that is not loaded is focused as a branch-only focus of its branch, a revision that sits on an ancestor of the named branch (an empty branch whose current revision is still on its parent) is focused on that ancestor, and a revision on any other branch is ignored with a warning.
+- A focus for a branch that has no lane waits up to 5 s from the moment the graph is loaded, then is dropped with a warning; a branch hidden by the personal-branch filter is dropped at once. A newer focus replaces the older one, and a click, a background click or a pan or zoom gesture drops a waiting focus.
+- The Focus button in the zoom controls selects the current revision and reports it through `onRevisionSelected`, like a click on its node.
+
 ### Fixed
 
+- Fixed a focus held for an unloaded revision being applied after the user had clicked elsewhere or moved the view.
+- Fixed the focus pulse running on after a click on a node, a branch label or the background.
 - Fixed the graph failing to render once it holds more than about 125,000 nodes; working out its bounds no longer passes every node as a function argument.
 
 ## [2.1.1] - 2026-11-26

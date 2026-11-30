@@ -20,7 +20,6 @@ import { selectAllBranchRevisionsLoaded } from "../../state/selectors/selectAllB
 import {
   selectBranches,
   selectCurrentBranchId,
-  selectEmptyBranches,
   selectPushedRevisionsForCurrentBranch,
 } from "../../state/selectors/selectBranches";
 import { selectCurrentBranchRevisionsLoaded } from "../../state/selectors/selectCurrentBranchRevisionsLoaded";
@@ -37,7 +36,8 @@ import {
 import {
   branchLaneSelected,
   clearBranchPulse,
-  clearFocusTarget,
+  focusApplied,
+  focusRequestDropped,
   setSelection,
 } from "../../state/slices/revisionsSlice";
 import { ClickContextType } from "../../types/contextMenu";
@@ -60,7 +60,9 @@ import { collectRewoundRevisionIds } from "../../utils/graph/collectRewoundRevis
 import { computeGraphBounds } from "../../utils/graph/computeGraphBounds";
 import {
   BASE_SCALE,
+  DATE_AXIS_HEIGHT_PX,
   DEFAULT_LABEL_INTERVAL,
+  NODE_RADIUS,
 } from "../../utils/graph/constants";
 import { cullGraph } from "../../utils/graph/culling";
 import {
@@ -70,6 +72,7 @@ import {
 } from "../../utils/graph/getColorFromString";
 import { computeLabelPlacements } from "../../utils/graph/graphLayout";
 import { notifyRevisionSelected } from "../../utils/graph/notifyRevisionSelected";
+import { resolveFocusRequest } from "../../utils/graph/resolveFocusRequest";
 import { shouldFitToCurrentTip } from "../../utils/graph/shouldFitToCurrentTip";
 import { shouldTriggerProgressiveLoad } from "../../utils/graph/shouldTriggerProgressiveLoad";
 import { hasCurrentUserPendingChanges } from "../../utils/hasCurrentUserPendingChanges";
@@ -117,7 +120,7 @@ export interface IRevisionsGraphConnectedProps {
   fitNodesInViewport: (
     node: TGraphNode | null,
     options?: IFitToViewportOptions
-  ) => void | Promise<void>;
+  ) => void | Promise<boolean | void>;
   setGraphBounds: (bounds: IGraphBounds) => void;
   onMenuTrigger?: MenuRenderFunction;
   onSwitchBranchRequest?: SwitchBranchRequestHandler;
@@ -129,6 +132,7 @@ export interface IRevisionsGraphConnectedProps {
 }
 
 const NODE_PREVIEW_DELAY_MS = 500;
+const FOCUS_WAIT_MS = 5000;
 
 export const RevisionsGraphConnected = ({
   viewportDimensions,
@@ -146,10 +150,12 @@ export const RevisionsGraphConnected = ({
   const dispatch = useAppDispatch();
   const branches = useAppSelector(selectBranches);
   const revisions = useAppSelector(selectRevisions);
-  const emptyBranches = useAppSelector(selectEmptyBranches);
   const users = useAppSelector((state) => state.usersSlice.list);
   const selectedRevisionId = useAppSelector(
     (state) => state.revisionsSlice.selectedRevisionId
+  );
+  const selectedBranchId = useAppSelector(
+    (state) => state.revisionsSlice.selectedBranchId
   );
   const currentUser = useAppSelector(selectCurrentUser);
   const currentBranchId = useAppSelector(selectCurrentBranchId);
@@ -171,8 +177,14 @@ export const RevisionsGraphConnected = ({
     (state: RootState) => state.revisionsSlice.currentRevision
   );
   const rewoundRevisionId = useAppSelector(selectRewoundRevisionId);
-  const focusTarget = useAppSelector(
-    (state: RootState) => state.revisionsSlice.focusTarget
+  const focusRequest = useAppSelector(
+    (state: RootState) => state.revisionsSlice.focusRequest
+  );
+  const revisionLists = useAppSelector(
+    (state: RootState) => state.revisionsSlice.list
+  );
+  const branchList = useAppSelector(
+    (state: RootState) => state.branchesSlice.list
   );
   const branchPulse = useAppSelector(
     (state: RootState) => state.revisionsSlice.branchPulse
@@ -189,9 +201,6 @@ export const RevisionsGraphConnected = ({
     return lookup;
   }, [revealedArchivedBranchIds]);
 
-  const onClearFocusTarget = useCallback(() => {
-    dispatch(clearFocusTarget());
-  }, [dispatch]);
   const { t } = useTranslation(undefined, { i18n: i18nInstance });
 
   const effectiveSyncedBranchId = useMemo(
@@ -275,9 +284,62 @@ export const RevisionsGraphConnected = ({
     (b) => b.id === currentBranchId
   )?.latest;
 
+  const parentByBranchId = useMemo(() => {
+    const parents: Record<string, string | undefined> = Object.create(null);
+    for (const branch of [
+      ...Object.values(archivedBranches),
+      ...branchList.remote,
+      ...branchList.local,
+    ]) {
+      parents[branch.id] = branch.stack[0]?.branch;
+    }
+    return parents;
+  }, [branchList, archivedBranches]);
+
+  const focusResolution = useMemo(
+    () =>
+      focusRequest === null
+        ? null
+        : resolveFocusRequest({
+            request: focusRequest,
+            currentBranchLoaded,
+            revisionLists,
+            nodes: graphStructure.nodes,
+            branchRecords: graphStructure.branchRecords,
+            listedBranchIds: [...branchList.local, ...branchList.remote].map(
+              (b) => b.id
+            ),
+            shownBranchIds: branches.map((b) => b.id),
+            parentByBranchId,
+          }),
+    [
+      focusRequest,
+      currentBranchLoaded,
+      revisionLists,
+      graphStructure.nodes,
+      graphStructure.branchRecords,
+      branchList,
+      branches,
+      parentByBranchId,
+    ]
+  );
+
   // undefined = not yet fitted this load cycle; otherwise the branch id fitted.
   const fittedBranchIdRef = useRef<string | null | undefined>(undefined);
   const fittedLatestRef = useRef<string | undefined>(undefined);
+  const focusActedSinceFitRef = useRef(false);
+
+  const initialFitServesFocus =
+    focusResolution?.type === "act" &&
+    targetNodeForFocus !== null &&
+    shouldFitToCurrentTip({
+      fittedBranchId: fittedBranchIdRef.current,
+      currentBranchId,
+      fittedLatest: fittedLatestRef.current,
+      currentLatest: currentBranchLatest,
+      targetNodeId: targetNodeForFocus.id,
+      focusActedSinceFit: focusActedSinceFitRef.current,
+    });
 
   // Fit once per load cycle at reveal, then again only when this branch's own
   // tip advances (e.g. a commit) and that revision's node has arrived. Later
@@ -287,25 +349,39 @@ export const RevisionsGraphConnected = ({
     if (!currentBranchLoaded) {
       // Re-arm: the branch list was re-requested, a new load cycle is starting.
       fittedBranchIdRef.current = undefined;
+      focusActedSinceFitRef.current = false;
       return;
     }
+    const fitArgs = {
+      fittedBranchId: fittedBranchIdRef.current,
+      currentBranchId,
+      fittedLatest: fittedLatestRef.current,
+      currentLatest: currentBranchLatest,
+      targetNodeId: targetNodeForFocus?.id,
+    };
+    if (!shouldFitToCurrentTip(fitArgs)) return;
+    if (!targetNodeForFocus) return;
     if (
       !shouldFitToCurrentTip({
-        fittedBranchId: fittedBranchIdRef.current,
-        currentBranchId,
-        fittedLatest: fittedLatestRef.current,
-        currentLatest: currentBranchLatest,
-        targetNodeId: targetNodeForFocus?.id,
+        ...fitArgs,
+        focusActedSinceFit: focusActedSinceFitRef.current,
       })
     ) {
+      fittedLatestRef.current = currentBranchLatest;
       return;
     }
-    if (!targetNodeForFocus) return;
+    focusActedSinceFitRef.current = false;
 
-    fitNodesInViewport(targetNodeForFocus);
+    fitNodesInViewport(
+      initialFitServesFocus && focusResolution?.type === "act"
+        ? focusResolution.node
+        : targetNodeForFocus
+    );
     fittedBranchIdRef.current = currentBranchId;
     fittedLatestRef.current = currentBranchLatest;
   }, [
+    initialFitServesFocus,
+    focusResolution,
     fitNodesInViewport,
     targetNodeForFocus,
     currentBranchLoaded,
@@ -316,58 +392,121 @@ export const RevisionsGraphConnected = ({
   const branchStateController = useContext(BranchStateControllerContext);
   const selectBranchLane = useFocusSelection(
     branchStateController,
-    focusTarget,
     graphStructure.branchRecords
   );
 
-  const focusPanRef = useRef<Promise<void> | null>(null);
-  const pendingPulseRef = useRef<string | null>(null);
+  const focusPanRef = useRef<{ seq: number; hostPulse: string | null } | null>(
+    null
+  );
+  const focusDeadlineRef = useRef<{ seq: number; at: number | null } | null>(
+    null
+  );
+
+  const stopFocusMotion = useCallback(() => {
+    if (focusPanRef.current !== null) void fitNodesInViewport(null);
+    focusPanRef.current = null;
+    branchStateController?.clearPulse();
+  }, [branchStateController, fitNodesInViewport]);
+
+  useEffect(
+    () => () => {
+      focusPanRef.current = null;
+    },
+    []
+  );
 
   useEffect(() => {
-    if (focusTarget === null) {
+    if (selectedBranchId === null && selectedRevisionId === null) {
+      stopFocusMotion();
+    }
+  }, [selectedBranchId, selectedRevisionId, stopFocusMotion]);
+
+  useEffect(() => {
+    if (focusRequest === null || focusResolution === null) return;
+    const { seq } = focusRequest;
+    if (focusDeadlineRef.current?.seq !== seq) {
+      focusDeadlineRef.current = { seq, at: null };
+      stopFocusMotion();
+    }
+
+    if (focusResolution.type === "drop") {
+      if (focusResolution.warning) console.warn(focusResolution.warning);
+      dispatch(focusRequestDropped(seq));
       return;
     }
-    const isEmptyBranch = emptyBranches.some(
-      (b) => b.id === focusTarget.branchId
-    );
-    const targetNode = isEmptyBranch
-      ? Object.values(graphStructure.nodes).find(
-          (node) =>
-            node.type === GraphNodeType.BRANCH_LABEL &&
-            node.branchId === focusTarget.branchId
-        )
-      : graphStructure.nodes[focusTarget.revisionId];
-    if (
-      targetNode &&
-      (isEmptyBranch || targetNode.type === GraphNodeType.REVISION)
-    ) {
-      const pan = Promise.resolve(
-        fitNodesInViewport(targetNode, { animate: true })
+
+    if (focusResolution.type === "wait") {
+      if (!currentBranchLoaded || !allRevisionsLoaded) return;
+      if (focusDeadlineRef.current.at === null) {
+        focusDeadlineRef.current.at = Date.now() + FOCUS_WAIT_MS;
+      }
+      const timer = setTimeout(
+        () => {
+          console.warn(
+            `[FocusRevision] Gave up waiting for branch ${focusRequest.branchId} after ${FOCUS_WAIT_MS}ms`
+          );
+          dispatch(focusRequestDropped(seq));
+        },
+        Math.max(0, focusDeadlineRef.current.at - Date.now())
       );
-      focusPanRef.current = pan;
-      void pan.then(() => {
+      return () => clearTimeout(timer);
+    }
+
+    const { node, branchId, revisionId, pulse } = focusResolution;
+    focusActedSinceFitRef.current = true;
+    selectBranchLane(branchId);
+    dispatch(focusApplied({ seq, branchId, revisionId }));
+    if (focusRequest.notify) {
+      notifyRevisionSelected(onRevisionSelected, { branchId, revisionId });
+    }
+
+    const screenX = node.x * viewport.scale + viewport.x;
+    const screenY = node.y * viewport.scale + viewport.y;
+    const inView =
+      screenX >= NODE_RADIUS &&
+      screenX <= viewportDimensions.width - NODE_RADIUS &&
+      screenY >= DATE_AXIS_HEIGHT_PX + NODE_RADIUS &&
+      screenY <= viewportDimensions.height - NODE_RADIUS;
+
+    if (initialFitServesFocus || inView) {
+      if (pulse) branchStateController?.pulse(branchId);
+      return;
+    }
+
+    const pan = { seq, hostPulse: null as string | null };
+    focusPanRef.current = pan;
+    void Promise.resolve(fitNodesInViewport(node, { animate: true })).then(
+      (completed) => {
         if (focusPanRef.current !== pan) return;
         focusPanRef.current = null;
-        const branchId = pendingPulseRef.current;
-        pendingPulseRef.current = null;
-        if (branchId !== null) branchStateController?.pulse(branchId);
-      });
-    }
-    onClearFocusTarget();
+        if (pulse && completed !== false)
+          branchStateController?.pulse(branchId);
+        if (completed !== false && pan.hostPulse !== null) {
+          branchStateController?.pulse(pan.hostPulse);
+        }
+      }
+    );
   }, [
-    focusTarget,
-    graphStructure,
-    emptyBranches,
+    focusRequest,
+    focusResolution,
+    initialFitServesFocus,
+    currentBranchLoaded,
+    allRevisionsLoaded,
+    viewport,
+    viewportDimensions,
     fitNodesInViewport,
-    onClearFocusTarget,
     branchStateController,
+    selectBranchLane,
+    stopFocusMotion,
+    onRevisionSelected,
+    dispatch,
   ]);
 
   useEffect(() => {
     if (branchPulse === null) return;
     dispatch(clearBranchPulse());
     if (focusPanRef.current) {
-      pendingPulseRef.current = branchPulse.branchId;
+      focusPanRef.current.hostPulse = branchPulse.branchId;
       return;
     }
     branchStateController?.pulse(branchPulse.branchId);
@@ -651,10 +790,11 @@ export const RevisionsGraphConnected = ({
     (event: React.MouseEvent, branchId: string, revisionId: string | null) => {
       if (event.button !== 0 || !isSelectableBranch(branchId)) return;
       const selection = { branchId, revisionId };
+      stopFocusMotion();
       dispatch(setSelection(selection));
       notifyRevisionSelected(onRevisionSelected, selection);
     },
-    [dispatch, onRevisionSelected, isSelectableBranch]
+    [dispatch, onRevisionSelected, isSelectableBranch, stopFocusMotion]
   );
 
   const buildBranchClickPayload = useCallback(
@@ -861,25 +1001,33 @@ export const RevisionsGraphConnected = ({
       if (isOtherUsersPersonalBranch(branchId)) return;
       const payload = buildBranchClickPayload(branchId);
       if (!payload || payload.isSameEffectiveBranch) return;
+      branchStateController?.clearPulse();
       try {
         onSwitchBranchRequest(branchId);
       } catch (error) {
         console.error("Error in onSwitchBranchRequest callback:", error);
       }
     },
-    [isOtherUsersPersonalBranch, buildBranchClickPayload, onSwitchBranchRequest]
+    [
+      branchStateController,
+      isOtherUsersPersonalBranch,
+      buildBranchClickPayload,
+      onSwitchBranchRequest,
+    ]
   );
 
   // Selects without panning: both clicks of a double-click land here first,
   // and moving the label under the cursor would drop the dblclick.
   const handleBranchLabelPrimaryClick = useCallback(
     (branchId: string, event: React.MouseEvent) => {
-      if (!onBranchLabelClick && !onRevisionSelected) return;
+      if (!onBranchLabelClick && !onRevisionSelected && !onSwitchBranchRequest)
+        return;
       if (event.button !== 0 || isOtherUsersPersonalBranch(branchId)) return;
       // Drops focus requests still in flight, which would move it back.
       dispatch(branchLaneSelected(branchId));
       selectBranchLane(branchId);
       selectRevision(event, branchId, null);
+      branchStateController?.pulse(branchId);
       if (!onBranchLabelClick) return;
       try {
         onBranchLabelClick(branchId);
@@ -888,10 +1036,12 @@ export const RevisionsGraphConnected = ({
       }
     },
     [
+      branchStateController,
       dispatch,
       isOtherUsersPersonalBranch,
       onBranchLabelClick,
       onRevisionSelected,
+      onSwitchBranchRequest,
       selectBranchLane,
       selectRevision,
     ]

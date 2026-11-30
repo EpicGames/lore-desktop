@@ -7,6 +7,25 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GraphViewport } from "./GraphViewport";
 
 import type { IViewportDimensions } from "../../types/types";
+import type { IBranchStateController } from "../../utils/graph/branchStateController";
+
+const graphProps = vi.hoisted(() => ({
+  fit: null as
+    | ((
+        node: { x: number; y: number } | null,
+        options?: { animate?: boolean }
+      ) => void | Promise<boolean | void>)
+    | null,
+  controller: null as IBranchStateController | null,
+  setBounds: null as
+    | ((bounds: {
+        minX: number;
+        maxX: number;
+        minY: number;
+        maxY: number;
+      }) => void)
+    | null,
+}));
 
 vi.mock("../RevisionsGraphConnected/RevisionsGraphConnected", async () => {
   const { useContext } = await import("react");
@@ -15,10 +34,17 @@ vi.mock("../RevisionsGraphConnected/RevisionsGraphConnected", async () => {
   return {
     RevisionsGraphConnected: ({
       viewportDimensions,
+      fitNodesInViewport,
+      setGraphBounds,
     }: {
+      setGraphBounds: typeof graphProps.setBounds;
       viewportDimensions: IViewportDimensions;
+      fitNodesInViewport: typeof graphProps.fit;
     }) => {
+      graphProps.fit = fitNodesInViewport;
+      graphProps.setBounds = setGraphBounds;
       const controller = useContext(BranchStateControllerContext);
+      graphProps.controller = controller;
       return (
         <g
           data-testid="revisions-graph"
@@ -197,5 +223,157 @@ describe("GraphViewport dimensions", () => {
       vi.advanceTimersByTime(250);
     });
     expect(renderedDimensions()).toEqual({ width: "950", height: "500" });
+  });
+
+  it("fitNodesInViewport(null) cancels an animated pan in flight and leaves the transform alone", async () => {
+    const { container } = render(
+      <GraphViewport onMenuStateChange={vi.fn()} onFocus={vi.fn()} />
+    );
+    const transformOf = () =>
+      container.querySelector("g[transform]")?.getAttribute("transform");
+    const before = transformOf();
+
+    let pan: Promise<boolean | void> = Promise.resolve();
+    act(() => {
+      pan = Promise.resolve(
+        graphProps.fit?.({ x: 5000, y: 0 }, { animate: true })
+      );
+    });
+    let result: boolean | void = true;
+    void pan.then((value) => {
+      result = value;
+    });
+    act(() => {
+      graphProps.fit?.(null);
+    });
+    await act(async () => {
+      await pan;
+    });
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+
+    expect(result).toBe(false);
+    expect(transformOf()).toBe(before);
+  });
+  describe("running branch pulse", () => {
+    const startPulse = (container: HTMLElement) => {
+      act(() => {
+        graphProps.setBounds?.({ minX: 0, maxX: 2000, minY: 0, maxY: 0 });
+      });
+      const el = document.createElementNS("http://www.w3.org/2000/svg", "g");
+      container.querySelector("svg")?.appendChild(el);
+      graphProps.controller?.register("b1", "nodes", el);
+      act(() => {
+        graphProps.controller?.pulse("b1");
+      });
+      expect(el.hasAttribute("data-pulse")).toBe(true);
+      return el;
+    };
+
+    it("a user-initiated zoom start stops it at once and still reports userInitiated to the host", () => {
+      const onInteractionStart = vi.fn();
+      const { container } = render(
+        <GraphViewport
+          onMenuStateChange={vi.fn()}
+          onFocus={vi.fn()}
+          viewportCallbacks={{ onInteractionStart }}
+        />
+      );
+      const el = startPulse(container);
+
+      act(() => {
+        container.firstElementChild?.dispatchEvent(
+          new WheelEvent("wheel", {
+            bubbles: true,
+            cancelable: true,
+            deltaY: 100,
+            clientX: 100,
+            clientY: 50,
+          })
+        );
+      });
+
+      expect(onInteractionStart).toHaveBeenCalledWith(true);
+      expect(el.hasAttribute("data-pulse")).toBe(false);
+    });
+
+    it("programmatic transforms leave it running", async () => {
+      const onInteractionStart = vi.fn();
+      const { container } = render(
+        <GraphViewport
+          onMenuStateChange={vi.fn()}
+          onFocus={vi.fn()}
+          viewportCallbacks={{ onInteractionStart }}
+        />
+      );
+      const el = startPulse(container);
+
+      let pan: Promise<boolean | void> = Promise.resolve();
+      act(() => {
+        pan = Promise.resolve(
+          graphProps.fit?.({ x: 5000, y: 0 }, { animate: true })
+        );
+      });
+      act(() => {
+        vi.advanceTimersByTime(100);
+      });
+      expect(el.hasAttribute("data-pulse")).toBe(true);
+      act(() => {
+        vi.advanceTimersByTime(300);
+      });
+      await act(async () => {
+        await pan;
+      });
+      expect(el.hasAttribute("data-pulse")).toBe(true);
+      act(() => {
+        graphProps.fit?.({ x: 100, y: 0 });
+      });
+
+      expect(el.hasAttribute("data-pulse")).toBe(true);
+      expect(onInteractionStart).toHaveBeenCalled();
+      expect(onInteractionStart).not.toHaveBeenCalledWith(true);
+    });
+
+    it("a user gesture during an animated pan settles it as cancelled, so the focus never pulses afterwards", async () => {
+      const { container } = render(
+        <GraphViewport onMenuStateChange={vi.fn()} onFocus={vi.fn()} />
+      );
+      act(() => {
+        graphProps.setBounds?.({ minX: 0, maxX: 2000, minY: 0, maxY: 0 });
+      });
+      const pulse = vi.spyOn(
+        graphProps.controller as IBranchStateController,
+        "pulse"
+      );
+      let result: boolean | void | null = null;
+      act(() => {
+        void Promise.resolve(
+          graphProps.fit?.({ x: 5000, y: 0 }, { animate: true })
+        ).then((completed) => {
+          result = completed;
+          if (completed !== false) graphProps.controller?.pulse("b1");
+        });
+      });
+      act(() => {
+        vi.advanceTimersByTime(100);
+        container.firstElementChild?.dispatchEvent(
+          new WheelEvent("wheel", {
+            bubbles: true,
+            cancelable: true,
+            deltaY: 100,
+            clientX: 100,
+            clientY: 50,
+          })
+        );
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(1000);
+        await Promise.resolve();
+      });
+
+      expect(result).toBe(false);
+      expect(pulse).not.toHaveBeenCalled();
+    });
   });
 });

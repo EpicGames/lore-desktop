@@ -12,7 +12,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { BranchVisualizerConnected } from "./BranchVisualizerConnected";
 import { branchListRequested } from "../../state/actions/branchList";
 import { initStore } from "../../state/actions/initStore";
-import { setSelection } from "../../state/slices/revisionsSlice";
+import {
+  focusRequested,
+  setSelection,
+} from "../../state/slices/revisionsSlice";
 import { rootReducer } from "../../state/store";
 
 import type { PropsWithChildren } from "react";
@@ -21,6 +24,10 @@ const received = vi.hoisted(() => ({
   provider: [] as Array<boolean | undefined>,
   debugButton: [] as Array<boolean | undefined>,
   backgroundClick: [] as Array<(() => void) | undefined>,
+  focus: [] as Array<(() => void) | undefined>,
+  viewportCallbacks: [] as Array<
+    { onInteractionStart?: (userInitiated: boolean) => void } | undefined
+  >,
 }));
 
 vi.mock("@epicgames/eds-react", async () => ({
@@ -47,10 +54,18 @@ vi.mock("../../debug/InternalDebugDumpButton", () => ({
 vi.mock("../GraphViewport/GraphViewport", () => ({
   GraphViewport: ({
     onBackgroundClick,
+    onFocus,
+    viewportCallbacks,
   }: {
     onBackgroundClick?: () => void;
+    onFocus?: () => void;
+    viewportCallbacks?: {
+      onInteractionStart?: (userInitiated: boolean) => void;
+    };
   }) => {
     received.backgroundClick.push(onBackgroundClick);
+    received.focus.push(onFocus);
+    received.viewportCallbacks.push(viewportCallbacks);
     return null;
   },
 }));
@@ -128,6 +143,50 @@ describe("BranchVisualizerConnected background click", () => {
     clickBackground();
 
     expect(onRevisionSelected).not.toHaveBeenCalled();
+  });
+
+  it("drops a waiting focus request even when no selection is active", () => {
+    const store = makeStore();
+    const onRevisionSelected = renderWithSelectionHandler(store);
+    store.dispatch(focusRequested({ branchId: "b1", revisionId: null }));
+
+    clickBackground();
+
+    expect(store.getState().revisionsSlice.focusRequest).toBeNull();
+    expect(onRevisionSelected).not.toHaveBeenCalled();
+  });
+});
+
+describe("BranchVisualizerConnected viewport gestures", () => {
+  const renderWithRequest = () => {
+    const store = configureStore({ reducer: rootReducer });
+    render(
+      <Provider store={store}>
+        <BranchVisualizerConnected />
+      </Provider>
+    );
+    store.dispatch(focusRequested({ branchId: "b1", revisionId: null }));
+    return store;
+  };
+
+  it("a user gesture drops a waiting focus request", () => {
+    const store = renderWithRequest();
+
+    act(() => {
+      received.viewportCallbacks.at(-1)?.onInteractionStart?.(true);
+    });
+
+    expect(store.getState().revisionsSlice.focusRequest).toBeNull();
+  });
+
+  it("a programmatic transform, such as the initial fit or a focus pan frame, keeps it", () => {
+    const store = renderWithRequest();
+
+    act(() => {
+      received.viewportCallbacks.at(-1)?.onInteractionStart?.(false);
+    });
+
+    expect(store.getState().revisionsSlice.focusRequest).not.toBeNull();
   });
 });
 

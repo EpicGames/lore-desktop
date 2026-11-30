@@ -632,7 +632,7 @@ describe("useViewport", () => {
       result: ReturnType<typeof mountWithContainer>["result"]
     ) => {
       let settled = false;
-      let pan: Promise<void> = Promise.resolve();
+      let pan: Promise<boolean> = Promise.resolve(true);
       act(() => {
         pan = result.current.fitToViewport(
           { x: 100, y: 50 },
@@ -679,6 +679,7 @@ describe("useViewport", () => {
 
       act(() => frames[1](1320));
       await act(() => pan);
+      await expect(pan).resolves.toBe(true);
       expect(result.current.viewport).toEqual(target);
       expect(frames.length).toBe(2);
       expect(isSettled()).toBe(true);
@@ -705,6 +706,7 @@ describe("useViewport", () => {
 
       expect(cancelFrame).toHaveBeenCalledWith(1);
       await act(() => pan);
+      await expect(pan).resolves.toBe(false);
       expect(isSettled()).toBe(true);
       act(() => {
         vi.advanceTimersByTime(200);
@@ -765,6 +767,7 @@ describe("useViewport", () => {
       expect(cancelFrame).toHaveBeenCalledWith(1);
       expect(frames.length).toBe(2);
       await act(() => first.pan);
+      await expect(first.pan).resolves.toBe(false);
       expect(first.isSettled()).toBe(true);
     });
   });

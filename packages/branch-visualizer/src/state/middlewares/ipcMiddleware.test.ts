@@ -47,13 +47,10 @@ import {
 import revisionsReducer, {
   branchRefreshFailed,
   branchRefreshStarted,
-  clearPendingFocus,
   revisionsForBranchLoaded,
   setCurrentRevision,
   setGraphVisibility,
-  setFocusTarget,
   setRewoundState,
-  setPendingFocus,
   setProgressiveLoadStatus,
   loreRevisionHistoryBatch,
 } from "../slices/revisionsSlice";
@@ -124,9 +121,8 @@ const createMockState = (
     parentRevisionsLoading: {},
     currentRevision: null,
     rewound: false,
-    focusTarget: null,
-    pendingFocus: null,
-    pendingFocusTimestamp: null,
+    focusRequest: null,
+    focusSeq: 0,
     progressiveLoadStatus: "idle",
     graphVisible: true,
     currentCutoffDate: null,
@@ -496,168 +492,6 @@ describe("ipcMiddleware", () => {
         );
 
         expect(dispatchMock).toHaveBeenCalledTimes(1);
-      });
-    });
-
-    describe("setPendingFocus", () => {
-      it("Should set timeout that clears pending focus after timeout", () => {
-        const middleware =
-          createIPCMiddleware(ipcProvider)(storeMock)(nextMock);
-
-        mockedState.revisionsSlice = {
-          ...(mockedState.revisionsSlice as Record<string, unknown>),
-          pendingFocus: { revisionId: "pending-rev", branchId: "branch-1" },
-        };
-
-        void middleware(
-          setPendingFocus({ revisionId: "pending-rev", branchId: "branch-1" })
-        );
-
-        expect(dispatchMock).not.toHaveBeenCalled();
-
-        vi.advanceTimersByTime(5000);
-
-        expect(dispatchMock).toHaveBeenCalledWith(clearPendingFocus());
-      });
-
-      it("Should clear previous timeout on new pending focus", () => {
-        const middleware =
-          createIPCMiddleware(ipcProvider)(storeMock)(nextMock);
-
-        mockedState.revisionsSlice = {
-          ...(mockedState.revisionsSlice as Record<string, unknown>),
-          pendingFocus: { revisionId: "pending-rev-1", branchId: "branch-1" },
-        };
-
-        void middleware(
-          setPendingFocus({ revisionId: "pending-rev-1", branchId: "branch-1" })
-        );
-
-        vi.advanceTimersByTime(2500);
-
-        void middleware(
-          setPendingFocus({ revisionId: "pending-rev-2", branchId: "branch-1" })
-        );
-
-        vi.advanceTimersByTime(2500);
-
-        expect(dispatchMock).not.toHaveBeenCalled();
-
-        vi.advanceTimersByTime(2500);
-
-        expect(dispatchMock).toHaveBeenCalledTimes(1);
-        expect(dispatchMock).toHaveBeenCalledWith(clearPendingFocus());
-      });
-    });
-
-    describe("clearPendingFocus", () => {
-      it("Should clear pending timeout", () => {
-        const middleware =
-          createIPCMiddleware(ipcProvider)(storeMock)(nextMock);
-
-        mockedState.revisionsSlice = {
-          ...(mockedState.revisionsSlice as Record<string, unknown>),
-          pendingFocus: { revisionId: "pending-rev", branchId: "branch-1" },
-        };
-
-        void middleware(
-          setPendingFocus({ revisionId: "pending-rev", branchId: "branch-1" })
-        );
-
-        void middleware(clearPendingFocus());
-
-        vi.advanceTimersByTime(10000);
-
-        expect(dispatchMock).not.toHaveBeenCalled();
-      });
-    });
-
-    describe("loreRevisionHistoryBatch with pending focus", () => {
-      it("Should set focus target when batch contains pending revision", () => {
-        mockedState.revisionsSlice = {
-          ...(mockedState.revisionsSlice as Record<string, unknown>),
-          pendingFocus: { revisionId: "pending-rev", branchId: "branch-1" },
-        };
-
-        const middleware =
-          createIPCMiddleware(ipcProvider)(storeMock)(nextMock);
-
-        void middleware(
-          loreRevisionHistoryBatch({
-            entries: [
-              {
-                event: {
-                  revision: "pending-rev",
-                  revisionNumber: 1,
-                  parent: ["", ""],
-                },
-                metadata: {
-                  timestamp: 1700000000,
-                  message: "test",
-                  branch: "branch-1",
-                  "merged-by": "",
-                  "created-by": "user-1",
-                  "committed-by": "user-1",
-                  "reviewed-by": "",
-                  "change-request": "",
-                  "status-checks": "",
-                },
-                location: LoreBranchLocation.LOCAL,
-              },
-            ],
-          })
-        );
-
-        expect(dispatchMock).toHaveBeenCalledWith(
-          setFocusTarget({ revisionId: "pending-rev", branchId: "branch-1" })
-        );
-        expect(dispatchMock).toHaveBeenCalledWith(clearPendingFocus());
-      });
-
-      it("Should not set focus target when batch does not contain pending revision", () => {
-        mockedState.revisionsSlice = {
-          ...(mockedState.revisionsSlice as Record<string, unknown>),
-          pendingFocus: { revisionId: "pending-rev", branchId: "branch-1" },
-        };
-
-        const middleware =
-          createIPCMiddleware(ipcProvider)(storeMock)(nextMock);
-
-        void middleware(
-          loreRevisionHistoryBatch({
-            entries: [
-              {
-                event: {
-                  revision: "other-rev",
-                  revisionNumber: 1,
-                  parent: ["", ""],
-                },
-                metadata: {
-                  timestamp: 1700000000,
-                  message: "test",
-                  branch: "branch-1",
-                  "merged-by": "",
-                  "created-by": "user-1",
-                  "committed-by": "user-1",
-                  "reviewed-by": "",
-                  "change-request": "",
-                  "status-checks": "",
-                },
-                location: LoreBranchLocation.LOCAL,
-              },
-            ],
-          })
-        );
-
-        expect(dispatchMock).not.toHaveBeenCalledWith(
-          expect.objectContaining({
-            type: setFocusTarget.type,
-
-            payload: expect.objectContaining({
-              revisionId: expect.any(String) as string,
-            }),
-          })
-        );
       });
     });
   });

@@ -12,8 +12,9 @@ const attrs = (el: Element) =>
     .sort();
 
 describe("createBranchStateController", () => {
-  it("exposes exactly pulse, register, unregister and setSelected", () => {
+  it("exposes exactly clearPulse, pulse, register, unregister and setSelected", () => {
     expect(Object.keys(createBranchStateController()).sort()).toEqual([
+      "clearPulse",
       "pulse",
       "register",
       "setSelected",
@@ -170,6 +171,92 @@ describe("createBranchStateController", () => {
       expect(attrs(b)).toEqual(["data-pulse"]);
       vi.advanceTimersByTime(600);
       expect(attrs(b)).toEqual([]);
+    });
+
+    it("clearPulse removes a running pulse at once and cancels its timer", () => {
+      const controller = createBranchStateController();
+      const el = group();
+      controller.register("a", "nodes", el);
+      controller.pulse("a");
+      expect(attrs(el)).toEqual(["data-pulse"]);
+
+      controller.clearPulse();
+      expect(attrs(el)).toEqual([]);
+
+      controller.pulse("a");
+      vi.advanceTimersByTime(500);
+      controller.clearPulse();
+      controller.pulse("a");
+      vi.advanceTimersByTime(700);
+      expect(attrs(el)).toEqual(["data-pulse"]);
+    });
+
+    describe("a pulse requested before the branch has any group", () => {
+      it("is applied to every group of the commit that registers them, and runs 1100 ms from then", async () => {
+        const controller = createBranchStateController();
+        const edges = group();
+        const nodes = group();
+        controller.pulse("a");
+        vi.advanceTimersByTime(400);
+
+        controller.register("a", "edges", edges);
+        controller.register("a", "nodes", nodes);
+        await Promise.resolve();
+        expect(attrs(edges)).toEqual(["data-pulse"]);
+        expect(attrs(nodes)).toEqual(["data-pulse"]);
+
+        vi.advanceTimersByTime(1099);
+        expect(attrs(nodes)).toEqual(["data-pulse"]);
+        vi.advanceTimersByTime(1);
+        expect(attrs(nodes)).toEqual([]);
+      });
+
+      it("is not applied once the pulse window has passed", async () => {
+        const controller = createBranchStateController();
+        const el = group();
+        controller.pulse("a");
+        vi.advanceTimersByTime(1100);
+
+        controller.register("a", "nodes", el);
+        await Promise.resolve();
+
+        expect(attrs(el)).toEqual([]);
+      });
+
+      it("is discarded by clearPulse and by a newer pulse for another branch", async () => {
+        const controller = createBranchStateController();
+        const a = group();
+        const b = group();
+        controller.register("b", "nodes", b);
+
+        controller.pulse("a");
+        controller.clearPulse();
+        controller.register("a", "nodes", a);
+        await Promise.resolve();
+        expect(attrs(a)).toEqual([]);
+
+        const late = group();
+        controller.pulse("c");
+        controller.pulse("b");
+        controller.register("c", "nodes", late);
+        await Promise.resolve();
+        expect(attrs(late)).toEqual([]);
+        expect(attrs(b)).toEqual(["data-pulse"]);
+      });
+
+      it("does not touch a pulse that was already running when the group registers", async () => {
+        const controller = createBranchStateController();
+        const first = group();
+        const second = group();
+        controller.register("a", "nodes", first);
+        controller.pulse("a");
+
+        controller.register("a", "edges", second);
+        await Promise.resolve();
+
+        expect(attrs(first)).toEqual(["data-pulse"]);
+        expect(attrs(second)).toEqual([]);
+      });
     });
   });
 });

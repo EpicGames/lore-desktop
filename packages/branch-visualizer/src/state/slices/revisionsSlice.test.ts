@@ -14,20 +14,20 @@ import revisionsSlice, {
   branchRefreshStarted,
   parentFetchSettled,
   parentFetchStarted,
-  clearFocusTarget,
+  focusApplied,
+  focusRequestDropped,
+  focusRequested,
+  branchLaneSelected,
   clearSelectedRevision,
-  clearPendingFocus,
   pulseBranch,
   clearBranchPulse,
   revisionsForBranchLoaded,
   setCurrentCutoffDate,
   setCurrentRevision,
-  setFocusTarget,
   setSelectedRevision,
   setSelection,
   setInitialTimeSpan,
   setGraphVisibility,
-  setPendingFocus,
   setProgressiveLoadStatus,
   setRewoundState,
   loreRevisionHistoryBatch,
@@ -89,12 +89,11 @@ const initialState: IInitialStateType = {
   parentRevisionsLoading: {},
   currentRevision: null,
   rewound: false,
-  focusTarget: null,
+  focusRequest: null,
+  focusSeq: 0,
   branchPulse: null,
   selectedRevisionId: null,
   selectedBranchId: null,
-  pendingFocus: null,
-  pendingFocusTimestamp: null,
   progressiveLoadStatus: "idle",
   graphVisible: true,
   currentCutoffDate: null,
@@ -460,16 +459,89 @@ describe("revisionsSlice", () => {
     });
   });
 
-  describe("setFocusTarget", () => {
-    it("Should set focus target with revisionId and branchId", () => {
+  describe("focus request", () => {
+    const request = {
+      seq: 3,
+      branchId: "branch-1",
+      revisionId: "rev-1",
+    };
+    const withRequest: IInitialStateType = {
+      ...initialState,
+      focusSeq: 3,
+      focusRequest: request,
+    };
+
+    it("focusRequested bumps the sequence and fills the slot, replacing an earlier request whole", () => {
       revisionsSliceTester(
-        initialState,
-        setFocusTarget({ revisionId: "target-revision", branchId: "branch-1" }),
+        withRequest,
+        focusRequested({
+          branchId: "branch-2",
+          revisionId: null,
+        }),
         {
           ...initialState,
-          focusTarget: { revisionId: "target-revision", branchId: "branch-1" },
+          focusSeq: 4,
+          focusRequest: {
+            seq: 4,
+            branchId: "branch-2",
+            revisionId: null,
+          },
         }
       );
+    });
+
+    it("focusApplied selects and clears the slot", () => {
+      revisionsSliceTester(
+        withRequest,
+        focusApplied({ seq: 3, branchId: "branch-1", revisionId: "rev-1" }),
+        {
+          ...initialState,
+          focusSeq: 3,
+          selectedBranchId: "branch-1",
+          selectedRevisionId: "rev-1",
+        }
+      );
+    });
+
+    it("focusApplied for a superseded seq changes nothing", () => {
+      revisionsSliceTester(
+        withRequest,
+        focusApplied({ seq: 2, branchId: "branch-1", revisionId: "rev-1" }),
+        withRequest
+      );
+    });
+
+    it("focusRequestDropped clears the slot; with a seq it clears only a matching request", () => {
+      revisionsSliceTester(withRequest, focusRequestDropped(undefined), {
+        ...initialState,
+        focusSeq: 3,
+      });
+      revisionsSliceTester(withRequest, focusRequestDropped(3), {
+        ...initialState,
+        focusSeq: 3,
+      });
+      revisionsSliceTester(withRequest, focusRequestDropped(2), withRequest);
+    });
+
+    it("setSelection, clearSelectedRevision and branchLaneSelected clear the slot", () => {
+      revisionsSliceTester(
+        withRequest,
+        setSelection({ branchId: "b9", revisionId: "r9" }),
+        {
+          ...initialState,
+          focusSeq: 3,
+          selectedBranchId: "b9",
+          selectedRevisionId: "r9",
+        }
+      );
+      revisionsSliceTester(withRequest, clearSelectedRevision(), {
+        ...initialState,
+        focusSeq: 3,
+      });
+      revisionsSliceTester(withRequest, branchLaneSelected("b9"), {
+        ...initialState,
+        focusSeq: 3,
+      });
     });
   });
 
@@ -499,20 +571,6 @@ describe("revisionsSlice", () => {
         clearBranchPulse(),
         { ...initialState, branchPulse: null }
       );
-    });
-  });
-
-  describe("clearFocusTarget", () => {
-    it("Should clear focus target", () => {
-      const stateWithFocusTarget: IInitialStateType = {
-        ...initialState,
-        focusTarget: { revisionId: "some-target", branchId: "branch-1" },
-      };
-
-      revisionsSliceTester(stateWithFocusTarget, clearFocusTarget(), {
-        ...initialState,
-        focusTarget: null,
-      });
     });
   });
 
@@ -559,39 +617,6 @@ describe("revisionsSlice", () => {
         clearSelectedRevision(),
         { ...initialState, selectedRevisionId: null, selectedBranchId: null }
       );
-    });
-  });
-
-  describe("setPendingFocus", () => {
-    it("Should set pending focus with revisionId, branchId, and timestamp", () => {
-      const beforeTime = Date.now();
-      const result = revisionsSlice(
-        initialState,
-        setPendingFocus({ revisionId: "pending-rev", branchId: "branch-1" })
-      );
-
-      expect(result.pendingFocus).toEqual({
-        revisionId: "pending-rev",
-        branchId: "branch-1",
-      });
-      expect(result.pendingFocusTimestamp).toBeGreaterThanOrEqual(beforeTime);
-      expect(result.pendingFocusTimestamp).toBeLessThanOrEqual(Date.now());
-    });
-  });
-
-  describe("clearPendingFocus", () => {
-    it("Should clear pending focus state", () => {
-      const stateWithPendingFocus: IInitialStateType = {
-        ...initialState,
-        pendingFocus: { revisionId: "pending-rev", branchId: "branch-1" },
-        pendingFocusTimestamp: 1700000000,
-      };
-
-      revisionsSliceTester(stateWithPendingFocus, clearPendingFocus(), {
-        ...initialState,
-        pendingFocus: null,
-        pendingFocusTimestamp: null,
-      });
     });
   });
 

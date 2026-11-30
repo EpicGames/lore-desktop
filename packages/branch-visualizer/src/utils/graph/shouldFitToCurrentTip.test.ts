@@ -63,4 +63,56 @@ describe("shouldFitToCurrentTip", () => {
       })
     ).toBe(true);
   });
+
+  it("skips the late fit to a tip that was unknown at the first fit when a focus acted since", () => {
+    expect(
+      shouldFitToCurrentTip({
+        fittedBranchId: "branch-a",
+        currentBranchId: "branch-a",
+        fittedLatest: undefined,
+        currentLatest: "rev-1",
+        targetNodeId: "rev-1",
+        focusActedSinceFit: true,
+      })
+    ).toBe(false);
+  });
+
+  it("still takes the late fit to an unknown tip when no focus acted", () => {
+    expect(
+      shouldFitToCurrentTip({
+        fittedBranchId: "branch-a",
+        currentBranchId: "branch-a",
+        fittedLatest: undefined,
+        currentLatest: "rev-1",
+        targetNodeId: "rev-1",
+        focusActedSinceFit: false,
+      })
+    ).toBe(true);
+  });
+
+  it("follows a real tip advance after a focus", () => {
+    expect(
+      shouldFitToCurrentTip({
+        fittedBranchId: "branch-a",
+        currentBranchId: "branch-a",
+        fittedLatest: "rev-1",
+        currentLatest: "rev-2",
+        targetNodeId: "rev-2",
+        focusActedSinceFit: true,
+      })
+    ).toBe(true);
+  });
+
+  it("fits on a branch switch even after a focus", () => {
+    expect(
+      shouldFitToCurrentTip({
+        fittedBranchId: "branch-a",
+        currentBranchId: "branch-b",
+        fittedLatest: undefined,
+        currentLatest: "rev-9",
+        targetNodeId: "rev-9",
+        focusActedSinceFit: true,
+      })
+    ).toBe(true);
+  });
 });

@@ -27,7 +27,8 @@ import { selectMissingRevisions } from "../../state/selectors/selectMissingRevis
 import { selectRevisionsById } from "../../state/selectors/selectRevisions";
 import {
   clearSelectedRevision,
-  setFocusTarget,
+  focusRequested,
+  focusRequestDropped,
 } from "../../state/slices/revisionsSlice";
 import { isDevMode } from "../../state/store";
 import { notifyRevisionSelected } from "../../utils/graph/notifyRevisionSelected";
@@ -194,17 +195,18 @@ export const BranchVisualizerConnected = ({
   const handleBackgroundClick = useCallback(() => {
     const { selectedRevisionId, selectedBranchId } =
       store.getState().revisionsSlice;
-    if (!selectedRevisionId && !selectedBranchId) return;
     dispatch(clearSelectedRevision());
+    if (!selectedRevisionId && !selectedBranchId) return;
     notifyRevisionSelected(onRevisionSelected, null);
   }, [dispatch, store, onRevisionSelected]);
 
   const handleFocus = useCallback(() => {
     if (currentRevisionId && currentBranchId) {
       dispatch(
-        setFocusTarget({
+        focusRequested({
           revisionId: currentRevisionId,
           branchId: currentBranchId,
+          notify: true,
         })
       );
     }
@@ -212,7 +214,8 @@ export const BranchVisualizerConnected = ({
 
   const viewportCallbacks: IUseViewportCallbacks = useMemo(
     () => ({
-      onInteractionStart: () => {
+      onInteractionStart: (userInitiated) => {
+        if (userInitiated) dispatch(focusRequestDropped());
         if (menuState) {
           handleCloseMenu();
         }
@@ -223,7 +226,7 @@ export const BranchVisualizerConnected = ({
         return menuRef.current.contains(event.target as Node);
       },
     }),
-    [menuState, handleCloseMenu]
+    [menuState, handleCloseMenu, dispatch]
   );
 
   // Must stay declared before the init effect below: effects run in declaration

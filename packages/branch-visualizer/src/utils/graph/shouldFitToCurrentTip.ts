@@ -7,6 +7,7 @@ export interface IFitToCurrentTipArgs {
   fittedLatest: string | undefined;
   currentLatest: string | undefined;
   targetNodeId: string | undefined;
+  focusActedSinceFit?: boolean;
 }
 
 // Fit on first reveal / branch switch, then again only once the node for a new
@@ -18,7 +19,9 @@ export const shouldFitToCurrentTip = ({
   fittedLatest,
   currentLatest,
   targetNodeId,
+  focusActedSinceFit = false,
 }: IFitToCurrentTipArgs): boolean => {
   if (fittedBranchId !== currentBranchId) return true;
+  if (fittedLatest === undefined && focusActedSinceFit) return false;
   return currentLatest !== fittedLatest && targetNodeId === currentLatest;
 };
