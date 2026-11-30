@@ -1,9 +1,25 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { themeVars } from "@epicgames/eds-react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { useState } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 
 import i18nInstance from "../../i18n";
 import { NewBranchModal } from "../NewBranchModal";
@@ -12,6 +28,35 @@ import type {
   NewBranchModalBranch,
   NewBranchModalProps,
 } from "../NewBranchModal";
+
+// The parent-branch menu is virtualized, and jsdom lays everything out at 0px,
+// so the virtualizer would render no rows. Give elements a size, as a window does.
+const sizeDescriptors = {
+  clientHeight: Object.getOwnPropertyDescriptor(
+    HTMLElement.prototype,
+    "clientHeight"
+  ),
+  clientWidth: Object.getOwnPropertyDescriptor(
+    HTMLElement.prototype,
+    "clientWidth"
+  ),
+};
+beforeAll(() => {
+  Object.defineProperty(HTMLElement.prototype, "clientHeight", {
+    configurable: true,
+    get: () => 400,
+  });
+  Object.defineProperty(HTMLElement.prototype, "clientWidth", {
+    configurable: true,
+    get: () => 400,
+  });
+});
+afterAll(() => {
+  for (const [key, descriptor] of Object.entries(sizeDescriptors)) {
+    if (descriptor)
+      Object.defineProperty(HTMLElement.prototype, key, descriptor);
+  }
+});
 
 // EDS Modal/ComboBox rely on ResizeObserver via react-aria-components; jsdom
 // doesn't provide one.
@@ -123,6 +168,19 @@ async function openModal(
 
 const nameInput = () => screen.getByPlaceholderText("feature/my-branch");
 const createButton = () => screen.getByRole("button", { name: /^create$/i });
+
+const threeBranches = [
+  branch({ id: "b1", name: "main", isCurrent: true }),
+  branch({ id: "b2", name: "race-test" }),
+  branch({ id: "b3", name: "release/1.0" }),
+];
+
+const menuHeight = () =>
+  (screen.getByRole("listbox").parentElement as HTMLElement).style.height;
+
+const focusedRowIndex = () =>
+  document.querySelector<HTMLElement>("[role='option'][data-focus]")?.dataset
+    .index;
 
 afterEach(() => {
   vi.clearAllMocks();
@@ -338,6 +396,100 @@ describe("NewBranchModal", () => {
 
     expect(screen.queryByText("create failed")).toBeNull();
     expect((parentInput as HTMLInputElement).value).toBe("race-test");
+  });
+
+  it("creates only the parent-branch rows in view, not one per branch", async () => {
+    const h = makeCommands();
+    const many = Array.from({ length: 1000 }, (_, i) =>
+      branch({ id: `b${i}`, name: `branch-${i}`, isCurrent: i === 0 })
+    );
+    await openModal(many, h.commands);
+
+    const parentInput = screen.getByRole("combobox");
+    await act(async () => {
+      fireEvent.change(parentInput, { target: { value: "branch" } });
+    });
+
+    const rows = await screen.findAllByRole("option");
+    // jsdom cannot resolve EDS's CSS row-height tokens, so how many rows fit
+    // is not meaningful here; without virtualization all 1,000 would render.
+    expect(rows.length).toBeGreaterThan(0);
+    expect(rows.length).toBeLessThan(many.length);
+    // Mounting several hundred jsdom rows is slow under a full parallel run.
+  }, 30_000);
+
+  it("sizes a parent-branch row by its padding and content", async () => {
+    const h = makeCommands();
+    await openModal(threeBranches, h.commands);
+
+    await act(async () => {
+      fireEvent.mouseDown(screen.getByRole("combobox"));
+    });
+
+    await waitFor(() =>
+      expect(menuHeight()).toContain(
+        `3 * calc(2 * ${themeVars.selection.paddingTopBottom.child.xlNext} + ${themeVars.selection.adornmentNext})`
+      )
+    );
+  });
+
+  it("ends a long parent-branch name in an ellipsis and shows it in full on hover", async () => {
+    const h = makeCommands();
+    const longName = `feature/${"very-long-".repeat(12)}name`;
+    await openModal(
+      [
+        branch({ id: "b1", name: "main", isCurrent: true }),
+        branch({ id: "b2", name: longName }),
+      ],
+      h.commands
+    );
+
+    await act(async () => {
+      fireEvent.mouseDown(screen.getByRole("combobox"));
+    });
+
+    const row = screen.getByRole("option", { name: longName });
+    expect(within(row).getByTitle(longName).getAttribute("style")).toBe(
+      "display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-block-start: 0;"
+    );
+  });
+
+  it("drops a parent-branch search that EDS ended without reporting it", async () => {
+    const h = makeCommands();
+    await openModal(threeBranches, h.commands);
+    const parentInput = screen.getByRole("combobox");
+
+    await act(async () => {
+      fireEvent.mouseDown(parentInput);
+      fireEvent.change(parentInput, { target: { value: "mai" } });
+    });
+    await waitFor(() => expect(menuHeight()).toMatch(/^min\(calc\(1 \* /));
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("option", { selected: true }));
+    });
+    await act(async () => {
+      fireEvent.mouseDown(parentInput);
+    });
+
+    await waitFor(() => expect(menuHeight()).toMatch(/^min\(calc\(3 \* /));
+  });
+
+  it("keeps the focus on the first parent-branch row when Up is pressed there", async () => {
+    const h = makeCommands();
+    await openModal(threeBranches, h.commands);
+    const parentInput = screen.getByRole("combobox");
+
+    await act(async () => {
+      fireEvent.mouseDown(parentInput);
+    });
+    expect(focusedRowIndex()).toBe("0");
+
+    await act(async () => {
+      fireEvent.keyDown(parentInput, { key: "ArrowUp" });
+    });
+
+    expect(focusedRowIndex()).toBe("0");
   });
 
   it("submits on Enter in the name field", async () => {

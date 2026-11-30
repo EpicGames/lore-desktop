@@ -16,7 +16,7 @@ import {
   TextField,
   themeVars,
 } from "@epicgames/eds-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { useBranchExplorerTranslation } from "../i18n";
 
@@ -33,6 +33,32 @@ const contentRowStyle: CSSProperties = {
 };
 
 const fieldStyle: CSSProperties = { flex: 1, minWidth: 0 };
+
+// A virtualized list fills its menu instead of sizing it, so the menu needs an
+// explicit height: one row per match, up to 200px.
+const menuRowHeight = `calc(2 * ${themeVars.selection.paddingTopBottom.child.xlNext} + ${themeVars.selection.adornmentNext})`;
+const menuBorderAndPadding = "4px";
+const menuMaxHeight = "200px";
+
+const virtualizationConfig = { mode: "dynamic" as const };
+
+const matchesSearch = (label: string, search: string) =>
+  label.toLowerCase().includes(search.toLowerCase());
+
+// EDS pads the label of the selected row, which would make that row taller.
+const branchNameStyle: CSSProperties = {
+  display: "block",
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  whiteSpace: "nowrap",
+  paddingBlockStart: 0,
+};
+
+const renderBranchName = ({ label }: { label: string }) => (
+  <Text variant="uiMD" style={branchNameStyle} title={label}>
+    {label}
+  </Text>
+);
 
 const arrowsStyle: CSSProperties = {
   display: "flex",
@@ -142,6 +168,53 @@ export function NewBranchModal({
     [options, baseBranchId]
   );
 
+  const [baseInputValue, setBaseInputValue] = useState("");
+  // The input shows the selected label until the user types; that is not a search.
+  const baseSearch =
+    baseInputValue === selectedOption?.label ? "" : baseInputValue;
+  const visibleOptionCount = useMemo(
+    () =>
+      baseSearch
+        ? options.filter((o) => matchesSearch(o.label, baseSearch)).length
+        : options.length,
+    [options, baseSearch]
+  );
+  const comboBoxRef = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+
+  // EDS resets its input silently when the selected branch is picked again.
+  const syncInputValue = useCallback((menu: HTMLDivElement | null) => {
+    menuRef.current = menu;
+    const input = comboBoxRef.current?.querySelector("input");
+    if (menu && input) {
+      setBaseInputValue(input.value);
+    }
+  }, []);
+
+  // EDS's wrap from the first row to the last breaks the next Up arrow.
+  const stopWrapToLastRow = useCallback(
+    (event: KeyboardEvent<HTMLDivElement>) => {
+      const focused =
+        menuRef.current?.querySelector<HTMLElement>("[data-focus]");
+      if (event.key === "ArrowUp" && focused?.dataset.index === "0") {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    },
+    []
+  );
+
+  const menuProps = useMemo(
+    () => ({
+      ref: syncInputValue,
+      style: {
+        overflowX: "hidden" as const,
+        height: `min(calc(${visibleOptionCount} * ${menuRowHeight} + ${menuBorderAndPadding}), ${menuMaxHeight})`,
+      },
+    }),
+    [syncInputValue, visibleOptionCount]
+  );
+
   const trimmedName = name.trim();
   const canSubmit = trimmedName.length > 0 && !creating;
 
@@ -205,6 +278,7 @@ export function NewBranchModal({
         <ModalContent>
           <div style={contentRowStyle}>
             <ComboBox
+              ref={comboBoxRef}
               label={t("newBranch.parentBranch")}
               placeholder={t("newBranch.parentPlaceholder")}
               startAdornment={<BranchIcon />}
@@ -217,6 +291,12 @@ export function NewBranchModal({
               }}
               disabled={creating || options.length === 0}
               menuPlacement="bottom"
+              menuProps={menuProps}
+              onInputChange={setBaseInputValue}
+              onKeyDownCapture={stopWrapToLastRow}
+              virtualized
+              virtualizationConfig={virtualizationConfig}
+              renderListItem={renderBranchName}
               required
               style={fieldStyle}
             />

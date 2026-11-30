@@ -3,19 +3,33 @@
 
 // @vitest-environment jsdom
 
+import { themeVars } from "@epicgames/eds-react";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { act } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { ReactNode } from "react";
+import type { KeyboardEvent, ReactNode } from "react";
 
 const dispatch = vi.fn(() => ({ unwrap: () => Promise.resolve() }));
 const loreBranchCreate = vi.fn((args: unknown) => ({
   type: "lore/branchCreate",
   payload: args,
 }));
-const comboBoxRenders = vi.hoisted(() => ({ count: 0 }));
+const comboBoxRenders = vi.hoisted(() => ({
+  count: 0,
+  lastProps: null as null | {
+    ref?: { current: HTMLDivElement | null };
+    virtualized?: boolean;
+    menuProps?: {
+      ref?: (menu: HTMLDivElement | null) => void;
+      style?: { height?: string };
+    };
+    onInputChange?: (value: string) => void;
+    onKeyDownCapture?: (event: KeyboardEvent<HTMLDivElement>) => void;
+    renderListItem?: (option: { label: string; value: string }) => ReactNode;
+  },
+}));
 const branchesState = vi.hoisted(() => ({
   createBranchError: null as string | null,
 }));
@@ -71,8 +85,9 @@ vi.mock("@epicgames/eds-react", async (importOriginal) => ({
   ModalFooter: ({ submitButton }: { submitButton: ReactNode }) => (
     <>{submitButton}</>
   ),
-  ComboBox: () => {
+  ComboBox: (props: NonNullable<typeof comboBoxRenders.lastProps>) => {
     comboBoxRenders.count++;
+    comboBoxRenders.lastProps = props;
     return null;
   },
   Button: ({
@@ -125,6 +140,8 @@ const typeBranchName = (value: string) =>
 
 const createButton = () =>
   screen.getByRole("button", { name: "branches.dialog.button.create" });
+
+const menuHeight = () => comboBoxRenders.lastProps!.menuProps?.style?.height;
 
 describe("NewBranchFormConnected validation", () => {
   beforeEach(() => {
@@ -201,5 +218,72 @@ describe("NewBranchFormConnected validation", () => {
     expect(loreBranchCreate).toHaveBeenCalledWith(
       expect.objectContaining({ branch: "aq-feature" })
     );
+  });
+
+  it("virtualizes the base-branch menu and sizes it to the matching branches", () => {
+    renderForm();
+    const props = comboBoxRenders.lastProps!;
+    expect(props.virtualized).toBe(true);
+    expect(props.menuProps?.style?.height).toMatch(/^min\(calc\(1 \* /);
+
+    act(() => props.onInputChange?.("zzz"));
+    expect(comboBoxRenders.lastProps!.menuProps?.style?.height).toMatch(
+      /^min\(calc\(0 \* /
+    );
+  });
+
+  it("sizes a menu row by its padding and content", () => {
+    renderForm();
+
+    expect(menuHeight()).toContain(
+      `1 * calc(2 * ${themeVars.selection.paddingTopBottom.child.xlNext} + ${themeVars.selection.adornmentNext})`
+    );
+  });
+
+  it("ends a long name in an ellipsis and shows it in full on hover", () => {
+    renderForm();
+    const longName = `feature/${"very-long-".repeat(12)}name`;
+
+    render(
+      comboBoxRenders.lastProps!.renderListItem?.({
+        label: longName,
+        value: longName,
+      })
+    );
+
+    expect(screen.getByTitle(longName).getAttribute("style")).toBe(
+      "display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-block-start: 0;"
+    );
+  });
+
+  it("drops a search that EDS ended without reporting it", () => {
+    renderForm();
+    const { ref, menuProps, onInputChange } = comboBoxRenders.lastProps!;
+    act(() => onInputChange?.("zzz"));
+    expect(menuHeight()).toMatch(/^min\(calc\(0 \* /);
+
+    const comboBox = document.createElement("div");
+    comboBox.innerHTML = '<input value="main" />';
+    ref!.current = comboBox;
+    act(() => menuProps?.ref?.(document.createElement("div")));
+
+    expect(menuHeight()).toMatch(/^min\(calc\(1 \* /);
+  });
+
+  it("stops Up on the first row from wrapping to the last row", () => {
+    renderForm();
+    const { menuProps, onKeyDownCapture } = comboBoxRenders.lastProps!;
+    const menu = document.createElement("div");
+    menu.innerHTML = '<div data-focus="true" data-index="0"></div>';
+    menuProps?.ref?.(menu);
+    const up = {
+      key: "ArrowUp",
+      preventDefault: vi.fn(),
+      stopPropagation: vi.fn(),
+    };
+
+    onKeyDownCapture?.(up as unknown as KeyboardEvent<HTMLDivElement>);
+
+    expect(up.stopPropagation).toHaveBeenCalled();
   });
 });

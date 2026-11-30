@@ -41,7 +41,7 @@ import { push } from "redux-first-history";
 
 import type { CssProps } from "@renderer/theme/styles";
 import type { JSONSchemaType } from "ajv";
-import type { DetailedHTMLProps, HTMLAttributes } from "react";
+import type { CSSProperties, KeyboardEvent } from "react";
 
 const contentContainerStyle: CssProps = {
   display: "flex",
@@ -63,14 +63,31 @@ const errorMessageStyle: CssProps = {
   paddingTop: spacing(3),
 };
 
-const comboBoxMenuProps: DetailedHTMLProps<
-  HTMLAttributes<HTMLDivElement>,
-  HTMLDivElement
-> = {
-  style: {
-    maxHeight: "200px",
-  },
+// A virtualized list fills its menu instead of sizing it, so the menu needs an
+// explicit height: one row per match, up to the old 200px cap.
+const menuRowHeight = `calc(2 * ${themeVars.selection.paddingTopBottom.child.xlNext} + ${themeVars.selection.adornmentNext})`;
+const menuBorderAndPadding = "4px";
+const menuMaxHeight = "200px";
+
+const virtualizationConfig = { mode: "dynamic" as const };
+
+const matchesSearch = (name: string, search: string) =>
+  name.toLowerCase().includes(search.toLowerCase());
+
+// EDS pads the label of the selected row, which would make that row taller.
+const branchNameStyle: CSSProperties = {
+  display: "block",
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  whiteSpace: "nowrap",
+  paddingBlockStart: 0,
 };
+
+const renderBranchName = ({ label }: { label: string }) => (
+  <Text variant="uiMD" style={branchNameStyle} title={label}>
+    {label}
+  </Text>
+);
 
 const branchIcon = <BranchIcon />;
 
@@ -182,6 +199,11 @@ export const NewBranchFormConnected = () => {
   });
 
   const branchNames = useAppSelector(lastLoadedRepositoryBranchNamesSelector);
+  const branchNameLookup = useMemo(() => {
+    const lookup: Record<string, true> = Object.create(null);
+    for (const name of branchNames) lookup[name] = true;
+    return lookup;
+  }, [branchNames]);
   const errorMessage = useAppSelector(
     (state) => state.branches.createBranchError
   );
@@ -204,11 +226,11 @@ export const NewBranchFormConnected = () => {
   // retry while the disabled Create button never lets them.
   useEffect(() => {
     const unloadedBaseName = unloadedBaseNameRef.current;
-    if (unloadedBaseName && branchNames.includes(unloadedBaseName)) {
+    if (unloadedBaseName && branchNameLookup[unloadedBaseName]) {
       unloadedBaseNameRef.current = null;
       dispatch(setCreateBranchError(null));
     }
-  }, [branchNames, dispatch]);
+  }, [branchNameLookup, dispatch]);
 
   const handleCloseDialog = useCallback(() => {
     reset();
@@ -237,7 +259,7 @@ export const NewBranchFormConnected = () => {
     async ({ branchBaseValue, branchNewValue }: NewBranchFormSchema) => {
       // The default base is read once at mount and can name a branch the list
       // hasn't loaded yet; surface that instead of leaving the dialog inert.
-      if (!branchNames.includes(branchBaseValue.value)) {
+      if (!branchNameLookup[branchBaseValue.value]) {
         const message = t("branches.dialog.error.baseBranchNotLoaded", {
           name: branchBaseValue.value,
         });
@@ -274,7 +296,7 @@ export const NewBranchFormConnected = () => {
       }
     },
     [
-      branchNames,
+      branchNameLookup,
       currentBranchName,
       dispatch,
       handleCloseDialog,
@@ -287,6 +309,54 @@ export const NewBranchFormConnected = () => {
   const branchOptions: Option<string>[] = useMemo(
     () => branchNames.map((name) => ({ label: name, value: name })),
     [branchNames]
+  );
+
+  const selectedBranchBase = useWatch({ control, name: "branchBaseValue" });
+  const [branchInputValue, setBranchInputValue] = useState("");
+  // The input shows the selected label until the user types; that is not a search.
+  const branchSearch =
+    branchInputValue === selectedBranchBase?.label ? "" : branchInputValue;
+  const visibleBranchCount = useMemo(
+    () =>
+      branchSearch
+        ? branchNames.filter((name) => matchesSearch(name, branchSearch)).length
+        : branchNames.length,
+    [branchNames, branchSearch]
+  );
+  const comboBoxRef = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+
+  // EDS resets its input silently when the selected branch is picked again.
+  const syncInputValue = useCallback((menu: HTMLDivElement | null) => {
+    menuRef.current = menu;
+    const input = comboBoxRef.current?.querySelector("input");
+    if (menu && input) {
+      setBranchInputValue(input.value);
+    }
+  }, []);
+
+  // EDS's wrap from the first row to the last breaks the next Up arrow.
+  const stopWrapToLastRow = useCallback(
+    (event: KeyboardEvent<HTMLDivElement>) => {
+      const focused =
+        menuRef.current?.querySelector<HTMLElement>("[data-focus]");
+      if (event.key === "ArrowUp" && focused?.dataset.index === "0") {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    },
+    []
+  );
+
+  const comboBoxMenuProps = useMemo(
+    () => ({
+      ref: syncInputValue,
+      style: {
+        overflowX: "hidden" as const,
+        height: `min(calc(${visibleBranchCount} * ${menuRowHeight} + ${menuBorderAndPadding}), ${menuMaxHeight})`,
+      },
+    }),
+    [syncInputValue, visibleBranchCount]
   );
 
   if (!repositoryId) return null;
@@ -312,6 +382,7 @@ export const NewBranchFormConnected = () => {
                 control={control}
                 render={({ field: { onChange, value } }) => (
                   <ComboBox
+                    ref={comboBoxRef}
                     disabled={!branchNames.length}
                     required
                     options={branchOptions}
@@ -322,6 +393,11 @@ export const NewBranchFormConnected = () => {
                     onChange={onChange}
                     menuProps={comboBoxMenuProps}
                     menuPlacement="bottom"
+                    onInputChange={setBranchInputValue}
+                    onKeyDownCapture={stopWrapToLastRow}
+                    virtualized
+                    virtualizationConfig={virtualizationConfig}
+                    renderListItem={renderBranchName}
                     error={
                       currentBranchHasStagedFiles
                         ? t("branches.dialog.selector.parentBranch.error")
