@@ -252,6 +252,7 @@ export function createRevisionsCohortBatcher(
           force:
             cohortOpts.date !== undefined || cohortOpts.revision !== undefined,
           ...(cohortOpts.date !== undefined ? { date: cohortOpts.date } : {}),
+          fromRevisionIsCursor: cohortOpts.revision !== undefined,
           // Branch Explorer is this command's only consumer; the tag is what
           // lets pluginPageActivationMiddleware cancel these on nav-away.
           surface: "branchExplorer" as const,

@@ -16,6 +16,7 @@ import { loreBranchSwitch } from "../actions/loreBranchSwitch";
 import { loreLoadRepository } from "../actions/loreLoadRepository";
 import { loreRevisionCommit } from "../actions/loreRevisionCommit";
 import { loreRevisionSync } from "../actions/loreRevisionSync";
+import { revisionHistoryGapDropped } from "../actions/revisionHistoryGapDropped";
 
 import type { IInitialStateType } from "./revisionsSlice";
 import type { RevisionHistoryMetadata } from "../actions/loreRevisionHistory";
@@ -350,6 +351,29 @@ describe("revisionsSlice", () => {
       clearBranchRevisions({ repositoryId: "nope", branchId: "nope" })
     );
     expect(state).toEqual(initialState);
+  });
+
+  it("revisionHistoryGapDropped removes only the given hashes from one branch", () => {
+    const entry = {} as IInitialStateType["list"][string][string][string];
+    const state = reducer(
+      {
+        ...initialState,
+        list: {
+          "repo-1": {
+            main: { fresh: entry, old1: entry, old2: entry },
+            feature: { old1: entry },
+          },
+        },
+      },
+      revisionHistoryGapDropped({
+        repositoryId: "repo-1",
+        branchId: "main",
+        hashes: ["old1", "old2", "missing"],
+      })
+    );
+
+    expect(Object.keys(state.list["repo-1"]["main"])).toEqual(["fresh"]);
+    expect(Object.keys(state.list["repo-1"]["feature"])).toEqual(["old1"]);
   });
 
   it("sets selectedRevisionsBranchId", () => {

@@ -12,7 +12,11 @@ import {
   vi,
 } from "vitest";
 
-import { loreRevisionHistory } from "./loreRevisionHistory";
+import {
+  loreRevisionHistory,
+  MAX_GAP_FILL_REVISIONS,
+} from "./loreRevisionHistory";
+import { revisionHistoryGapDropped } from "./revisionHistoryGapDropped";
 
 import type { LoreEvent } from "@lore-vcs/sdk/types/events";
 import type { AwaitLoreInvokeOptions } from "@renderer/utils/awaitLoreInvoke";
@@ -99,11 +103,14 @@ describe("loreRevisionHistory tolerance", () => {
   });
 });
 
+let streamedHashes: string[] = [];
+
 // Replay one page of entries per invoke, stopping at the first abort (as the
 // real stream does), then resolve — or reject with an AbortError when the
 // delta-stop fired, matching awaitLoreInvoke's cancellation contract.
 const streamPages = (pages: LoreEvent[][]) => {
   let call = 0;
+  streamedHashes = [];
   awaitLoreInvokeMock.mockImplementation(
     (options: AwaitLoreInvokeOptions<unknown>) => {
       const events = pages[Math.min(call, pages.length - 1)];
@@ -111,6 +118,9 @@ const streamPages = (pages: LoreEvent[][]) => {
       for (const event of events) {
         if (options.signal?.aborted) break;
         options.onEvent?.(event);
+        if (event.tag === LoreEventTag.REVISION_HISTORY_ENTRY) {
+          streamedHashes.push(event.data.revision);
+        }
       }
       return options.signal?.aborted
         ? Promise.reject(
@@ -128,26 +138,30 @@ const runFrom = (opts: {
   fromRevision: string;
   date?: number;
   surface?: "revisionsPage" | "branchExplorer";
+  fromRevisionIsCursor?: boolean;
+  length?: number;
 }) => {
   runCounter++;
   const repositoryId = `repo-${runCounter}`;
   const branchKey = `branch-${runCounter}`;
-  const state = {
-    revisions: {
-      list: opts.knownHashes.length
-        ? {
-            [repositoryId]: {
-              [branchKey]: Object.fromEntries(
-                opts.knownHashes.map((hash) => [hash, {}])
-              ),
-            },
-          }
-        : {},
-      selectedRevisionsBranchId: null,
-    },
-    branches: { selectedBranchId: null },
-  };
-  const getState = vi.fn().mockReturnValue(state);
+  const getState = vi.fn(() => {
+    const hashes = [...opts.knownHashes, ...streamedHashes];
+    return {
+      revisions: {
+        list: hashes.length
+          ? {
+              [repositoryId]: {
+                [branchKey]: Object.fromEntries(
+                  hashes.map((hash) => [hash, {}])
+                ),
+              },
+            }
+          : {},
+        selectedRevisionsBranchId: null,
+      },
+      branches: { selectedBranchId: null },
+    };
+  });
   // Runs nested thunks for real so a continuation dispatch shows up as a
   // second awaitLoreInvoke call.
   const dispatch = vi.fn((action: unknown) =>
@@ -159,16 +173,18 @@ const runFrom = (opts: {
         )
       : action
   );
-  return loreRevisionHistory({
+  const result = loreRevisionHistory({
     repositoryId,
     branchKey,
     path: REPO_PATH,
     fromRevision: opts.fromRevision,
-    length: PAGE,
+    length: opts.length ?? PAGE,
     force: true,
     ...(opts.date !== undefined ? { date: opts.date } : {}),
     ...(opts.surface ? { surface: opts.surface } : {}),
+    ...(opts.fromRevisionIsCursor ? { fromRevisionIsCursor: true } : {}),
   })(dispatch, getState, undefined);
+  return Object.assign(result, { dispatch, repositoryId, branchKey });
 };
 
 const signalOf = (callIndex: number) =>
@@ -178,12 +194,21 @@ const signalOf = (callIndex: number) =>
     ][0] as AwaitLoreInvokeOptions<never>
   ).signal;
 
-const anchorOf = (callIndex: number) =>
+const libArgsOf = (callIndex: number) =>
   (
     awaitLoreInvokeMock.mock.calls[callIndex][0] as AwaitLoreInvokeOptions<{
       revision?: string;
+      length?: number;
     }>
-  ).args.loreLibArgs.revision;
+  ).args.loreLibArgs;
+
+const anchorOf = (callIndex: number) => libArgsOf(callIndex).revision;
+
+// A full page: its anchor followed by `count` new revisions.
+const pageFrom = (anchor: string, prefix: string, count: number) => [
+  entryEvent(anchor),
+  ...Array.from({ length: count }, (_, i) => entryEvent(`${prefix}-${i}`)),
+];
 
 describe("loreRevisionHistory delta-stop", () => {
   it("stops the walk and fulfills when a known hash arrives mid-stream", async () => {
@@ -261,5 +286,89 @@ describe("loreRevisionHistory delta-stop", () => {
     await runFrom({ knownHashes: ["old"], fromRevision: "tip", date: 1000 });
 
     expect(awaitLoreInvokeMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("neither continues nor drops newer cached history when paging back from a cursor", async () => {
+    streamPages([
+      [entryEvent("oldest"), entryEvent("p0")],
+      [entryEvent("p0"), entryEvent("p1")],
+      [entryEvent("p1"), entryEvent("p2")],
+      [entryEvent("p2"), entryEvent("p3")],
+    ]);
+
+    const run = runFrom({
+      knownHashes: ["newer", "oldest"],
+      fromRevision: "oldest",
+      fromRevisionIsCursor: true,
+    });
+    await run;
+
+    expect(awaitLoreInvokeMock).toHaveBeenCalledTimes(1);
+    expect(run.dispatch).not.toHaveBeenCalledWith(
+      expect.objectContaining({ type: revisionHistoryGapDropped.type })
+    );
+  });
+
+  it(`stops after ${MAX_GAP_FILL_REVISIONS} revisions and drops the disconnected cached region`, async () => {
+    // 150-revision pages: 149 + 149 new, then a page trimmed to the 102 left.
+    streamPages([
+      pageFrom("tip", "a", 149),
+      pageFrom("a-148", "b", 149),
+      pageFrom("b-148", "c", 102),
+    ]);
+
+    const run = runFrom({
+      knownHashes: ["tip", "old1", "old2"],
+      fromRevision: "tip",
+      length: 150,
+    });
+    await run;
+
+    expect(awaitLoreInvokeMock).toHaveBeenCalledTimes(3);
+    expect(libArgsOf(1).length).toBe(150);
+    expect(libArgsOf(2).length).toBe(103);
+    expect(run.dispatch).toHaveBeenCalledWith(
+      revisionHistoryGapDropped({
+        repositoryId: run.repositoryId,
+        branchId: run.branchKey,
+        hashes: ["old1", "old2"],
+      })
+    );
+  });
+
+  it("does not continue past a first page longer than the cap", async () => {
+    const length = MAX_GAP_FILL_REVISIONS + 100;
+    streamPages([pageFrom("tip", "a", length - 1)]);
+
+    const run = runFrom({
+      knownHashes: ["tip", "old1", "old2"],
+      fromRevision: "tip",
+      length,
+    });
+    await run;
+
+    expect(awaitLoreInvokeMock).toHaveBeenCalledTimes(1);
+    expect(run.dispatch).toHaveBeenCalledWith(
+      revisionHistoryGapDropped({
+        repositoryId: run.repositoryId,
+        branchId: run.branchKey,
+        hashes: ["old1", "old2"],
+      })
+    );
+  });
+
+  it("drops nothing when a later page reaches the cache", async () => {
+    streamPages([
+      [entryEvent("tip"), entryEvent("a")],
+      [entryEvent("a"), entryEvent("old")],
+    ]);
+
+    const run = runFrom({ knownHashes: ["old"], fromRevision: "tip" });
+    await run;
+
+    expect(awaitLoreInvokeMock).toHaveBeenCalledTimes(2);
+    expect(run.dispatch).not.toHaveBeenCalledWith(
+      expect.objectContaining({ type: revisionHistoryGapDropped.type })
+    );
   });
 });

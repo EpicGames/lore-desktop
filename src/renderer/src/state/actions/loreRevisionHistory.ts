@@ -13,6 +13,7 @@ import { getErrorMessage, isNotFoundError } from "@shared/loreErrors";
 import { ulid } from "ulid";
 
 import { createRowRequestCountReporter, progressRowIdFor } from "./progressRow";
+import { revisionHistoryGapDropped } from "./revisionHistoryGapDropped";
 
 import type { RootState } from "../store";
 import type { LoreRevisionHistoryArgs } from "@lore-vcs/sdk/types/args";
@@ -41,6 +42,18 @@ export interface RevisionHistoryMetadata {
 }
 
 export const DEFAULT_REVISIONS_LIST = 25;
+
+// Revisions one request may walk to reach a moved branch's cached history. On a
+// repository whose `main` is about 800,000 revisions long, 100 revisions take
+// about 9 s, so an uncapped walk can run for hours. Counted in revisions, not
+// pages, because callers pick the page length (Branch Explorer reads up to 500).
+export const MAX_GAP_FILL_REVISIONS = 400;
+
+interface GapFillProgress {
+  revisionsWalked: number;
+  anchor: string;
+  cachedAtStart: Record<string, unknown>;
+}
 
 interface RevisionsHistoryRequest {
   globalArgs?: InvokeArguments["loreGlobalArgs"];
@@ -72,6 +85,10 @@ interface RevisionsHistoryRequest {
   // fetched fully via the selected branch) so large repos don't load—and
   // OOM rendering—the same deep history once per branch.
   onlyBranch?: boolean;
+  // `fromRevision` is the caller's paging cursor, not a branch tip.
+  fromRevisionIsCursor?: boolean;
+  // Set only by the thunk's own gap-fill continuation.
+  gapFill?: GapFillProgress;
 }
 
 export const loreRevisionHistory = createAsyncThunk<
@@ -236,25 +253,59 @@ export const loreRevisionHistory = createAsyncThunk<
 
   // A full page with no cache hit means more than `length` revisions landed
   // since the cached region was written, so the gap between the newest fetched
-  // revision and that region is still open — walk one more page. Terminates at
-  // a cache hit or at end of history. Skipped when the caller owns the paging:
-  // `date` (the visualizer's progressive load) or a paginating surface (the
-  // revisions page's scroll-back, whose anchor walks away from the cache and
-  // would never reach a stopping hash).
+  // revision and that region is still open — walk one more page, up to
+  // MAX_GAP_FILL_REVISIONS. Skipped when the caller owns the paging: `date` (the
+  // visualizer's progressive load), a `fromRevision` cursor, or a paginating
+  // surface (the revisions page's scroll-back, whose anchor walks away from the
+  // cache and would never reach a stopping hash).
   if (
     completed &&
     !stoppedAtCache &&
+    knownHashes &&
     hasKnownHashes &&
+    branchKey &&
+    fromRevision &&
     streamedEntries >= length &&
     lastHash &&
     date === undefined &&
-    surface !== "revisionsPage"
+    surface !== "revisionsPage" &&
+    !request.fromRevisionIsCursor
   ) {
-    await thunkAPI
-      .dispatch(
-        loreRevisionHistory({ ...request, branchKey, fromRevision: lastHash })
-      )
-      .unwrap();
+    const gapFill = request.gapFill ?? {
+      revisionsWalked: 0,
+      anchor: fromRevision,
+      cachedAtStart: knownHashes,
+    };
+    const revisionsWalked = gapFill.revisionsWalked + loadedEntries;
+    const remaining = MAX_GAP_FILL_REVISIONS - revisionsWalked;
+    if (remaining > 0) {
+      await thunkAPI
+        .dispatch(
+          loreRevisionHistory({
+            ...request,
+            branchKey,
+            fromRevision: lastHash,
+            // +1: each page re-streams its anchor, which isn't a new revision.
+            length: Math.min(length, remaining + 1),
+            gapFill: { ...gapFill, revisionsWalked },
+          })
+        )
+        .unwrap();
+    } else {
+      // Cap reached with the gap still open: the cached region no longer
+      // connects to the fresh pages. Drop it so the bucket stays contiguous;
+      // paging re-fetches older history on demand. The first anchor is kept
+      // because the walk re-streamed it into the fresh region.
+      thunkAPI.dispatch(
+        revisionHistoryGapDropped({
+          repositoryId,
+          branchId: branchKey,
+          hashes: Object.keys(gapFill.cachedAtStart).filter(
+            (hash) => hash !== gapFill.anchor
+          ),
+        })
+      );
+    }
   }
 
   return { stoppedAtCache };

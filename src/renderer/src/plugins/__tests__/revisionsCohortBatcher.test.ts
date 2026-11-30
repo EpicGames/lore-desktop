@@ -1025,6 +1025,7 @@ describe("revisionsCohortBatcher — tip-anchored dispatch", () => {
     expect(args).toMatchObject({
       fromRevision: "abc123def456abc123def456abc123def456abc1",
       branchKey: "b1",
+      fromRevisionIsCursor: false,
     });
     expect(args).not.toHaveProperty("branch");
   });
@@ -1152,6 +1153,7 @@ describe("revisionsCohortBatcher — tip-anchored dispatch", () => {
       branchKey: "b1",
       // A paged read must bypass the cached snapshot.
       force: true,
+      fromRevisionIsCursor: true,
     });
     expect(args).not.toHaveProperty("branch");
   });

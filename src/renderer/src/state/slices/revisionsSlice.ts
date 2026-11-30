@@ -8,6 +8,7 @@ import { loreLoadRepository } from "../actions/loreLoadRepository";
 import { loreRevisionCommit } from "../actions/loreRevisionCommit";
 import { loreRevisionHistory } from "../actions/loreRevisionHistory";
 import { loreRevisionSync } from "../actions/loreRevisionSync";
+import { revisionHistoryGapDropped } from "../actions/revisionHistoryGapDropped";
 
 import type { RevisionHistoryMetadata } from "../actions/loreRevisionHistory";
 import type { LoreRevisionHistoryEntryEventData } from "@lore-vcs/sdk/types/events";
@@ -142,6 +143,14 @@ const revisionsSlice = createSlice({
     },
   },
   extraReducers(builder) {
+    builder.addCase(revisionHistoryGapDropped, (state, action) => {
+      const { repositoryId, branchId, hashes } = action.payload;
+      const branchMap = state.list[repositoryId]?.[branchId];
+      if (!branchMap) return;
+      for (const hash of hashes) {
+        delete branchMap[hash];
+      }
+    });
     // Reset manual branch override whenever the global branch changes so the
     // revisions tab stays in sync with the rest of the UI.
     builder.addMatcher(loreBranchSwitch.pending.match, (state) => {
