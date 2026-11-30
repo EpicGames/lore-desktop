@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 import { LoreEventTag } from "@lore-vcs/sdk/types/enums";
+import { loreRepositoryExceedsScanGate } from "@renderer/state/actions/loreRepositoryExceedsScanGate";
 import { logScanStart } from "@renderer/state/actions/loreRepositoryScan";
+import { useAppDispatch } from "@renderer/state/hooks";
 import { awaitLoreInvoke, isAbortError } from "@renderer/utils/awaitLoreInvoke";
 import log from "electron-log";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -13,12 +15,15 @@ import type { LoreRepositoryStatusArgs } from "@lore-vcs/sdk/types/args";
 interface CheckResult {
   repositoryPath: string;
   count: number | null;
+  tooLargeToCheck?: boolean;
 }
 
 export interface UncommittedChangeCount {
   isChecking: boolean;
-  // null while checking, when no path is given, or when the read failed.
+  // null while checking, when no path is given, when the read failed, or when
+  // the repository is too large to scan.
   count: number | null;
+  tooLargeToCheck: boolean;
   // Aborts the read now, rather than on the next render's effect cleanup.
   cancel: () => void;
 }
@@ -32,8 +37,10 @@ const STATUS_ARGS: LoreRepositoryStatusArgs = { staged: true, scan: true };
 export const CHECK_TIMEOUT_MS = 30_000;
 
 export function useUncommittedChangeCount(
-  repositoryPath: string | null
+  repositoryPath: string | null,
+  repositoryId: string | null
 ): UncommittedChangeCount {
+  const dispatch = useAppDispatch();
   const [result, setResult] = useState<CheckResult | null>(null);
   const controllerRef = useRef<AbortController | null>(null);
 
@@ -55,27 +62,44 @@ export function useUncommittedChangeCount(
       controller.abort();
     }, CHECK_TIMEOUT_MS);
 
-    const commandId = ulid();
-    logScanStart(commandId, "delete-check");
-    awaitLoreInvoke<LoreRepositoryStatusArgs>({
-      signal: controller.signal,
-      // The reply can overtake the streamed file events; COMPLETE cannot, so
-      // resolving on it publishes the full count.
-      resolveOnComplete: true,
-      args: {
-        commandId,
-        loreLibCall: "repositoryStatus",
-        repositoryPath,
-        loreLibArgs: STATUS_ARGS,
-      },
-      onEvent: (event) => {
-        if (event.tag === LoreEventTag.REPOSITORY_STATUS_FILE) count++;
-      },
-    })
+    const scan = async (): Promise<boolean> => {
+      // A full scan of a repository above the automatic-scan gate can run for
+      // minutes while holding the repository lock.
+      const tooLarge =
+        repositoryId !== null &&
+        (await dispatch(
+          loreRepositoryExceedsScanGate({ repositoryPath, repositoryId })
+        ).unwrap());
+      if (tooLarge || controller.signal.aborted) return tooLarge;
+      const commandId = ulid();
+      logScanStart(commandId, "delete-check");
+      await awaitLoreInvoke<LoreRepositoryStatusArgs>({
+        signal: controller.signal,
+        // The reply can overtake the streamed file events; COMPLETE cannot, so
+        // resolving on it publishes the full count.
+        resolveOnComplete: true,
+        args: {
+          commandId,
+          loreLibCall: "repositoryStatus",
+          repositoryPath,
+          loreLibArgs: STATUS_ARGS,
+        },
+        onEvent: (event) => {
+          if (event.tag === LoreEventTag.REPOSITORY_STATUS_FILE) count++;
+        },
+      });
+      return false;
+    };
+
+    scan()
       .finally(() => clearTimeout(timer))
-      .then(() => {
+      .then((tooLargeToCheck) => {
         if (controller.signal.aborted) return;
-        setResult({ repositoryPath, count });
+        setResult(
+          tooLargeToCheck
+            ? { repositoryPath, count: null, tooLargeToCheck }
+            : { repositoryPath, count }
+        );
       })
       .catch((err: unknown) => {
         if (controller.signal.aborted || isAbortError(err)) return;
@@ -93,11 +117,18 @@ export function useUncommittedChangeCount(
       // Reopening the dialog for the same path must not show the last count.
       setResult(null);
     };
-  }, [repositoryPath]);
+  }, [dispatch, repositoryPath, repositoryId]);
 
-  if (!repositoryPath) return { isChecking: false, count: null, cancel };
-  if (result?.repositoryPath !== repositoryPath) {
-    return { isChecking: true, count: null, cancel };
+  if (!repositoryPath) {
+    return { isChecking: false, count: null, tooLargeToCheck: false, cancel };
   }
-  return { isChecking: false, count: result.count, cancel };
+  if (result?.repositoryPath !== repositoryPath) {
+    return { isChecking: true, count: null, tooLargeToCheck: false, cancel };
+  }
+  return {
+    isChecking: false,
+    count: result.count,
+    tooLargeToCheck: result.tooLargeToCheck ?? false,
+    cancel,
+  };
 }

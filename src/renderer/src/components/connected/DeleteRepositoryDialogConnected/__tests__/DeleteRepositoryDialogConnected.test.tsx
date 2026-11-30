@@ -89,6 +89,13 @@ vi.mock("@epicgames/eds-react", async (importOriginal) => ({
   ),
 }));
 
+vi.mock("@renderer/state/actions/loreRepositoryExceedsScanGate", () => ({
+  loreRepositoryExceedsScanGate: (args: unknown) => ({
+    type: "exceedsScanGate",
+    args,
+  }),
+}));
+
 const { DeleteRepositoryDialogConnected } =
   await import("../DeleteRepositoryDialogConnected");
 const { addAlertBanner } =
@@ -208,6 +215,61 @@ describe("DeleteRepositoryDialogConnected uncommitted-change warning", () => {
       screen.getByText("repositories.delete.uncommittedChanges:3")
     ).toBeTruthy();
     expect(screen.queryByText(CHECKING)).toBeNull();
+  });
+
+  it("skips the scan and says so when the repository is over the size gate", async () => {
+    dispatch.mockImplementation((action: { type?: string }) =>
+      action.type === "exceedsScanGate"
+        ? { unwrap: () => Promise.resolve(true) }
+        : action
+    );
+
+    render(
+      <DeleteRepositoryDialogConnected
+        repo={{ ...REPO, id: "repo-id" } as SliceRepository}
+        onClose={vi.fn()}
+      />
+    );
+    await flush();
+
+    expect(dispatch).toHaveBeenCalledWith({
+      type: "exceedsScanGate",
+      args: { repositoryPath: "/repos/game", repositoryId: "repo-id" },
+    });
+    expect(awaitLoreInvoke).not.toHaveBeenCalled();
+    expect(
+      screen.getByText("repositories.delete.tooLargeToCheck")
+    ).toBeTruthy();
+    expect(screen.queryByText(CHECKING)).toBeNull();
+    dispatch.mockReset();
+  });
+
+  it("scans as before when the repository is under the size gate", async () => {
+    dispatch.mockImplementation((action: { type?: string }) =>
+      action.type === "exceedsScanGate"
+        ? { unwrap: () => Promise.resolve(false) }
+        : action
+    );
+    const read = statusRead();
+
+    render(
+      <DeleteRepositoryDialogConnected
+        repo={{ ...REPO, id: "repo-id" } as SliceRepository}
+        onClose={vi.fn()}
+      />
+    );
+    await flush();
+    read.files(2);
+    read.complete();
+    await flush();
+
+    expect(
+      screen.getByText("repositories.delete.uncommittedChanges:2")
+    ).toBeTruthy();
+    expect(
+      screen.queryByText("repositories.delete.tooLargeToCheck")
+    ).toBeNull();
+    dispatch.mockReset();
   });
 
   it("shows no warning for a clean repository", async () => {

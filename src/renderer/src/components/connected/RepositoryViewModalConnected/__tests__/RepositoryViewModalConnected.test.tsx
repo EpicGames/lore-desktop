@@ -238,11 +238,19 @@ vi.mock("@renderer/state/actions/loreRepositoryViewListFiles", () => ({
     unwrap: listFilesUnwrap,
   }),
 }));
+const checkLocalChangesAbort = vi.fn();
+// Tests give the changes as a bare array; the thunk resolves to a result object.
 vi.mock("@renderer/state/actions/loreRepositoryViewCheckLocalChanges", () => ({
   loreRepositoryViewCheckLocalChanges: (args: unknown) => ({
     type: "checkLocalChanges",
     args,
-    unwrap: checkLocalChangesUnwrap,
+    abort: checkLocalChangesAbort,
+    unwrap: () =>
+      Promise.resolve(checkLocalChangesUnwrap()).then((result: unknown) =>
+        Array.isArray(result)
+          ? { changes: result, tooLargeToCheck: false }
+          : result
+      ),
   }),
 }));
 vi.mock("@renderer/state/actions/loreRepositoryViewDryRun", () => ({
@@ -313,6 +321,7 @@ beforeEach(() => {
   onClose.mockReset();
   listFilesUnwrap.mockReset().mockResolvedValue([]);
   checkLocalChangesUnwrap.mockReset().mockResolvedValue([]);
+  checkLocalChangesAbort.mockReset();
   dryRunUnwrap.mockReset().mockResolvedValue({
     addFileCount: 0,
     addByteCount: 0,
@@ -411,6 +420,123 @@ describe("RepositoryViewModalConnected", () => {
       "repositoryView.footer.apply"
     ) as HTMLButtonElement;
     expect(applyButton.disabled).toBe(false);
+  });
+
+  it("warns without blocking Apply when the repository is too large to check for local changes", async () => {
+    checkLocalChangesUnwrap.mockResolvedValue({
+      changes: [],
+      tooLargeToCheck: true,
+    });
+
+    await act(async () => {
+      renderModal();
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByText("fake-tree-toggle-engine"));
+    });
+    await waitFor(() => {
+      expect(dryRunUnwrap).toHaveBeenCalled();
+    });
+
+    expect(
+      screen.getByText("repositoryView.footer.localChangesTooLarge")
+    ).toBeTruthy();
+    const applyButton = screen.getByText(
+      "repositoryView.footer.apply"
+    ) as HTMLButtonElement;
+    expect(applyButton.disabled).toBe(false);
+  });
+
+  it("aborts a pending local-changes scan when a newer check starts", async () => {
+    checkLocalChangesUnwrap.mockImplementationOnce(() => new Promise(() => {}));
+
+    await act(async () => {
+      renderModal();
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByText("fake-tree-toggle-engine"));
+    });
+    await waitFor(() => {
+      expect(checkLocalChangesUnwrap).toHaveBeenCalledTimes(1);
+    });
+    expect(checkLocalChangesAbort).not.toHaveBeenCalled();
+
+    // Unticking and re-ticking starts a newer check while the first is pending.
+    await act(async () => {
+      fireEvent.click(screen.getByText("fake-tree-toggle-engine"));
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByText("fake-tree-toggle-engine"));
+    });
+    await waitFor(() => {
+      expect(checkLocalChangesUnwrap.mock.calls.length).toBeGreaterThanOrEqual(
+        2
+      );
+    });
+    expect(checkLocalChangesAbort).toHaveBeenCalled();
+  });
+
+  it("aborts a pending local-changes scan when the dialog closes while staying mounted", async () => {
+    checkLocalChangesUnwrap.mockImplementationOnce(() => new Promise(() => {}));
+
+    const { rerender } = render(
+      <RepositoryViewModalConnected isOpen onClose={onClose} />
+    );
+    await act(async () => {
+      fireEvent.click(screen.getByText("fake-tree-toggle-engine"));
+    });
+    await waitFor(() => {
+      expect(checkLocalChangesUnwrap).toHaveBeenCalledTimes(1);
+    });
+    expect(checkLocalChangesAbort).not.toHaveBeenCalled();
+
+    await act(async () => {
+      rerender(
+        <RepositoryViewModalConnected isOpen={false} onClose={onClose} />
+      );
+    });
+
+    expect(checkLocalChangesAbort).toHaveBeenCalledTimes(1);
+  });
+
+  it("aborts a pending local-changes scan when the rules return to the starting view", async () => {
+    checkLocalChangesUnwrap.mockImplementationOnce(() => new Promise(() => {}));
+
+    await act(async () => {
+      renderModal();
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByText("fake-tree-toggle-engine"));
+    });
+    await waitFor(() => {
+      expect(checkLocalChangesUnwrap).toHaveBeenCalledTimes(1);
+    });
+    expect(checkLocalChangesAbort).not.toHaveBeenCalled();
+
+    await act(async () => {
+      fireEvent.change(screen.getByLabelText("repositoryView.right.title"), {
+        target: { value: "__everything__" },
+      });
+    });
+
+    expect(checkLocalChangesAbort).toHaveBeenCalledTimes(1);
+    expect(checkLocalChangesUnwrap).toHaveBeenCalledTimes(1);
+  });
+
+  it("aborts a still-pending local-changes scan when the dry run fails", async () => {
+    checkLocalChangesUnwrap.mockImplementationOnce(() => new Promise(() => {}));
+    dryRunUnwrap.mockRejectedValueOnce(new Error("dry run failed"));
+
+    await act(async () => {
+      renderModal();
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByText("fake-tree-toggle-engine"));
+    });
+
+    await waitFor(() => {
+      expect(checkLocalChangesAbort).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("ignores an older check's result when it resolves after a newer one, instead of overwriting it", async () => {

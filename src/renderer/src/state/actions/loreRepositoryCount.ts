@@ -14,6 +14,8 @@ import type { LoreRepositoryStatusCountEvent } from "@lore-vcs/sdk/types/events"
 export interface LoreRepositoryCountRequest {
   repositoryPath: string;
   repositoryId: string;
+  // Absolute paths to count under; omitted counts the whole repository.
+  paths?: string[];
 }
 
 export interface LoreRepositoryCountResult {
@@ -29,8 +31,10 @@ export interface LoreRepositoryCountResult {
 export const loreRepositoryCount = createAsyncThunk<
   LoreRepositoryCountResult,
   LoreRepositoryCountRequest
->("lore/repositoryCount", async ({ repositoryPath, repositoryId }) => {
-  const statusArgs: LoreRepositoryStatusArgs = { count: true };
+>("lore/repositoryCount", async ({ repositoryPath, repositoryId, paths }) => {
+  const statusArgs: LoreRepositoryStatusArgs = paths
+    ? { count: true, paths }
+    : { count: true };
 
   const counts = await enqueueLoreCall<{ directories: number; files: number }>(
     repositoryStatusKey(repositoryPath, statusArgs),

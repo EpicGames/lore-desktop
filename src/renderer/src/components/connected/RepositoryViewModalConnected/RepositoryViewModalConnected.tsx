@@ -45,6 +45,7 @@ import { pendingViewApplyForCurrentRepositorySelector } from "@renderer/state/se
 import { repositoryViewSelector } from "@renderer/state/selectors/repositoryViewSelector";
 import { clearPendingViewApply } from "@renderer/state/slices/pendingViewApplySlice";
 import { spacing } from "@renderer/theme/spacing";
+import { isCancellation } from "@renderer/utils/awaitLoreInvoke";
 import { createIsPathExcluded } from "@renderer/utils/createIsPathExcluded";
 import { formatFileSize } from "@renderer/utils/formatFileSize";
 import {
@@ -328,6 +329,7 @@ export const RepositoryViewModalConnected = ({
   const [dryRunSummary, setDryRunSummary] =
     useState<RepositoryViewDryRunSummary | null>(null);
   const [checkError, setCheckError] = useState<string | null>(null);
+  const [localChangesUnchecked, setLocalChangesUnchecked] = useState(false);
   const [isChecking, setIsChecking] = useState(false);
   const [isApplying, setIsApplying] = useState(false);
   const [applyError, setApplyError] = useState<ApplyErrorState | null>(null);
@@ -379,6 +381,7 @@ export const RepositoryViewModalConnected = ({
     );
     setResetToken((prev) => prev + 1);
     setLocalChanges(null);
+    setLocalChangesUnchecked(false);
     setDryRunSummary(null);
     setCheckError(null);
     setApplyError(null);
@@ -428,6 +431,8 @@ export const RepositoryViewModalConnected = ({
   // started (debounce delay, or overlap) can tell it's stale and skip
   // applying its result over a fresher one.
   const checkGenerationRef = useRef(0);
+  // The local-changes scan a newer check replaces is aborted, not left to run.
+  const inFlightLocalChangesRef = useRef<{ abort: () => void } | null>(null);
 
   // Core of the pre-apply checks, extracted so handleApply can also run it
   // immediately and undebounced, right before Apply fires — the debounced
@@ -466,15 +471,19 @@ export const RepositoryViewModalConnected = ({
       const droppedFolders = isUnrepresentable
         ? []
         : parsedDroppedFolders.filter((folder) => !isAlreadyOutOfView(folder));
+      inFlightLocalChangesRef.current?.abort();
+      const localChangesCheck = dispatch(
+        loreRepositoryViewCheckLocalChanges({
+          repositoryPath,
+          repositoryId,
+          droppedFolders,
+          scanEverything: isUnrepresentable || scanEverything,
+        })
+      );
+      inFlightLocalChangesRef.current = localChangesCheck;
       try {
-        const [changes, summary] = await Promise.all([
-          dispatch(
-            loreRepositoryViewCheckLocalChanges({
-              repositoryPath,
-              droppedFolders,
-              scanEverything: isUnrepresentable || scanEverything,
-            })
-          ).unwrap(),
+        const [{ changes, tooLargeToCheck }, summary] = await Promise.all([
+          localChangesCheck.unwrap(),
           dispatch(
             loreRepositoryViewDryRun({
               repositoryPath,
@@ -500,10 +509,15 @@ export const RepositoryViewModalConnected = ({
               (change) => !isPathIncluded(candidateSelections, change.path)
             );
         setLocalChanges(blockingChanges);
+        setLocalChangesUnchecked(tooLargeToCheck);
         setDryRunSummary(summary);
         return { status: "ok", blockingChanges };
       } catch (error) {
-        if (generation !== checkGenerationRef.current) {
+        // An aborted scan was replaced by a newer check, which owns the verdict.
+        if (
+          generation !== checkGenerationRef.current ||
+          isCancellation(error)
+        ) {
           return { status: "stale" };
         }
         const message = getErrorMessage(error) ?? String(error);
@@ -511,6 +525,10 @@ export const RepositoryViewModalConnected = ({
         setCheckError(message);
         return { status: "error", message };
       } finally {
+        localChangesCheck.abort();
+        if (inFlightLocalChangesRef.current === localChangesCheck) {
+          inFlightLocalChangesRef.current = null;
+        }
         if (generation === checkGenerationRef.current) setIsChecking(false);
       }
     },
@@ -553,6 +571,7 @@ export const RepositoryViewModalConnected = ({
   useLayoutEffect(() => {
     return () => {
       checkGenerationRef.current += 1;
+      inFlightLocalChangesRef.current?.abort();
     };
   }, []);
 
@@ -566,6 +585,7 @@ export const RepositoryViewModalConnected = ({
   useLayoutEffect(() => {
     if (!isOpen) {
       checkGenerationRef.current += 1;
+      inFlightLocalChangesRef.current?.abort();
     }
   }, [isOpen]);
 
@@ -579,14 +599,17 @@ export const RepositoryViewModalConnected = ({
     // not whatever's edited next.
     setApplyError(null);
     if (!hasChanges) {
+      inFlightLocalChangesRef.current?.abort();
       setIsChecking(false);
       setLocalChanges(null);
+      setLocalChangesUnchecked(false);
       setDryRunSummary(null);
       setCheckError(null);
       return;
     }
     setIsChecking(true);
     setLocalChanges(null);
+    setLocalChangesUnchecked(false);
     setDryRunSummary(null);
     setCheckError(null);
     void runChecks(currentRules, selections, customRules !== null);
@@ -976,12 +999,21 @@ export const RepositoryViewModalConnected = ({
           : t("repositoryView.footer.removesFiles", {
               count: dryRunSummary.removeFileCount,
             });
-      return (
+      const dryRunRow = (
         <div css={dryRunRowStyle}>
           <Tag size="sm" color="green" label={addsLabel} />
           <Tag size="sm" color="yellow" label={removesLabel} />
           <Text variant="paragraphSM" color="secondary">
             {t("repositoryView.footer.dryRunNote")}
+          </Text>
+        </div>
+      );
+      if (!localChangesUnchecked) return dryRunRow;
+      return (
+        <div css={footerContentStyle}>
+          {dryRunRow}
+          <Text variant="paragraphSM" color="critical">
+            {t("repositoryView.footer.localChangesTooLarge")}
           </Text>
         </div>
       );
@@ -994,6 +1026,7 @@ export const RepositoryViewModalConnected = ({
     hasChanges,
     isChecking,
     localChanges,
+    localChangesUnchecked,
     t,
   ]);
 

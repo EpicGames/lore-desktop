@@ -58,9 +58,11 @@ export function DeleteRepositoryDialogConnected({ repo, onClose }: Props) {
   const {
     isChecking,
     count: uncommittedCount,
+    tooLargeToCheck,
     cancel: cancelCheck,
   } = useUncommittedChangeCount(
-    isDeleting ? null : (repo?.repositoryPath ?? null)
+    isDeleting ? null : (repo?.repositoryPath ?? null),
+    repo?.id ?? null
   );
 
   const handleClose = useCallback(() => {
@@ -147,6 +149,11 @@ export function DeleteRepositoryDialogConnected({ repo, onClose }: Props) {
               {isChecking && (
                 <Text variant="paragraphSM">
                   {t("repositories.delete.checkingChanges")}
+                </Text>
+              )}
+              {tooLargeToCheck && (
+                <Text variant="paragraphSM" color="critical">
+                  {t("repositories.delete.tooLargeToCheck")}
                 </Text>
               )}
               {uncommittedCount !== null && uncommittedCount > 0 && (

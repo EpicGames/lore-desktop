@@ -20,8 +20,21 @@ vi.mock("@renderer/utils/awaitLoreInvoke", () => ({
     awaitLoreInvokeMock(options),
 }));
 
+const exceedsScanGate = vi.fn();
+vi.mock("./loreRepositoryExceedsScanGate", () => ({
+  loreRepositoryExceedsScanGate: (args: unknown) => ({
+    type: "exceedsScanGate",
+    args,
+  }),
+}));
+// Resolves the gate thunk the way dispatch(...).unwrap() would.
+const dispatch = vi.fn(() => ({
+  unwrap: () => Promise.resolve(exceedsScanGate()),
+}));
+
 beforeEach(() => {
   awaitLoreInvokeMock.mockReset();
+  exceedsScanGate.mockReset().mockReturnValue(false);
 });
 
 afterEach(() => {
@@ -32,14 +45,15 @@ describe("loreRepositoryViewCheckLocalChanges", () => {
   it("skips the status call entirely when there is nothing to check", async () => {
     const action = await loreRepositoryViewCheckLocalChanges({
       repositoryPath: REPOSITORY_PATH,
+      repositoryId: "repo-1",
       droppedFolders: [],
-    })(vi.fn(), vi.fn(), undefined);
+    })(dispatch, vi.fn(), undefined);
 
     expect(loreRepositoryViewCheckLocalChanges.fulfilled.match(action)).toBe(
       true
     );
     if (!loreRepositoryViewCheckLocalChanges.fulfilled.match(action)) return;
-    expect(action.payload).toEqual([]);
+    expect(action.payload).toEqual({ changes: [], tooLargeToCheck: false });
     expect(awaitLoreInvokeMock).not.toHaveBeenCalled();
   });
 
@@ -48,8 +62,9 @@ describe("loreRepositoryViewCheckLocalChanges", () => {
 
     await loreRepositoryViewCheckLocalChanges({
       repositoryPath: REPOSITORY_PATH,
+      repositoryId: "repo-1",
       droppedFolders: ["Docs"],
-    })(vi.fn(), vi.fn(), undefined);
+    })(dispatch, vi.fn(), undefined);
 
     const { commandId } = (
       awaitLoreInvokeMock.mock.calls[0][0] as AwaitLoreInvokeOptions<unknown>
@@ -64,8 +79,9 @@ describe("loreRepositoryViewCheckLocalChanges", () => {
 
     await loreRepositoryViewCheckLocalChanges({
       repositoryPath: REPOSITORY_PATH,
+      repositoryId: "repo-1",
       droppedFolders: ["Plugins/Other", "Docs"],
-    })(vi.fn(), vi.fn(), undefined);
+    })(dispatch, vi.fn(), undefined);
 
     const options = awaitLoreInvokeMock.mock
       .calls[0][0] as AwaitLoreInvokeOptions<{
@@ -83,8 +99,9 @@ describe("loreRepositoryViewCheckLocalChanges", () => {
 
     await loreRepositoryViewCheckLocalChanges({
       repositoryPath: "/repos/fortnite/",
+      repositoryId: "repo-1",
       droppedFolders: ["Docs"],
-    })(vi.fn(), vi.fn(), undefined);
+    })(dispatch, vi.fn(), undefined);
 
     const options = awaitLoreInvokeMock.mock
       .calls[0][0] as AwaitLoreInvokeOptions<{
@@ -102,8 +119,9 @@ describe("loreRepositoryViewCheckLocalChanges", () => {
 
     await loreRepositoryViewCheckLocalChanges({
       repositoryPath: "C:\\repos\\fortnite",
+      repositoryId: "repo-1",
       droppedFolders: ["Docs"],
-    })(vi.fn(), vi.fn(), undefined);
+    })(dispatch, vi.fn(), undefined);
 
     const options = awaitLoreInvokeMock.mock
       .calls[0][0] as AwaitLoreInvokeOptions<{
@@ -121,9 +139,10 @@ describe("loreRepositoryViewCheckLocalChanges", () => {
 
     await loreRepositoryViewCheckLocalChanges({
       repositoryPath: REPOSITORY_PATH,
+      repositoryId: "repo-1",
       droppedFolders: [],
       scanEverything: true,
-    })(vi.fn(), vi.fn(), undefined);
+    })(dispatch, vi.fn(), undefined);
 
     expect(awaitLoreInvokeMock).toHaveBeenCalledTimes(1);
     const options = awaitLoreInvokeMock.mock
@@ -159,17 +178,21 @@ describe("loreRepositoryViewCheckLocalChanges", () => {
 
     const action = await loreRepositoryViewCheckLocalChanges({
       repositoryPath: REPOSITORY_PATH,
+      repositoryId: "repo-1",
       droppedFolders: ["Docs"],
-    })(vi.fn(), vi.fn(), undefined);
+    })(dispatch, vi.fn(), undefined);
 
     expect(loreRepositoryViewCheckLocalChanges.fulfilled.match(action)).toBe(
       true
     );
     if (!loreRepositoryViewCheckLocalChanges.fulfilled.match(action)) return;
-    expect(action.payload).toEqual([
-      { path: "Docs/notes.txt", action: LoreFileAction.KEEP },
-      { path: "Docs/new-untracked.txt", action: LoreFileAction.ADD },
-    ]);
+    expect(action.payload).toEqual({
+      changes: [
+        { path: "Docs/notes.txt", action: LoreFileAction.KEEP },
+        { path: "Docs/new-untracked.txt", action: LoreFileAction.ADD },
+      ],
+      tooLargeToCheck: false,
+    });
   });
 
   it("ignores a clean, unchanged file (KEEP, not dirty)", async () => {
@@ -189,13 +212,72 @@ describe("loreRepositoryViewCheckLocalChanges", () => {
 
     const action = await loreRepositoryViewCheckLocalChanges({
       repositoryPath: REPOSITORY_PATH,
+      repositoryId: "repo-1",
       droppedFolders: ["Docs"],
-    })(vi.fn(), vi.fn(), undefined);
+    })(dispatch, vi.fn(), undefined);
 
     expect(loreRepositoryViewCheckLocalChanges.fulfilled.match(action)).toBe(
       true
     );
     if (!loreRepositoryViewCheckLocalChanges.fulfilled.match(action)) return;
-    expect(action.payload).toEqual([]);
+    expect(action.payload).toEqual({ changes: [], tooLargeToCheck: false });
+  });
+
+  it("skips a whole-repository scan above the size gate and says so", async () => {
+    exceedsScanGate.mockReturnValue(true);
+
+    const action = await loreRepositoryViewCheckLocalChanges({
+      repositoryPath: REPOSITORY_PATH,
+      repositoryId: "repo-1",
+      droppedFolders: [],
+      scanEverything: true,
+    })(dispatch, vi.fn(), undefined);
+
+    expect(awaitLoreInvokeMock).not.toHaveBeenCalled();
+    if (!loreRepositoryViewCheckLocalChanges.fulfilled.match(action)) {
+      throw new Error("expected fulfilled");
+    }
+    expect(action.payload).toEqual({ changes: [], tooLargeToCheck: true });
+  });
+
+  it("gates a scan scoped to dropped folders on the same paths, so unticking a large folder is not scanned", async () => {
+    exceedsScanGate.mockReturnValue(true);
+
+    const action = await loreRepositoryViewCheckLocalChanges({
+      repositoryPath: REPOSITORY_PATH,
+      repositoryId: "repo-1",
+      droppedFolders: ["Content", "Docs"],
+    })(dispatch, vi.fn(), undefined);
+
+    expect(dispatch).toHaveBeenCalledWith({
+      type: "exceedsScanGate",
+      args: {
+        repositoryPath: REPOSITORY_PATH,
+        repositoryId: "repo-1",
+        paths: ["/repos/fortnite/Content", "/repos/fortnite/Docs"],
+      },
+    });
+    expect(awaitLoreInvokeMock).not.toHaveBeenCalled();
+    if (!loreRepositoryViewCheckLocalChanges.fulfilled.match(action)) {
+      throw new Error("expected fulfilled");
+    }
+    expect(action.payload).toEqual({ changes: [], tooLargeToCheck: true });
+  });
+
+  it("passes its abort signal to the status call, so aborting the thunk stops the scan", async () => {
+    awaitLoreInvokeMock.mockImplementation(() => new Promise(() => {}));
+
+    const pending = loreRepositoryViewCheckLocalChanges({
+      repositoryPath: REPOSITORY_PATH,
+      repositoryId: "repo-1",
+      droppedFolders: ["Docs"],
+    })(dispatch, vi.fn(), undefined);
+    await vi.waitFor(() => expect(awaitLoreInvokeMock).toHaveBeenCalled());
+    pending.abort();
+    await pending;
+
+    const options = awaitLoreInvokeMock.mock
+      .calls[0][0] as AwaitLoreInvokeOptions<unknown>;
+    expect(options.signal?.aborted).toBe(true);
   });
 });
