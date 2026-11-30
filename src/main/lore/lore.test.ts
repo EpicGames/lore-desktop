@@ -563,6 +563,26 @@ describe("initLoreIPC", () => {
     expect(result.status).toBe(1);
   });
 
+  it("synthesizes a status-carrying message when a failure emits neither ERROR nor an ERROR-level LOG", async () => {
+    const sender = makeSender();
+    const event = makeIpcEvent(sender);
+    const args = makeArgs();
+
+    vi.mocked(lore).branchInfo = vi.fn().mockReturnValue({
+      asyncIter: () =>
+        asyncIterFromEvents([
+          { tag: LoreEventTag.COMPLETE, data: { status: 1 } },
+        ]),
+    });
+
+    const result = await handler(event, args);
+    expect(result.status).toBe(1);
+    expect(result.errorMessage).toContain("status 1");
+    expect(log.error).toHaveBeenCalledWith(
+      expect.stringContaining("no error detail")
+    );
+  });
+
   it("still broadcasts LORE_INVOKE_END on abnormal termination", async () => {
     const sender = makeSender();
     const event = makeIpcEvent(sender);

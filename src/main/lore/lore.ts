@@ -354,7 +354,15 @@ export function initLoreIPC(
     }
 
     // Prefer ERROR LOG over ERROR.errorInner.
-    const errorMessage = errorLogMessage ?? errorInnerMessage;
+    let errorMessage = errorLogMessage ?? errorInnerMessage;
+    // The SDK can complete non-zero, or terminate abnormally, with no ERROR
+    // event or ERROR-level LOG — otherwise leaving no trace anywhere.
+    if (status !== 0 && !cancelled && !errorMessage) {
+      errorMessage = `${args.loreLibCall} failed with no further detail (status ${status})`;
+      log.error(
+        `Lore command completed with status ${status} and no error detail: ${args.loreLibCall} (${args.commandId})`
+      );
+    }
     return { status, errorMessage, ...(cancelled ? { cancelled } : {}) };
   };
 
