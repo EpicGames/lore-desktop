@@ -570,6 +570,7 @@ describe("branchListMiddleware", () => {
       expect(loreBranchListArchived).toHaveBeenCalledWith({
         repositoryId: "repo-1",
         path: "/repo",
+        force: true,
       });
       expect(dispatch).toHaveBeenCalledWith(
         expect.objectContaining({ type: "lore/branchListArchived/mock" })
@@ -639,6 +640,7 @@ describe("branchListMiddleware", () => {
       expect(loreBranchListArchived).toHaveBeenCalledWith({
         repositoryId: "repo-1",
         path: "/repo",
+        force: true,
       });
     });
 

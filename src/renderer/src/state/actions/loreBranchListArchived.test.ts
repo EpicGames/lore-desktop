@@ -12,6 +12,7 @@ import type { LoreEvent } from "@lore-vcs/sdk/types/events";
 // Capture invoke args and drive a synthetic stream to assert the probe carries
 // no metadata and returns only archived entries.
 const invokeArgsSpy = vi.fn();
+let holdInvoke: Promise<void> | null = null;
 
 vi.mock("@renderer/utils/awaitLoreInvoke", () => ({
   awaitLoreInvoke: (opts: {
@@ -19,6 +20,7 @@ vi.mock("@renderer/utils/awaitLoreInvoke", () => ({
     onEvent?: (event: LoreEvent) => void;
   }) => {
     invokeArgsSpy(opts.args);
+    if (holdInvoke) return holdInvoke.then(() => ({ status: 0 }));
     const emit = (data: unknown) =>
       opts.onEvent?.({
         tag: LoreEventTag.BRANCH_LIST_ENTRY,
@@ -37,6 +39,7 @@ function makeStore() {
 describe("loreBranchListArchived", () => {
   afterEach(() => {
     invokeArgsSpy.mockClear();
+    holdInvoke = null;
   });
 
   it("invokes branchList with archived:true and NO metadata", async () => {
@@ -61,5 +64,58 @@ describe("loreBranchListArchived", () => {
       )
       .unwrap();
     expect(result.map((e) => e.id)).toEqual(["gone-1"]);
+  });
+
+  it("shares one run between overlapping calls for the same repository", async () => {
+    let release!: () => void;
+    holdInvoke = new Promise((resolve) => {
+      release = resolve;
+    });
+    const store = makeStore();
+    const first = store.dispatch(
+      loreBranchListArchived({ repositoryId: "repo-shared", path: "/shared" })
+    );
+    const second = store.dispatch(
+      loreBranchListArchived({ repositoryId: "repo-shared", path: "/shared" })
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+    release();
+    await Promise.all([first, second]);
+
+    expect(invokeArgsSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads again when forced, even with a fresh cached result", async () => {
+    const store = makeStore();
+    const arg = { repositoryId: "repo-forced", path: "/forced" };
+    await store.dispatch(loreBranchListArchived(arg));
+    await store.dispatch(loreBranchListArchived(arg));
+    expect(invokeArgsSpy).toHaveBeenCalledTimes(1);
+
+    await store.dispatch(loreBranchListArchived({ ...arg, force: true }));
+    expect(invokeArgsSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it("waits for a running read, then reads again when forced", async () => {
+    let release!: () => void;
+    holdInvoke = new Promise((resolve) => {
+      release = resolve;
+    });
+    const store = makeStore();
+    const arg = { repositoryId: "repo-in-flight", path: "/in-flight" };
+    const first = store.dispatch(loreBranchListArchived(arg));
+    await Promise.resolve();
+    await Promise.resolve();
+    const forced = store.dispatch(
+      loreBranchListArchived({ ...arg, force: true })
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(invokeArgsSpy).toHaveBeenCalledTimes(1);
+
+    release();
+    await Promise.all([first, forced]);
+    expect(invokeArgsSpy).toHaveBeenCalledTimes(2);
   });
 });

@@ -138,6 +138,7 @@ export const branchListMiddleware: Middleware = (
               loreBranchListArchived({
                 repositoryId: targetRepository.id,
                 path: targetRepository.repositoryPath,
+                force: true,
               })
             );
           }
