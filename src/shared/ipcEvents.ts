@@ -15,6 +15,9 @@ export enum ipcEvent {
   COPY_REPO_FILE_TO_TEMP = "repository:copy-to-temp",
   REMOVE_TEMP_FILE = "repository:remove-temp-file",
   DOWNLOAD_REPOSITORY_ASSET = "repository:download-asset",
+  SHOW_REPOSITORY_ITEM_IN_FOLDER = "repository:show-item-in-folder",
+  OPEN_REPOSITORY_ITEM = "repository:open-item",
+  OPEN_REPOSITORY_ITEM_WITH = "repository:open-item-with",
   REPOSITORY_FS_CHANGE = "repository:change",
   // Sent instead of FS_CHANGE for a burst too large to list path by path,
   // with the absolute folder whose contents need a rescan.

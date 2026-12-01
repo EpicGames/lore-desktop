@@ -9,6 +9,7 @@ import {
   EyeSlashIcon,
   FileMinusIcon,
   FilePlusIcon,
+  FolderMagnifierIcon,
   ScanIcon,
   Text,
   themeVars,
@@ -20,6 +21,8 @@ import {
 } from "@renderer/state/actions/confirmationDialog";
 import { filesTreeAddToIgnore } from "@renderer/state/actions/filesTreeAddToIgnore";
 import { filesTreeDownloadAsset } from "@renderer/state/actions/filesTreeDownloadAsset";
+import { filesTreeOpenItem } from "@renderer/state/actions/filesTreeOpenItem";
+import { filesTreeOpenItemWith } from "@renderer/state/actions/filesTreeOpenItemWith";
 import { loreFileReset } from "@renderer/state/actions/loreFileReset";
 import { loreFileStage } from "@renderer/state/actions/loreFileStage";
 import { loreFileUnstage } from "@renderer/state/actions/loreFileUnstage";
@@ -83,6 +86,15 @@ const contextMenuIconStyle: CssProps = {
   height: "12px !important",
   marginRight: spacing(1.5),
 };
+// Linux has no standard app picker, so Open with is not offered there.
+const canOpenWith = (platform: string) =>
+  platform === "win32" || platform === "darwin";
+
+const showInFolderLabelKey = (platform: string) =>
+  platform === "win32" || platform === "darwin"
+    ? `filesTree.contextMenu.showInFolder.${platform}`
+    : "filesTree.contextMenu.showInFolder.other";
+
 export const contextMenuAttributeName = "data-context-menu-target";
 // FsNodeType of the right-clicked entry, read off `target` to gate
 // folder-only items ("Scan folder").
@@ -95,6 +107,9 @@ export const contextMenuIsNestedRepositoryAttributeName =
 export const FilesTreeContextMenuConnected = () => {
   const { t } = useTranslation();
   const dispatch = useAppDispatch();
+  // The preload always sets window.electron, but tests that render this menu
+  // inside other trees don't; fall back to the generic labels there.
+  const platform = window.electron?.process.platform ?? "";
   const repositoryId = useAppSelector(lastLoadedRepositoryIdSelector);
   const repositoryPath = useAppSelector(
     lastLoadedRepositoryRepositoryPathSelector
@@ -224,6 +239,38 @@ export const FilesTreeContextMenuConnected = () => {
       cb();
     },
     [dispatch, repositoryPath]
+  );
+
+  const onOpenClick = useCallback(
+    (relativePath: string, cb: () => void) => {
+      cb();
+      dispatch(filesTreeOpenItem({ relativePath }));
+    },
+    [dispatch]
+  );
+
+  const onOpenWithClick = useCallback(
+    (relativePath: string, cb: () => void) => {
+      cb();
+      dispatch(filesTreeOpenItemWith({ relativePath }));
+    },
+    [dispatch]
+  );
+
+  const onShowInFolderClick = useCallback(
+    (relativePath: string, cb: () => void) => {
+      cb();
+      window.api.showRepositoryItemInFolder(relativePath).catch(() => {
+        dispatch(
+          addAlertBanner({
+            id: `show-in-folder-error:${repositoryPath}`,
+            status: "warning",
+            message: t("filesTree.contextMenu.showInFolder.error"),
+          })
+        );
+      });
+    },
+    [dispatch, repositoryPath, t]
   );
 
   const onRevertClick = useCallback(
@@ -424,6 +471,15 @@ export const FilesTreeContextMenuConnected = () => {
               left: x,
             }}
           >
+            <Button
+              css={contextMenuItemStyle}
+              icon={<FolderMagnifierIcon css={contextMenuIconStyle} />}
+              variant="ghost"
+              disabled={!relativePath}
+              onClick={() => onShowInFolderClick(relativePath, hide)}
+            >
+              {t(showInFolderLabelKey(platform))}
+            </Button>
             {isNestedRepository ? (
               <Button
                 css={contextMenuItemStyle}
@@ -435,6 +491,30 @@ export const FilesTreeContextMenuConnected = () => {
               </Button>
             ) : (
               <>
+                <Button
+                  css={contextMenuItemStyle}
+                  icon={
+                    <ArrowUpRightFromSquareIcon css={contextMenuIconStyle} />
+                  }
+                  variant="ghost"
+                  disabled={!relativePath}
+                  onClick={() => onOpenClick(relativePath, hide)}
+                >
+                  {t("filesTree.contextMenu.open")}
+                </Button>
+                {nodeType === "file" && canOpenWith(platform) ? (
+                  <Button
+                    css={contextMenuItemStyle}
+                    icon={
+                      <ArrowUpRightFromSquareIcon css={contextMenuIconStyle} />
+                    }
+                    variant="ghost"
+                    disabled={!relativePath}
+                    onClick={() => onOpenWithClick(relativePath, hide)}
+                  >
+                    {t("filesTree.contextMenu.openWith")}
+                  </Button>
+                ) : null}
                 {isDirectory ? (
                   <Button
                     css={contextMenuItemStyle}

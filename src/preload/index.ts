@@ -72,6 +72,9 @@ export interface Api {
   loadRepositoryFile(path: string): Promise<FsFile>;
   saveRepositoryFile(path: string, content: string): Promise<number>;
   downloadRepositoryAsset(path: string): Promise<void>;
+  showRepositoryItemInFolder(path: string): Promise<void>;
+  openRepositoryItem(path: string): Promise<void>;
+  openRepositoryItemWith(path: string): Promise<void>;
   loadRepository(path: string): Promise<boolean>;
   unloadRepository(): Promise<void>;
   getTmpFilesPath(path?: string): Promise<string>;
@@ -273,6 +276,12 @@ const api: Api = {
     ipcRenderer.invoke(ipcEvent.SAVE_REPOSITORY_FILE, path, content),
   downloadRepositoryAsset: (path) =>
     ipcRenderer.invoke(ipcEvent.DOWNLOAD_REPOSITORY_ASSET, path),
+  showRepositoryItemInFolder: (path) =>
+    ipcRenderer.invoke(ipcEvent.SHOW_REPOSITORY_ITEM_IN_FOLDER, path),
+  openRepositoryItem: (path) =>
+    ipcRenderer.invoke(ipcEvent.OPEN_REPOSITORY_ITEM, path),
+  openRepositoryItemWith: (path) =>
+    ipcRenderer.invoke(ipcEvent.OPEN_REPOSITORY_ITEM_WITH, path),
   getTmpFilesPath: (path) =>
     ipcRenderer.invoke(ipcEvent.GET_TMP_FILES_PATH, path),
   loadTmpFile: (path) => ipcRenderer.invoke(ipcEvent.LOAD_TEMPORARY_FILE, path),

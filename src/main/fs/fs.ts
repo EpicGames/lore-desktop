@@ -2,12 +2,12 @@
 // SPDX-License-Identifier: MIT
 
 import { mkdirSync } from "fs";
-import { copyFile, unlink } from "fs/promises";
+import { copyFile, stat, unlink } from "fs/promises";
 import path from "path";
 
 import { REPOSITORY_METADATA_FOLDER_NAMES } from "@shared/fs";
 import { ipcEvent } from "@shared/ipcEvents";
-import { app } from "electron";
+import { app, BrowserWindow, shell } from "electron";
 import log from "electron-log";
 
 import { writeIgnorePattern } from "./addToIgnore";
@@ -19,6 +19,7 @@ import {
 import { downloadAsset } from "./downloadAsset";
 import { clampListingDepth } from "./listingDepth";
 import { metaChangeSignal, replayMissedMetaChanges } from "./metaChangeSignal";
+import { openWithChosenApp } from "./openWithChosenApp";
 import { createActiveViewRulesHandler } from "./readActiveViewRules";
 import { readDirTree } from "./readDirTree";
 import { readFileForRenderer } from "./readFileForRenderer";
@@ -77,6 +78,9 @@ export const shutdownFsIPC = () => {
     currentIpcMain.removeHandler(ipcEvent.LOAD_REPOSITORY_FILE);
     currentIpcMain.removeHandler(ipcEvent.SAVE_REPOSITORY_FILE);
     currentIpcMain.removeHandler(ipcEvent.DOWNLOAD_REPOSITORY_ASSET);
+    currentIpcMain.removeHandler(ipcEvent.SHOW_REPOSITORY_ITEM_IN_FOLDER);
+    currentIpcMain.removeHandler(ipcEvent.OPEN_REPOSITORY_ITEM);
+    currentIpcMain.removeHandler(ipcEvent.OPEN_REPOSITORY_ITEM_WITH);
     currentIpcMain.removeHandler(ipcEvent.GET_TMP_FILES_PATH);
     currentIpcMain.removeHandler(ipcEvent.LOAD_TEMPORARY_FILE);
     currentIpcMain.removeHandler(ipcEvent.LOAD_CONFLICT_BACKUP);
@@ -168,6 +172,50 @@ export function initFsIPC(
         filePath
       );
       await downloadAsset(fullPath);
+    }
+  );
+
+  // Reveals rather than opens (see openRepositoryFolder): showItemInFolder only
+  // selects the entry, so an executable is shown, never launched.
+  ipcMain.handle(
+    ipcEvent.SHOW_REPOSITORY_ITEM_IN_FOLDER,
+    async (_event, filePath: string) => {
+      const fullPath = await resolveRepositoryContentPath(
+        repositoryPath,
+        filePath
+      );
+      shell.showItemInFolder(fullPath);
+    }
+  );
+
+  // Launches with the OS default handler, executables included, matching a
+  // double-click in Explorer/Finder; blocking executables was ruled out.
+  ipcMain.handle(
+    ipcEvent.OPEN_REPOSITORY_ITEM,
+    async (_event, filePath: string) => {
+      const fullPath = await resolveRepositoryContentPath(
+        repositoryPath,
+        filePath
+      );
+      const failure = await shell.openPath(fullPath);
+      if (failure) throw new Error(failure);
+    }
+  );
+
+  ipcMain.handle(
+    ipcEvent.OPEN_REPOSITORY_ITEM_WITH,
+    async (event, filePath: string) => {
+      const fullPath = await resolveRepositoryContentPath(
+        repositoryPath,
+        filePath
+      );
+      if (!(await stat(fullPath)).isFile()) {
+        throw new Error("Open with is only available for files");
+      }
+      await openWithChosenApp(
+        fullPath,
+        BrowserWindow.fromWebContents(event.sender)
+      );
     }
   );
 

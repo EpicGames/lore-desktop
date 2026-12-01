@@ -105,6 +105,17 @@ vi.mock("@renderer/state/actions/filesTreeAddToIgnore", () => ({
   })),
 }));
 
+vi.mock("@renderer/state/actions/filesTreeOpenItem", () => ({
+  filesTreeOpenItem: vi.fn((arg) => ({ type: "filesTree/openItem", arg })),
+}));
+
+vi.mock("@renderer/state/actions/filesTreeOpenItemWith", () => ({
+  filesTreeOpenItemWith: vi.fn((arg) => ({
+    type: "filesTree/openItemWith",
+    arg,
+  })),
+}));
+
 vi.mock("@renderer/state/actions/loreRepositoryScan", () => ({
   loreRepositoryScan: vi.fn((arg) => ({ type: "lore/repositoryScan", arg })),
 }));
@@ -179,7 +190,12 @@ beforeEach(() => {
   dispatchMock.mockReturnValue({ unwrap: () => Promise.resolve() });
   contextTarget = { fullPath: "/repo/src/a.txt", nodeType: "file" };
   setState();
+  setPlatform("win32");
 });
+
+function setPlatform(platform: string) {
+  Object.assign(window, { electron: { process: { platform } } });
+}
 
 describe("FilesTreeContextMenuConnected — repo-relative path gating", () => {
   it("offers Unstage for a file the status list reports as staged", () => {
@@ -342,6 +358,117 @@ describe("FilesTreeContextMenuConnected — repo-relative path gating", () => {
     render(<FilesTreeContextMenuConnected />);
 
     expect(buttonFor("filesTree.contextMenu.addToIgnore")?.disabled).toBe(true);
+    expect(
+      buttonFor("filesTree.contextMenu.showInFolder.win32")?.disabled
+    ).toBe(true);
+    expect(buttonFor("filesTree.contextMenu.open")?.disabled).toBe(true);
+  });
+});
+
+describe("FilesTreeContextMenuConnected — Open", () => {
+  it.each(["file", "directory"])(
+    "sends the repo-relative path for a %s",
+    (nodeType) => {
+      contextTarget = { fullPath: "/repo/src/a.txt", nodeType };
+      render(<FilesTreeContextMenuConnected />);
+
+      fireEvent.click(buttonFor("filesTree.contextMenu.open")!);
+
+      expect(dispatchedArg("filesTree/openItem")).toEqual({
+        relativePath: "src/a.txt",
+      });
+    }
+  );
+});
+
+describe("FilesTreeContextMenuConnected — Open with", () => {
+  it.each(["win32", "darwin"])("offers it for a file on %s", (platform) => {
+    setPlatform(platform);
+    render(<FilesTreeContextMenuConnected />);
+
+    fireEvent.click(buttonFor("filesTree.contextMenu.openWith")!);
+
+    expect(dispatchedArg("filesTree/openItemWith")).toEqual({
+      relativePath: "src/a.txt",
+    });
+  });
+
+  it("does not offer it for a directory", () => {
+    contextTarget = { fullPath: "/repo/src", nodeType: "directory" };
+    render(<FilesTreeContextMenuConnected />);
+
+    expect(buttonFor("filesTree.contextMenu.openWith")).toBeNull();
+  });
+
+  it("does not offer it on Linux, which has no standard app picker", () => {
+    setPlatform("linux");
+    render(<FilesTreeContextMenuConnected />);
+
+    expect(buttonFor("filesTree.contextMenu.openWith")).toBeNull();
+  });
+});
+
+describe("FilesTreeContextMenuConnected — Open in file manager label", () => {
+  it("falls back to the generic label without window.electron", () => {
+    Object.assign(window, { electron: undefined });
+    render(<FilesTreeContextMenuConnected />);
+
+    expect(
+      buttonFor("filesTree.contextMenu.showInFolder.other")
+    ).not.toBeNull();
+    expect(buttonFor("filesTree.contextMenu.openWith")).toBeNull();
+  });
+
+  it.each([
+    ["win32", "filesTree.contextMenu.showInFolder.win32"],
+    ["darwin", "filesTree.contextMenu.showInFolder.darwin"],
+    ["linux", "filesTree.contextMenu.showInFolder.other"],
+  ])("uses the %s wording", (platform, key) => {
+    setPlatform(platform);
+    render(<FilesTreeContextMenuConnected />);
+
+    expect(buttonFor(key)).not.toBeNull();
+  });
+});
+
+describe("FilesTreeContextMenuConnected — Show in folder", () => {
+  const showRepositoryItemInFolder = vi.fn();
+
+  beforeEach(() => {
+    showRepositoryItemInFolder.mockReset();
+    showRepositoryItemInFolder.mockResolvedValue(undefined);
+    Object.assign(window, { api: { showRepositoryItemInFolder } });
+  });
+
+  it.each(["file", "directory"])(
+    "sends the repo-relative path for a %s",
+    (nodeType) => {
+      contextTarget = { fullPath: "/repo/src/a.txt", nodeType };
+      render(<FilesTreeContextMenuConnected />);
+
+      fireEvent.click(buttonFor("filesTree.contextMenu.showInFolder.win32")!);
+
+      expect(showRepositoryItemInFolder).toHaveBeenCalledExactlyOnceWith(
+        "src/a.txt"
+      );
+    }
+  );
+
+  it("shows a warning banner when main refuses", async () => {
+    showRepositoryItemInFolder.mockRejectedValue(new Error("refused"));
+    render(<FilesTreeContextMenuConnected />);
+
+    fireEvent.click(buttonFor("filesTree.contextMenu.showInFolder.win32")!);
+
+    await waitFor(() =>
+      expect(
+        dispatchMock.mock.calls.some(
+          ([action]) =>
+            action?.payload?.message ===
+            "filesTree.contextMenu.showInFolder.error"
+        )
+      ).toBe(true)
+    );
   });
 });
 
@@ -357,11 +484,15 @@ describe("FilesTreeContextMenuConnected — nested repository", () => {
     };
   };
 
-  it("offers only Open as repository, hiding every other action", () => {
+  it("offers only Open as repository and Open in Explorer", () => {
     nested();
     render(<FilesTreeContextMenuConnected />);
 
     expect(buttonFor("filesTree.contextMenu.openAsRepository")).not.toBeNull();
+    expect(
+      buttonFor("filesTree.contextMenu.showInFolder.win32")
+    ).not.toBeNull();
+    expect(buttonFor("filesTree.contextMenu.open")).toBeNull();
     expect(buttonFor("filesTree.contextMenu.scanFolder")).toBeNull();
     expect(buttonFor("filesTree.contextMenu.addToIgnore")).toBeNull();
     expect(buttonFor("download")).toBeNull();

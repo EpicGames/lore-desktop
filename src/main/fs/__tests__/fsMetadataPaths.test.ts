@@ -18,16 +18,27 @@ import { initFsIPC, shutdownFsIPC } from "../fs";
 
 import type { FsNode } from "@shared/fs";
 
-const { downloadAsset, userData } = vi.hoisted(() => ({
-  downloadAsset: vi.fn(),
-  userData: { path: "" },
-}));
+const { downloadAsset, openPath, showItemInFolder, userData } = vi.hoisted(
+  () => ({
+    downloadAsset: vi.fn(),
+    openPath: vi.fn(),
+    showItemInFolder: vi.fn(),
+    userData: { path: "" },
+  })
+);
 
 // A real userData lets initFsIPC create the conflict backup folder, so the
 // copy handler reaches its metadata check.
 vi.mock("electron", () => ({
   app: { getPath: () => userData.path, on: vi.fn(), off: vi.fn() },
+  shell: { openPath, showItemInFolder },
+  BrowserWindow: { fromWebContents: () => null },
 }));
+
+const { openWithChosenApp } = vi.hoisted(() => ({
+  openWithChosenApp: vi.fn(),
+}));
+vi.mock("../openWithChosenApp", () => ({ openWithChosenApp }));
 
 vi.mock("../downloadAsset", () => ({ downloadAsset }));
 vi.mock("../watchRepo", () => ({
@@ -114,6 +125,72 @@ describe("generic file IPC and repository metadata", () => {
       call(ipcEvent.DOWNLOAD_REPOSITORY_ASSET, ".git")
     ).rejects.toThrow("repository metadata");
     expect(downloadAsset).not.toHaveBeenCalled();
+  });
+
+  it("reveals an ordinary repository entry in the file explorer", async () => {
+    await call(ipcEvent.SHOW_REPOSITORY_ITEM_IN_FOLDER, "a/b");
+    expect(showItemInFolder).toHaveBeenCalledWith(
+      expect.stringMatching(/[\\/]a[\\/]b$/)
+    );
+  });
+
+  it("refuses to reveal metadata or a path outside the repository", async () => {
+    showItemInFolder.mockClear();
+    await expect(
+      call(ipcEvent.SHOW_REPOSITORY_ITEM_IN_FOLDER, ".lore")
+    ).rejects.toThrow("repository metadata");
+    await expect(
+      call(ipcEvent.SHOW_REPOSITORY_ITEM_IN_FOLDER, "../outside")
+    ).rejects.toThrow();
+    expect(showItemInFolder).not.toHaveBeenCalled();
+  });
+
+  it("opens an ordinary repository file with the default app", async () => {
+    openPath.mockResolvedValueOnce("");
+    await call(ipcEvent.OPEN_REPOSITORY_ITEM, "readme.md");
+    expect(openPath).toHaveBeenCalledWith(
+      expect.stringMatching(/[\\/]readme\.md$/)
+    );
+  });
+
+  it("rejects when the OS reports it could not open the file", async () => {
+    openPath.mockResolvedValueOnce("No application");
+    await expect(
+      call(ipcEvent.OPEN_REPOSITORY_ITEM, "readme.md")
+    ).rejects.toThrow("No application");
+  });
+
+  it("refuses to open metadata or a path outside the repository", async () => {
+    openPath.mockClear();
+    await expect(
+      call(ipcEvent.OPEN_REPOSITORY_ITEM, ".lore/config")
+    ).rejects.toThrow("repository metadata");
+    await expect(
+      call(ipcEvent.OPEN_REPOSITORY_ITEM, "../outside")
+    ).rejects.toThrow();
+    expect(openPath).not.toHaveBeenCalled();
+  });
+
+  it("offers Open with for an ordinary file", async () => {
+    await call(ipcEvent.OPEN_REPOSITORY_ITEM_WITH, "readme.md");
+    expect(openWithChosenApp).toHaveBeenCalledWith(
+      expect.stringMatching(/[\\/]readme\.md$/),
+      null
+    );
+  });
+
+  it("refuses Open with for a folder, metadata, or a path outside", async () => {
+    openWithChosenApp.mockClear();
+    await expect(call(ipcEvent.OPEN_REPOSITORY_ITEM_WITH, "a")).rejects.toThrow(
+      "only available for files"
+    );
+    await expect(
+      call(ipcEvent.OPEN_REPOSITORY_ITEM_WITH, ".lore/config")
+    ).rejects.toThrow("repository metadata");
+    await expect(
+      call(ipcEvent.OPEN_REPOSITORY_ITEM_WITH, "../outside")
+    ).rejects.toThrow();
+    expect(openWithChosenApp).not.toHaveBeenCalled();
   });
 
   it("refuses to copy metadata into the conflict backup folder", async () => {
