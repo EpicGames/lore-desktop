@@ -5,6 +5,7 @@ import { RepositoryViewModalConnected } from "@renderer/components/connected/Rep
 import { addRepositoryViewPath } from "@renderer/state/actions/addRepositoryViewPath";
 import { filesTreeListDirectory } from "@renderer/state/actions/filesTreeListDirectory";
 import { filesTreeListTrackedChildren } from "@renderer/state/actions/filesTreeListTrackedChildren";
+import { filesTreeOpenItem } from "@renderer/state/actions/filesTreeOpenItem";
 import { useAppDispatch, useAppSelector } from "@renderer/state/hooks";
 import { fileTreeSelectedPathSelector } from "@renderer/state/selectors/fileTreeSelectedPathSelector";
 import { lastLoadedRepositoryFileTreeSelector } from "@renderer/state/selectors/lastLoadedRepositoryFileTreeSelector";
@@ -209,6 +210,18 @@ export const FilesTreeConnected = () => {
     [dispatch, hashId, repositoryId, branchName]
   );
 
+  // Tracked-only and out-of-view rows have no local file to open; rows under a
+  // symlink get no context menu either.
+  const onFileDoubleClick = useCallback(
+    (node: FsNode) => {
+      if (node.isTrackedOnly || node.isOutOfView || node.isInsideSymlink) {
+        return;
+      }
+      dispatch(filesTreeOpenItem({ relativePath: node.relativePath }));
+    },
+    [dispatch]
+  );
+
   const onDirectoryClick = useCallback(
     (node: FsNode, willOpen: boolean) => {
       if (!willOpen) {
@@ -284,6 +297,7 @@ export const FilesTreeConnected = () => {
         showOutOfView={showOutOfView}
         onFileClick={onFileClick}
         onDirectoryClick={onDirectoryClick}
+        onFileDoubleClick={onFileDoubleClick}
         onAddToView={onAddToView}
         isAddingToView={isAddingToView}
         isLoading={isLoading}

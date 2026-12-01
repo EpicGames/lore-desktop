@@ -258,6 +258,7 @@ type FilesTreeNodeProps = {
   onDirectoryClick?: (node: FsNode, willOpen: boolean) => void;
   onSelectedClick?: (node: FsNode, selected: boolean) => void;
   onFileMultiSelect?: (node: FsNode, event: React.MouseEvent) => void;
+  onFileDoubleClick?: (node: FsNode) => void;
   // Out-of-view file card's "Add to view" action. Folders aren't offered
   // this — widening a whole folder goes through the switch dialog.
   onAddToView?: (node: FsNode) => void;
@@ -281,6 +282,7 @@ const FilesTreeNode = memo(
     onDirectoryClick,
     onSelectedClick,
     onFileMultiSelect,
+    onFileDoubleClick,
     onAddToView,
     isAddingToView = false,
   }: FilesTreeNodeProps) => {
@@ -371,6 +373,12 @@ const FilesTreeNode = memo(
       }
     };
 
+    // A nested repository is a directory, so it is not a file to open.
+    const handleDoubleClick =
+      onFileDoubleClick && !isExpandable && !node.isNestedRepository
+        ? () => onFileDoubleClick(node)
+        : undefined;
+
     const rawChildren = useMemo(() => node.children ?? [], [node.children]);
     const { visible: children, hiddenCount: hiddenChildCount } = useMemo(
       () => splitOutOfViewNodes(rawChildren, showOutOfView),
@@ -422,6 +430,7 @@ const FilesTreeNode = memo(
               fileTreeItemIgnoredStyle,
           ]}
           onClick={handleClick}
+          onDoubleClick={handleDoubleClick}
         >
           {selectable ? (
             <Checkbox
@@ -577,6 +586,7 @@ const FilesTreeNode = memo(
                     onDirectoryClick={onDirectoryClick}
                     onSelectedClick={onSelectedClick}
                     onFileMultiSelect={onFileMultiSelect}
+                    onFileDoubleClick={onFileDoubleClick}
                     onAddToView={onAddToView}
                     isAddingToView={isAddingToView}
                     expandedByDefault={expandedByDefault}
@@ -621,6 +631,7 @@ const FilesTreeNode = memo(
     if (prev.onDirectoryClick !== next.onDirectoryClick) return false;
     if (prev.onSelectedClick !== next.onSelectedClick) return false;
     if (prev.onFileMultiSelect !== next.onFileMultiSelect) return false;
+    if (prev.onFileDoubleClick !== next.onFileDoubleClick) return false;
     if (prev.onAddToView !== next.onAddToView) return false;
     if (prev.selectionDisabled !== next.selectionDisabled) return false;
     if ((prev.showOutOfView ?? false) !== (next.showOutOfView ?? false))
@@ -686,6 +697,7 @@ export interface FilesTreeProps {
   onDirectoryClick?: (node: FsNode, willOpen: boolean) => void;
   onSelectedClick?: (node: FsNode, selected: boolean) => void;
   onFileMultiSelect?: (node: FsNode, event: React.MouseEvent) => void;
+  onFileDoubleClick?: (node: FsNode) => void;
   // Out-of-view file card's "Add to view" action.
   onAddToView?: (node: FsNode) => void;
   // True while any Add-to-view request is in flight (only one runs at a time).
@@ -705,6 +717,7 @@ export const FilesTree = ({
   onDirectoryClick,
   onSelectedClick,
   onFileMultiSelect,
+  onFileDoubleClick,
   onAddToView,
   isAddingToView = false,
 }: FilesTreeProps) => {
@@ -748,6 +761,7 @@ export const FilesTree = ({
             onDirectoryClick={onDirectoryClick}
             onSelectedClick={onSelectedClick}
             onFileMultiSelect={onFileMultiSelect}
+            onFileDoubleClick={onFileDoubleClick}
             onAddToView={onAddToView}
             isAddingToView={isAddingToView}
             selectable={selectable}
