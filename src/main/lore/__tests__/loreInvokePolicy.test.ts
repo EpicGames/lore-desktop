@@ -22,11 +22,16 @@ vi.mock("electron-log", () => ({
 
 const { enforceLoreInvokePolicy, loreRootClass } =
   await import("../loreInvokePolicy");
+const { evictVerifiedRoot } = await import("../../utils/repositoryRoot");
 
 let work: string;
 let loaded: string;
 let other: string;
 let plain: string;
+
+// Default: no SDK fallback for a markerless path, matching every case below
+// except the dedicated "virtualized repository" describe block.
+const isRepositoryMock = vi.fn(async (_repoPath: string) => false);
 
 function makeArgs(overrides: Partial<InvokeArguments> = {}): InvokeArguments {
   return {
@@ -41,10 +46,13 @@ function makeArgs(overrides: Partial<InvokeArguments> = {}): InvokeArguments {
 const policed = (
   overrides: Partial<InvokeArguments>,
   loadedRoot = loaded
-): InvokeArguments => enforceLoreInvokePolicy(makeArgs(overrides), loadedRoot);
+): Promise<InvokeArguments> =>
+  enforceLoreInvokePolicy(makeArgs(overrides), loadedRoot, isRepositoryMock);
 
 beforeEach(async () => {
   vi.clearAllMocks();
+  isRepositoryMock.mockReset();
+  isRepositoryMock.mockResolvedValue(false);
   work = await mkdtemp(path.join(tmpdir(), "lore-invoke-policy-"));
   loaded = path.join(work, "Loaded");
   other = path.join(work, "Other");
@@ -130,26 +138,26 @@ describe("the command gate", () => {
     "hasOwnProperty",
     "notARealLoreCommand",
     "",
-  ])("refuses %s", (call) => {
-    expect(() =>
+  ])("refuses %s", async (call) => {
+    await expect(
       policed({ loreLibCall: call as InvokeArguments["loreLibCall"] })
-    ).toThrow(`unknown command "${call}"`);
+    ).rejects.toThrow(`unknown command "${call}"`);
   });
 
   // A real SDK command, deliberately not exposed: the gate is an allow-list of
   // what this app uses, not a deny-list of what is dangerous.
-  it("refuses an SDK command the app does not expose", () => {
-    expect(() =>
+  it("refuses an SDK command the app does not expose", async () => {
+    await expect(
       policed({
         loreLibCall: "repositoryDelete" as InvokeArguments["loreLibCall"],
       })
-    ).toThrow('unknown command "repositoryDelete"');
+    ).rejects.toThrow('unknown command "repositoryDelete"');
   });
 
-  it("refuses a loreLibCall that is not a string", () => {
-    expect(() =>
+  it("refuses a loreLibCall that is not a string", async () => {
+    await expect(
       policed({ loreLibCall: { toString: () => "fileStage" } as never })
-    ).toThrow("unknown command");
+    ).rejects.toThrow("unknown command");
   });
 });
 
@@ -157,49 +165,55 @@ describe("the command gate", () => {
 // against the loaded one would apply the caller's intent to a repository it
 // never named.
 describe("repository-pinned calls", () => {
-  it("passes a call naming the loaded repository", () => {
-    expect(policed({ repositoryPath: loaded }).repositoryPath).toBe(loaded);
+  it("passes a call naming the loaded repository", async () => {
+    expect((await policed({ repositoryPath: loaded })).repositoryPath).toBe(
+      loaded
+    );
   });
 
   // The CLI startup root is stored raw, so a differently spelled root must
   // still be recognised — and the SDK gets main's spelling.
-  it("passes the loaded repository spelled differently, as main's root", () => {
+  it("passes the loaded repository spelled differently, as main's root", async () => {
     const sameRoot = `${loaded}${path.sep}.`;
 
-    expect(policed({ repositoryPath: sameRoot }).repositoryPath).toBe(loaded);
+    expect((await policed({ repositoryPath: sameRoot })).repositoryPath).toBe(
+      loaded
+    );
   });
 
-  it("refuses a call naming another repository", () => {
-    expect(() => policed({ repositoryPath: other })).toThrow(
+  it("refuses a call naming another repository", async () => {
+    await expect(policed({ repositoryPath: other })).rejects.toThrow(
       "fileStage: repository is not the one loaded"
     );
   });
 
-  it("refuses a call naming no repository", () => {
-    expect(() => policed({ repositoryPath: "" })).toThrow(
+  it("refuses a call naming no repository", async () => {
+    await expect(policed({ repositoryPath: "" })).rejects.toThrow(
       "fileStage: repository is not the one loaded"
     );
   });
 
-  it("refuses a repository that is not even a path", () => {
-    expect(() => policed({ repositoryPath: 42 as never })).toThrow(
+  it("refuses a repository that is not even a path", async () => {
+    await expect(policed({ repositoryPath: 42 as never })).rejects.toThrow(
       "fileStage: repository is not the one loaded"
     );
   });
 
-  it("refuses the call when main has no repository loaded", () => {
-    expect(() => policed({ repositoryPath: other }, "")).toThrow(
+  it("refuses the call when main has no repository loaded", async () => {
+    await expect(policed({ repositoryPath: other }, "")).rejects.toThrow(
       "fileStage: no repository is loaded"
     );
   });
 
-  it("leaves the rest of the call untouched", () => {
+  it("leaves the rest of the call untouched", async () => {
     const args = makeArgs({
       loreLibArgs: { paths: ["a.txt"] },
       metadata: { repositoryId: "r1" },
     });
 
-    expect(enforceLoreInvokePolicy(args, loaded)).toEqual(args);
+    expect(
+      await enforceLoreInvokePolicy(args, loaded, isRepositoryMock)
+    ).toEqual(args);
   });
 });
 
@@ -214,7 +228,9 @@ describe("symlinked roots", () => {
     const link = path.join(work, "LoadedLink");
     await symlink(loaded, link, "dir");
 
-    expect(policed({ repositoryPath: link }).repositoryPath).toBe(loaded);
+    expect((await policed({ repositoryPath: link })).repositoryPath).toBe(
+      loaded
+    );
   });
 
   // The reverse spelling, and the shape a CLI-started session has when the user
@@ -226,9 +242,9 @@ describe("symlinked roots", () => {
     const linkedRoot = path.join(work, "LinkedRoot");
     await symlink(real, linkedRoot, "dir");
 
-    expect(policed({ repositoryPath: real }, linkedRoot).repositoryPath).toBe(
-      linkedRoot
-    );
+    expect(
+      (await policed({ repositoryPath: real }, linkedRoot)).repositoryPath
+    ).toBe(linkedRoot);
   });
 
   // The containment this whole describe exists for: a link is resolved to
@@ -237,7 +253,7 @@ describe("symlinked roots", () => {
     const link = path.join(work, "OtherLink");
     await symlink(other, link, "dir");
 
-    expect(() => policed({ repositoryPath: link })).toThrow(
+    await expect(policed({ repositoryPath: link })).rejects.toThrow(
       "fileStage: repository is not the one loaded"
     );
   });
@@ -249,11 +265,13 @@ describe("symlinked roots", () => {
     await symlink(loaded, link, "dir");
 
     expect(
-      policed({
-        loreLibCall: "repositoryStatus" as InvokeArguments["loreLibCall"],
-        repositoryPath: link,
-        loreLibArgs: { checkDirty: true },
-      }).repositoryPath
+      (
+        await policed({
+          loreLibCall: "repositoryStatus" as InvokeArguments["loreLibCall"],
+          repositoryPath: link,
+          loreLibArgs: { checkDirty: true },
+        })
+      ).repositoryPath
     ).toBe(link);
   });
 });
@@ -267,14 +285,14 @@ describe("look-alike roots", () => {
     const lookAlike = `${loaded}-copy`;
     await mkdir(path.join(lookAlike, ".lore"), { recursive: true });
 
-    expect(() => policed({ repositoryPath: lookAlike })).toThrow(
+    await expect(policed({ repositoryPath: lookAlike })).rejects.toThrow(
       "fileStage: repository is not the one loaded"
     );
   });
 
-  it("accepts the loaded root with a trailing separator, as main's root", () => {
+  it("accepts the loaded root with a trailing separator, as main's root", async () => {
     expect(
-      policed({ repositoryPath: `${loaded}${path.sep}` }).repositoryPath
+      (await policed({ repositoryPath: `${loaded}${path.sep}` })).repositoryPath
     ).toBe(loaded);
   });
 });
@@ -283,7 +301,7 @@ describe("renderer-targeted calls", () => {
   const status = (
     repositoryPath: unknown,
     loadedRoot = loaded
-  ): InvokeArguments =>
+  ): Promise<InvokeArguments> =>
     policed(
       {
         loreLibCall: "repositoryStatus" as InvokeArguments["loreLibCall"],
@@ -294,17 +312,17 @@ describe("renderer-targeted calls", () => {
 
   // loreLoadRepository reads the repository it is opening before main has been
   // told about it, so this is the case that cannot be pinned.
-  it("keeps a repository main has not loaded", () => {
-    expect(status(other).repositoryPath).toBe(other);
+  it("keeps a repository main has not loaded", async () => {
+    expect((await status(other)).repositoryPath).toBe(other);
   });
 
-  it("keeps an empty repository as no repository, whatever is loaded", () => {
-    expect(status("").repositoryPath).toBe("");
-    expect(status(undefined).repositoryPath).toBe("");
+  it("keeps an empty repository as no repository, whatever is loaded", async () => {
+    expect((await status("")).repositoryPath).toBe("");
+    expect((await status(undefined)).repositoryPath).toBe("");
   });
 
-  it("is allowed with no repository loaded", () => {
-    expect(status(other, "").repositoryPath).toBe(other);
+  it("is allowed with no repository loaded", async () => {
+    expect((await status(other, "")).repositoryPath).toBe(other);
   });
 
   // Thunks: the cases are built at collection time, before beforeEach has made
@@ -312,8 +330,8 @@ describe("renderer-targeted calls", () => {
   it.each<[string, () => string]>([
     ["a directory carrying no repository marker", () => plain],
     ["a path that does not exist", () => path.join(work, "gone")],
-  ])("refuses %s", (_label, candidate) => {
-    expect(() => status(candidate())).toThrow(
+  ])("refuses %s", async (_label, candidate) => {
+    await expect(status(candidate())).rejects.toThrow(
       "repositoryStatus: not a repository"
     );
   });
@@ -323,20 +341,106 @@ describe("renderer-targeted calls", () => {
     ["a traversal segment", "/repos/../Loaded"],
     ["a NUL byte", "/repos/Loaded\0/etc"],
     ["a non-string", 42],
-  ])("refuses %s", (_label, candidate) => {
-    expect(() => status(candidate)).toThrow(
+  ])("refuses %s", async (_label, candidate) => {
+    await expect(status(candidate)).rejects.toThrow(
       "repositoryStatus: invalid repository path"
     );
+  });
+});
+
+// A virtualized repository's metadata lives in Lore's global directory, not
+// beneath the workspace, so the on-disk marker alone would refuse it; the SDK
+// check is the fallback, same pattern isLoreRepository.ts uses for delete.
+describe("renderer-targeted calls against a virtualized repository", () => {
+  const status = (
+    repositoryPath: unknown,
+    loadedRoot = loaded
+  ): Promise<InvokeArguments> =>
+    policed(
+      {
+        loreLibCall: "repositoryStatus" as InvokeArguments["loreLibCall"],
+        repositoryPath: repositoryPath as string,
+      },
+      loadedRoot
+    );
+
+  it("keeps a markerless path the SDK recognizes as a repository", async () => {
+    isRepositoryMock.mockResolvedValue(true);
+
+    const result = await status(plain, "");
+
+    expect(result.repositoryPath).toBe(plain);
+    expect(isRepositoryMock).toHaveBeenCalledWith(plain);
+  });
+
+  it("refuses a markerless path the SDK also rejects", async () => {
+    isRepositoryMock.mockResolvedValue(false);
+
+    await expect(status(plain, "")).rejects.toThrow(
+      "repositoryStatus: not a repository"
+    );
+  });
+
+  it("refuses a markerless path when the SDK check rejects", async () => {
+    isRepositoryMock.mockRejectedValue(new Error("no lore service"));
+
+    await expect(status(plain, "")).rejects.toThrow(
+      "repositoryStatus: not a repository"
+    );
+  });
+
+  // The fast path never pays for a round trip: a marked repository is trusted
+  // on the on-disk check alone.
+  it("does not ask the SDK when the on-disk marker is already present", async () => {
+    await status(other, "");
+
+    expect(isRepositoryMock).not.toHaveBeenCalled();
+  });
+
+  it("reuses a verified root without asking the SDK again", async () => {
+    isRepositoryMock.mockResolvedValue(true);
+
+    await status(plain, "");
+    await status(plain, "");
+
+    expect(isRepositoryMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks the SDK again once the verified-root cache entry expires", async () => {
+    vi.useFakeTimers();
+    try {
+      isRepositoryMock.mockResolvedValue(true);
+
+      await status(plain, "");
+      vi.advanceTimersByTime(5 * 60_000 + 1);
+      await status(plain, "");
+
+      expect(isRepositoryMock).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // Deletion must not let a folder recreated at the same path ride on the
+  // deleted folder's cached "yes".
+  it("asks the SDK again for a path evicted after deletion", async () => {
+    isRepositoryMock.mockResolvedValue(true);
+
+    await status(plain, "");
+    evictVerifiedRoot(plain);
+    await status(plain, "");
+
+    expect(isRepositoryMock).toHaveBeenCalledTimes(2);
   });
 });
 
 describe("target-creating calls", () => {
   it.each(["repositoryClone", "repositoryCreate"])(
     "leaves %s pointing at the caller's target",
-    (call) => {
+    async (call) => {
       const target = path.join(work, "brand-new");
 
-      const args = policed({
+      const args = await policed({
         loreLibCall: call as InvokeArguments["loreLibCall"],
         repositoryPath: target,
       });
@@ -353,14 +457,14 @@ describe("target-creating calls", () => {
     ["a backslash in the leaf", "..\\..\\outside"],
     ["a dot leaf", "."],
     ["a control character", "re\u0007po"],
-  ])("refuses a target with %s", (_label, leaf) => {
+  ])("refuses a target with %s", async (_label, leaf) => {
     for (const call of ["repositoryClone", "repositoryCreate"]) {
-      expect(() =>
+      await expect(
         policed({
           loreLibCall: call as InvokeArguments["loreLibCall"],
           repositoryPath: `${work}/${leaf}`,
         })
-      ).toThrow(`${call}: invalid target path`);
+      ).rejects.toThrow(`${call}: invalid target path`);
     }
   });
 
@@ -369,25 +473,27 @@ describe("target-creating calls", () => {
     ["an empty target", ""],
     ["a filesystem root", path.parse(process.cwd()).root],
     ["a non-string", 42],
-  ])("refuses %s", (_label, target) => {
-    expect(() =>
+  ])("refuses %s", async (_label, target) => {
+    await expect(
       policed({
         loreLibCall: "repositoryClone" as InvokeArguments["loreLibCall"],
         repositoryPath: target as string,
       })
-    ).toThrow("repositoryClone: invalid target path");
+    ).rejects.toThrow("repositoryClone: invalid target path");
   });
 
-  it("allows a clone with no repository loaded", () => {
+  it("allows a clone with no repository loaded", async () => {
     const target = path.join(work, "brand-new");
 
     expect(
-      policed(
-        {
-          loreLibCall: "repositoryClone" as InvokeArguments["loreLibCall"],
-          repositoryPath: target,
-        },
-        ""
+      (
+        await policed(
+          {
+            loreLibCall: "repositoryClone" as InvokeArguments["loreLibCall"],
+            repositoryPath: target,
+          },
+          ""
+        )
       ).repositoryPath
     ).toBe(target);
   });
@@ -408,16 +514,18 @@ describe("pinned-or-remote calls", () => {
     loreLibArgs,
   });
 
-  it("opens an in-memory remote store with no root, whatever is loaded", () => {
-    expect(policed(remoteOpen()).repositoryPath).toBe("");
-    expect(policed(remoteOpen(), "").repositoryPath).toBe("");
+  it("opens an in-memory remote store with no root, whatever is loaded", async () => {
+    expect((await policed(remoteOpen())).repositoryPath).toBe("");
+    expect((await policed(remoteOpen(), "")).repositoryPath).toBe("");
   });
 
   it.each(["lores://localhost", "urc://server.example:9000/team/game"])(
     "accepts the Lore remote %s, repository path included",
-    (remoteUrl) => {
+    async (remoteUrl) => {
       const loreLibArgs = { ...remoteStore, remoteConfig: { remoteUrl } };
-      expect(policed(remoteOpen(loreLibArgs)).loreLibArgs).toEqual(loreLibArgs);
+      expect((await policed(remoteOpen(loreLibArgs))).loreLibArgs).toEqual(
+        loreLibArgs
+      );
     }
   );
 
@@ -443,8 +551,8 @@ describe("pinned-or-remote calls", () => {
       "names something that is not a URL",
       { ...remoteStore, remoteConfig: { remoteUrl: "not a url" } },
     ],
-  ])("refuses a no-root storageOpen that %s", (_label, loreLibArgs) => {
-    expect(() => policed(remoteOpen(loreLibArgs))).toThrow(
+  ])("refuses a no-root storageOpen that %s", async (_label, loreLibArgs) => {
+    await expect(policed(remoteOpen(loreLibArgs))).rejects.toThrow(
       /may only open an in-memory store bound to a remote/
     );
   });
@@ -456,9 +564,9 @@ describe("pinned-or-remote calls", () => {
     "revisionTreeNodeInfo",
     "revisionTreeResolvePath",
     "revisionTreeClose",
-  ])("lets %s act on a handle with no root", (call) => {
+  ])("lets %s act on a handle with no root", async (call) => {
     const loreLibArgs = { handle: { handleId: 7 }, path: "views/team.json" };
-    const result = policed(
+    const result = await policed(
       {
         loreLibCall: call as InvokeArguments["loreLibCall"],
         repositoryPath: "",
@@ -470,8 +578,8 @@ describe("pinned-or-remote calls", () => {
     expect(result.loreLibArgs).toEqual(loreLibArgs);
   });
 
-  it("opens the loaded repository's store, as main's root", () => {
-    const result = policed({
+  it("opens the loaded repository's store, as main's root", async () => {
+    const result = await policed({
       loreLibCall: "storageOpen" as InvokeArguments["loreLibCall"],
       repositoryPath: loaded,
       loreLibArgs: { repositoryPath: `${loaded}${path.sep}` },
@@ -480,35 +588,35 @@ describe("pinned-or-remote calls", () => {
     expect(result.loreLibArgs).toEqual({ repositoryPath: loaded });
   });
 
-  it("refuses opening another repository's store from the loaded root", () => {
-    expect(() =>
+  it("refuses opening another repository's store from the loaded root", async () => {
+    await expect(
       policed({
         loreLibCall: "storageOpen" as InvokeArguments["loreLibCall"],
         repositoryPath: loaded,
         loreLibArgs: { repositoryPath: other },
       })
-    ).toThrow(/may only open the loaded repository/);
+    ).rejects.toThrow(/may only open the loaded repository/);
   });
 
-  it("refuses an in-memory store under a non-empty root", () => {
-    expect(() => policed({ ...remoteOpen(), repositoryPath: loaded })).toThrow(
-      /may only open the loaded repository/
-    );
+  it("refuses an in-memory store under a non-empty root", async () => {
+    await expect(
+      policed({ ...remoteOpen(), repositoryPath: loaded })
+    ).rejects.toThrow(/may only open the loaded repository/);
   });
 
-  it("refuses a handle call naming another repository", () => {
-    expect(() =>
+  it("refuses a handle call naming another repository", async () => {
+    await expect(
       policed({
         loreLibCall:
           "revisionTreeListChildren" as InvokeArguments["loreLibCall"],
         repositoryPath: other,
         loreLibArgs: { handle: { handleId: 3 } },
       })
-    ).toThrow(/repository is not the one loaded/);
+    ).rejects.toThrow(/repository is not the one loaded/);
   });
 
-  it("refuses a handle call naming a repository when none is loaded", () => {
-    expect(() =>
+  it("refuses a handle call naming a repository when none is loaded", async () => {
+    await expect(
       policed(
         {
           loreLibCall:
@@ -518,12 +626,14 @@ describe("pinned-or-remote calls", () => {
         },
         ""
       )
-    ).toThrow(/no repository is loaded/);
+    ).rejects.toThrow(/no repository is loaded/);
   });
 
-  it("drops skipVerify from a remote and a pinned storageOpen, and logs it", () => {
-    const remote = policed(remoteOpen({ ...remoteStore, skipVerify: true }));
-    const pinned = policed({
+  it("drops skipVerify from a remote and a pinned storageOpen, and logs it", async () => {
+    const remote = await policed(
+      remoteOpen({ ...remoteStore, skipVerify: true })
+    );
+    const pinned = await policed({
       loreLibCall: "storageOpen" as InvokeArguments["loreLibCall"],
       repositoryPath: loaded,
       loreLibArgs: { repositoryPath: loaded, skipVerify: false },
@@ -535,15 +645,15 @@ describe("pinned-or-remote calls", () => {
     );
   });
 
-  it("leaves a storageOpen without skipVerify by reference", () => {
-    const result = policed(remoteOpen());
+  it("leaves a storageOpen without skipVerify by reference", async () => {
+    const result = await policed(remoteOpen());
     expect(result.loreLibArgs).toBe(remoteStore);
   });
 });
 
 describe("global args", () => {
-  it("drops workingDirectory and keeps the rest", () => {
-    const args = policed({
+  it("drops workingDirectory and keeps the rest", async () => {
+    const args = await policed({
       loreGlobalArgs: {
         workingDirectory: other,
         force: true,
@@ -554,8 +664,8 @@ describe("global args", () => {
     expect(args.loreGlobalArgs).toEqual({ force: true, offline: true });
   });
 
-  it("drops it from a renderer-targeted call as well", () => {
-    const args = policed({
+  it("drops it from a renderer-targeted call as well", async () => {
+    const args = await policed({
       loreLibCall: "repositoryList" as InvokeArguments["loreLibCall"],
       repositoryPath: "",
       loreGlobalArgs: {
@@ -566,8 +676,8 @@ describe("global args", () => {
     expect(args.loreGlobalArgs).toEqual({});
   });
 
-  it("drops it from a clone too", () => {
-    const args = policed({
+  it("drops it from a clone too", async () => {
+    const args = await policed({
       loreLibCall: "repositoryClone" as InvokeArguments["loreLibCall"],
       repositoryPath: path.join(work, "brand-new"),
       loreGlobalArgs: {
@@ -578,8 +688,8 @@ describe("global args", () => {
     expect(args.loreGlobalArgs).toEqual({});
   });
 
-  it("leaves args with no global args alone", () => {
-    expect(policed({}).loreGlobalArgs).toBeUndefined();
+  it("leaves args with no global args alone", async () => {
+    expect((await policed({})).loreGlobalArgs).toBeUndefined();
   });
 });
 
@@ -589,14 +699,16 @@ describe("global args", () => {
 // supplied instead of the one in the secure token store. Nothing in the app or
 // in packages/ sets any of them.
 describe("untrusted global args", () => {
-  const globals = (
+  const globals = async (
     loreGlobalArgs: Record<string, unknown>,
     overrides: Partial<InvokeArguments> = {}
-  ): unknown =>
-    policed({
-      loreGlobalArgs: loreGlobalArgs as InvokeArguments["loreGlobalArgs"],
-      ...overrides,
-    }).loreGlobalArgs;
+  ): Promise<unknown> =>
+    (
+      await policed({
+        loreGlobalArgs: loreGlobalArgs as InvokeArguments["loreGlobalArgs"],
+        ...overrides,
+      })
+    ).loreGlobalArgs;
 
   // The lane a call lands on is decided after the policy, so each field has to
   // be gone for the in-process path (fileStage, a pinned write), the
@@ -622,16 +734,16 @@ describe("untrusted global args", () => {
   describe.each(lanes)("on %s", (_label, overrides) => {
     it.each(["trustRemote", "identityToken", "accessToken"])(
       "drops %s",
-      (key) => {
+      async (key) => {
         const value = key === "trustRemote" ? true : "secret";
 
-        expect(globals({ [key]: value }, overrides)).toEqual({});
+        expect(await globals({ [key]: value }, overrides)).toEqual({});
       }
     );
 
-    it("drops all of them at once, keeping the unrelated globals", () => {
+    it("drops all of them at once, keeping the unrelated globals", async () => {
       expect(
-        globals(
+        await globals(
           {
             workingDirectory: other,
             trustRemote: true,
@@ -667,8 +779,8 @@ describe("untrusted global args", () => {
 
   // A clone takes the caller's target verbatim, so its globals are the one
   // place the strip could have been skipped.
-  it("drops them from a clone, leaving its own loreLibArgs alone", () => {
-    const args = policed({
+  it("drops them from a clone, leaving its own loreLibArgs alone", async () => {
+    const args = await policed({
       loreLibCall: "repositoryClone" as InvokeArguments["loreLibCall"],
       repositoryPath: path.join(work, "brand-new"),
       loreGlobalArgs: {
@@ -695,14 +807,16 @@ describe("untrusted global args", () => {
   // A falsy value still has to go: the SDK trusts the remote on "any non-zero
   // value", and leaving the key in place would let the meaning of a
   // zero-initialized struct drift.
-  it("drops a field that was set to a falsy value", () => {
-    expect(globals({ trustRemote: false, identityToken: "" })).toEqual({});
+  it("drops a field that was set to a falsy value", async () => {
+    expect(await globals({ trustRemote: false, identityToken: "" })).toEqual(
+      {}
+    );
   });
 
   it.each(["trustRemote", "identityToken", "accessToken", "workingDirectory"])(
     "logs the drop of %s, since nothing in the app sets one",
-    (key) => {
-      globals({ [key]: "x" });
+    async (key) => {
+      await globals({ [key]: "x" });
 
       expect(log.warn).toHaveBeenCalledWith(
         expect.stringContaining(`supplied ${key}`)
@@ -710,23 +824,28 @@ describe("untrusted global args", () => {
     }
   );
 
-  it("names every dropped field in one log line", () => {
-    globals({ trustRemote: true, accessToken: "a", force: true });
+  it("names every dropped field in one log line", async () => {
+    await globals({ trustRemote: true, accessToken: "a", force: true });
 
     expect(log.warn).toHaveBeenCalledWith(
       expect.stringContaining("supplied trustRemote, accessToken")
     );
   });
 
-  it("leaves untouched globals by reference, and logs nothing", () => {
+  it("leaves untouched globals by reference, and logs nothing", async () => {
     const loreGlobalArgs = {
       identity: "u-me",
       force: true,
     } as InvokeArguments["loreGlobalArgs"];
 
     expect(
-      enforceLoreInvokePolicy(makeArgs({ loreGlobalArgs }), loaded)
-        .loreGlobalArgs
+      (
+        await enforceLoreInvokePolicy(
+          makeArgs({ loreGlobalArgs }),
+          loaded,
+          isRepositoryMock
+        )
+      ).loreGlobalArgs
     ).toBe(loreGlobalArgs);
     expect(log.warn).not.toHaveBeenCalled();
   });
@@ -738,22 +857,24 @@ describe("untrusted global args", () => {
 // the stream is dropped, and the one flag the app genuinely needs keeps
 // working.
 describe("credential-returning flags", () => {
-  const auth = (
+  const auth = async (
     loreLibCall: string,
     loreLibArgs: Record<string, unknown>
-  ): unknown =>
-    policed({
-      loreLibCall: loreLibCall as InvokeArguments["loreLibCall"],
-      loreLibArgs,
-    }).loreLibArgs;
+  ): Promise<unknown> =>
+    (
+      await policed({
+        loreLibCall: loreLibCall as InvokeArguments["loreLibCall"],
+        loreLibArgs,
+      })
+    ).loreLibArgs;
 
-  it("drops authList's withToken", () => {
-    expect(auth("authList", { withToken: true })).toEqual({});
+  it("drops authList's withToken", async () => {
+    expect(await auth("authList", { withToken: true })).toEqual({});
   });
 
-  it("drops authLocalUserInfo's withAccessToken, keeping the rest", () => {
+  it("drops authLocalUserInfo's withAccessToken, keeping the rest", async () => {
     expect(
-      auth("authLocalUserInfo", {
+      await auth("authLocalUserInfo", {
         withAccessToken: true,
         authEndpoint: "https://auth.example.com",
       })
@@ -763,38 +884,44 @@ describe("credential-returning flags", () => {
   // Not a token flag by accident: loreLoadRepository, the clone flow and the
   // create flow all read preferredUsername / expires off the AUTH_USER_TOKEN
   // event this emits, and the SDK emits nothing without it.
-  it("keeps authLocalUserInfo's withIdentityToken", () => {
+  it("keeps authLocalUserInfo's withIdentityToken", async () => {
     expect(
-      auth("authLocalUserInfo", {
+      await auth("authLocalUserInfo", {
         withIdentityToken: true,
         withAccessToken: true,
       })
     ).toEqual({ withIdentityToken: true });
   });
 
-  it("drops a flag set to any truthy or falsy value", () => {
-    expect(auth("authList", { withToken: false })).toEqual({});
-    expect(auth("authList", { withToken: 1 })).toEqual({});
+  it("drops a flag set to any truthy or falsy value", async () => {
+    expect(await auth("authList", { withToken: false })).toEqual({});
+    expect(await auth("authList", { withToken: 1 })).toEqual({});
   });
 
-  it("logs the drop, since no call site in the app asks for one", () => {
-    auth("authList", { withToken: true });
+  it("logs the drop, since no call site in the app asks for one", async () => {
+    await auth("authList", { withToken: true });
 
     expect(log.warn).toHaveBeenCalledWith(
       expect.stringContaining("asked for withToken")
     );
   });
 
-  it("leaves args without a token flag by reference", () => {
+  it("leaves args without a token flag by reference", async () => {
     const loreLibArgs = { paths: ["a.txt"] };
 
     expect(
-      enforceLoreInvokePolicy(makeArgs({ loreLibArgs }), loaded).loreLibArgs
+      (
+        await enforceLoreInvokePolicy(
+          makeArgs({ loreLibArgs }),
+          loaded,
+          isRepositoryMock
+        )
+      ).loreLibArgs
     ).toBe(loreLibArgs);
   });
 
-  it("leaves a non-object loreLibArgs alone", () => {
-    expect(auth("authList", undefined as never)).toBeUndefined();
+  it("leaves a non-object loreLibArgs alone", async () => {
+    expect(await auth("authList", undefined as never)).toBeUndefined();
   });
 });
 
@@ -808,7 +935,7 @@ describe("repositoryStatus state-persisting flags", () => {
   const status = (
     loreLibArgs: Record<string, unknown>,
     repositoryPath: string = other
-  ): InvokeArguments =>
+  ): Promise<InvokeArguments> =>
     policed({
       loreLibCall: "repositoryStatus" as InvokeArguments["loreLibCall"],
       repositoryPath,
@@ -817,78 +944,87 @@ describe("repositoryStatus state-persisting flags", () => {
 
   it.each(["checkDirty", "reset"])(
     "refuses %s against a repository main has not loaded",
-    (flag) => {
-      expect(() => status({ staged: true, [flag]: true })).toThrow(
+    async (flag) => {
+      await expect(status({ staged: true, [flag]: true })).rejects.toThrow(
         `repositoryStatus: state-persisting flags (${flag})`
       );
     }
   );
 
-  it("names every offending flag in one refusal", () => {
-    expect(() => status({ scan: true, checkDirty: true, reset: true })).toThrow(
-      "state-persisting flags (checkDirty, reset)"
-    );
+  it("names every offending flag in one refusal", async () => {
+    await expect(
+      status({ scan: true, checkDirty: true, reset: true })
+    ).rejects.toThrow("state-persisting flags (checkDirty, reset)");
   });
 
   // What the delete dialog sends to warn about uncommitted work.
-  it("allows a scan of a repository main has not loaded", () => {
-    expect(status({ staged: true, scan: true }).repositoryPath).toBe(other);
+  it("allows a scan of a repository main has not loaded", async () => {
+    expect((await status({ staged: true, scan: true })).repositoryPath).toBe(
+      other
+    );
   });
 
-  it("allows a scan with no repository loaded", () => {
+  it("allows a scan with no repository loaded", async () => {
     expect(
-      enforceLoreInvokePolicy(
-        makeArgs({
-          loreLibCall: "repositoryStatus" as InvokeArguments["loreLibCall"],
-          repositoryPath: other,
-          loreLibArgs: { staged: true, scan: true },
-        }),
-        ""
+      (
+        await enforceLoreInvokePolicy(
+          makeArgs({
+            loreLibCall: "repositoryStatus" as InvokeArguments["loreLibCall"],
+            repositoryPath: other,
+            loreLibArgs: { staged: true, scan: true },
+          }),
+          "",
+          isRepositoryMock
+        )
       ).repositoryPath
     ).toBe(other);
   });
 
   // What loreLoadRepository sends when opening or importing a repository main
   // has not loaded. Refusing this would break opening a repository.
-  it("allows the read-only open flags", () => {
-    expect(status({ staged: true, scan: false }).repositoryPath).toBe(other);
+  it("allows the read-only open flags", async () => {
+    expect((await status({ staged: true, scan: false })).repositoryPath).toBe(
+      other
+    );
   });
 
   it.each([
     ["the repositories-list count", { count: true }],
     ["a revision-only read", { revisionOnly: true, syncPoint: true }],
     ["a scoped read", { staged: true, paths: ["a.txt"] }],
-  ])("allows %s", (_label, loreLibArgs) => {
-    expect(status(loreLibArgs).repositoryPath).toBe(other);
+  ])("allows %s", async (_label, loreLibArgs) => {
+    expect((await status(loreLibArgs)).repositoryPath).toBe(other);
   });
 
   it.each(["scan", "checkDirty", "reset"])(
     "allows %s against the loaded repository",
-    (flag) => {
-      expect(status({ [flag]: true }, loaded).repositoryPath).toBe(loaded);
+    async (flag) => {
+      expect((await status({ [flag]: true }, loaded)).repositoryPath).toBe(
+        loaded
+      );
     }
   );
 
-  it("allows checkDirty when the loaded root is spelled differently", () => {
+  it("allows checkDirty when the loaded root is spelled differently", async () => {
     const sameRoot = `${loaded}${path.sep}.`;
 
-    expect(status({ checkDirty: true }, sameRoot).repositoryPath).toBe(
+    expect((await status({ checkDirty: true }, sameRoot)).repositoryPath).toBe(
       sameRoot
     );
   });
 
   // "" is "no repository": lorelib would look for one from the process cwd,
   // so a scan has nothing legitimate to walk.
-  it("refuses a scan with no repository named", () => {
-    expect(() => status({ scan: true }, "")).toThrow(
+  it("refuses a scan with no repository named", async () => {
+    await expect(status({ scan: true }, "")).rejects.toThrow(
       "repositoryStatus: a scan needs a repository"
     );
   });
 
   it.each(["checkDirty", "reset"])(
     "refuses %s with no repository named",
-    (flag) => {
-      expect(() => status({ [flag]: true }, "")).toThrow(
+    async (flag) => {
+      await expect(status({ [flag]: true }, "")).rejects.toThrow(
         "state-persisting flags"
       );
     }
@@ -897,8 +1033,10 @@ describe("repositoryStatus state-persisting flags", () => {
   // The flag name is only special on repositoryStatus: fileStage's own `scan`
   // asks for a recursive filesystem walk of the paths it was given, and the
   // call is pinned to the loaded repository anyway.
-  it("leaves a pinned command's own scan flag alone", () => {
-    const args = policed({ loreLibArgs: { paths: ["a.txt"], scan: true } });
+  it("leaves a pinned command's own scan flag alone", async () => {
+    const args = await policed({
+      loreLibArgs: { paths: ["a.txt"], scan: true },
+    });
 
     expect(args.loreLibArgs).toEqual({ paths: ["a.txt"], scan: true });
   });

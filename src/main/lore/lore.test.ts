@@ -1857,6 +1857,18 @@ describe("initLoreIPC — command and repository gate", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    // clearAllMocks resets call tracking, not a member a prior test assigned
+    // directly onto the shared mock — without this, e.g. repositoryStatus set
+    // by one test leaks into the next and changes what the SDK fallback sees.
+    for (const name of [
+      "fileStage",
+      "branchInfo",
+      "fileDiff",
+      "storageOpen",
+      "repositoryStatus",
+    ] as const) {
+      delete vi.mocked(lore)[name];
+    }
     broadcastFn = vi.fn();
     onCommandStart = vi.fn();
     vi.mocked(broadCastEventToViews).mockReturnValue(broadcastFn);
@@ -2179,6 +2191,23 @@ describe("initLoreIPC — command and repository gate", () => {
       ).rejects.toThrow(`repositoryStatus: ${refusal}`);
 
       expectNothingStarted();
+    });
+
+    // A virtualized repository's metadata lives outside the workspace, so it
+    // has no on-disk marker; the SDK check is the fallback (loreInvokePolicy.ts).
+    it("lets one read a markerless folder the SDK recognizes as a repository", async () => {
+      vi.mocked(lore).repositoryStatus = completes();
+
+      await mount()(
+        makeIpcEvent(),
+        makeArgs({
+          loreLibCall: "repositoryStatus" as InvokeArguments["loreLibCall"],
+          repositoryPath: plainDir,
+          loreLibArgs: { staged: true, scan: false },
+        })
+      );
+
+      expect(runInWorkerMock.mock.calls[0][0].repositoryPath).toBe(plainDir);
     });
   });
 

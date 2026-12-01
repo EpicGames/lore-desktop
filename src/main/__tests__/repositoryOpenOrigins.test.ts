@@ -11,6 +11,7 @@ import {
   admitCommandLineRepository,
   createRepositoryOpenHandlers,
 } from "../repositoryOpenOrigins";
+import { evictVerifiedRoot } from "../utils/repositoryRoot";
 
 const { admitRepository } = vi.hoisted(() => ({
   admitRepository: vi.fn(),
@@ -25,7 +26,8 @@ mkdirSync(path.join(repo, ".lore"), { recursive: true });
 mkdirSync(plainFolder);
 
 const openRepository = vi.fn();
-const handlers = createRepositoryOpenHandlers(openRepository);
+const isRepository = vi.fn(async (_p: string) => false);
+const handlers = createRepositoryOpenHandlers(openRepository, isRepository);
 
 afterAll(() => {
   rmSync(root, { recursive: true, force: true });
@@ -33,37 +35,59 @@ afterAll(() => {
 beforeEach(() => {
   admitRepository.mockReset();
   openRepository.mockReset();
+  isRepository.mockReset();
+  isRepository.mockResolvedValue(false);
+  // plainFolder is shared across tests; without this, one test's SDK "yes"
+  // would leave it cached as verified for the next test's SDK "no".
+  evictVerifiedRoot(plainFolder);
 });
 
 describe("createRepositoryOpenHandlers", () => {
-  it("registers a menu Open pick that is a repository, before opening it", () => {
-    openRepository.mockImplementation(() => {
-      expect(admitRepository).toHaveBeenCalledWith(repo, "menu-open");
-    });
+  it("registers a menu Open pick that is a repository, without delaying the open", async () => {
     handlers.openFromMenuDialog(repo);
     expect(openRepository).toHaveBeenCalledWith(repo);
+
+    await vi.waitFor(() =>
+      expect(admitRepository).toHaveBeenCalledWith(repo, "menu-open")
+    );
   });
 
-  it("opens a menu Open pick without a repository marker, unregistered", () => {
+  it("opens a menu Open pick without a marker, registering once the SDK confirms it", async () => {
+    isRepository.mockResolvedValue(true);
     handlers.openFromMenuDialog(plainFolder);
+    expect(openRepository).toHaveBeenCalledWith(plainFolder);
+
+    await vi.waitFor(() =>
+      expect(admitRepository).toHaveBeenCalledWith(plainFolder, "menu-open")
+    );
+  });
+
+  it("opens a menu Open pick the SDK also rejects, unregistered", async () => {
+    handlers.openFromMenuDialog(plainFolder);
+    await vi.waitFor(() => expect(isRepository).toHaveBeenCalled());
     expect(admitRepository).not.toHaveBeenCalled();
     expect(openRepository).toHaveBeenCalledWith(plainFolder);
   });
 
-  it("registers a second instance's repository before opening it", () => {
+  it("registers a second instance's repository without delaying the open", async () => {
     handlers.openFromSecondInstance(repo);
-    expect(admitRepository).toHaveBeenCalledWith(repo, "second-instance");
     expect(openRepository).toHaveBeenCalledWith(repo);
+
+    await vi.waitFor(() =>
+      expect(admitRepository).toHaveBeenCalledWith(repo, "second-instance")
+    );
   });
 
-  it("does not register a second instance's path without a marker", () => {
+  it("does not register a second instance's path the SDK also rejects", async () => {
     handlers.openFromSecondInstance(plainFolder);
+    await vi.waitFor(() => expect(isRepository).toHaveBeenCalled());
     expect(admitRepository).not.toHaveBeenCalled();
     expect(openRepository).toHaveBeenCalledWith(plainFolder);
   });
 
   it("opens an empty second-instance request without registering", () => {
     handlers.openFromSecondInstance("");
+    expect(isRepository).not.toHaveBeenCalled();
     expect(admitRepository).not.toHaveBeenCalled();
     expect(openRepository).toHaveBeenCalledWith("");
   });
@@ -76,23 +100,38 @@ describe("createRepositoryOpenHandlers", () => {
 });
 
 describe("admitCommandLineRepository", () => {
-  it("registers a repository the user launched the app with", () => {
-    admitCommandLineRepository(repo, false);
-    expect(admitRepository).toHaveBeenCalledWith(repo, "cli");
+  it("registers a repository the user launched the app with", async () => {
+    admitCommandLineRepository(repo, false, isRepository);
+
+    await vi.waitFor(() =>
+      expect(admitRepository).toHaveBeenCalledWith(repo, "cli")
+    );
   });
 
-  it("does not register a launch path without a repository marker", () => {
-    admitCommandLineRepository(plainFolder, false);
+  it("registers a launch path without a marker once the SDK confirms it", async () => {
+    isRepository.mockResolvedValue(true);
+    admitCommandLineRepository(plainFolder, false, isRepository);
+
+    await vi.waitFor(() =>
+      expect(admitRepository).toHaveBeenCalledWith(plainFolder, "cli")
+    );
+  });
+
+  it("does not register a launch path the SDK also rejects", async () => {
+    admitCommandLineRepository(plainFolder, false, isRepository);
+    await vi.waitFor(() => expect(isRepository).toHaveBeenCalled());
     expect(admitRepository).not.toHaveBeenCalled();
   });
 
   it("does not register in an instance spawned by Open Recent", () => {
-    admitCommandLineRepository(repo, true);
+    admitCommandLineRepository(repo, true, isRepository);
+    expect(isRepository).not.toHaveBeenCalled();
     expect(admitRepository).not.toHaveBeenCalled();
   });
 
   it("ignores a launch without a path", () => {
-    admitCommandLineRepository("", false);
+    admitCommandLineRepository("", false, isRepository);
+    expect(isRepository).not.toHaveBeenCalled();
     expect(admitRepository).not.toHaveBeenCalled();
   });
 });

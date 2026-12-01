@@ -1,0 +1,62 @@
+// SPDX-FileCopyrightText: 2026 Epic Games, Inc.
+// SPDX-License-Identifier: MIT
+
+import { mkdirSync, mkdtempSync, rmSync } from "fs";
+import { tmpdir } from "os";
+import path from "path";
+
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { evictVerifiedRoot, isRepositoryRoot } from "./repositoryRoot";
+
+const root = mkdtempSync(path.join(tmpdir(), "repository-root-"));
+const marked = path.join(root, "marked");
+mkdirSync(path.join(marked, ".lore"), { recursive: true });
+
+const isRepository = vi.fn(async (_p: string) => false);
+
+afterAll(() => {
+  rmSync(root, { recursive: true, force: true });
+});
+
+describe("isRepositoryRoot", () => {
+  let plain: string;
+  beforeEach(() => {
+    plain = mkdtempSync(path.join(root, "plain-"));
+    isRepository.mockReset();
+    isRepository.mockResolvedValue(false);
+  });
+
+  it("trusts the on-disk marker without asking the SDK", async () => {
+    expect(await isRepositoryRoot(marked, isRepository)).toBe(true);
+    expect(isRepository).not.toHaveBeenCalled();
+  });
+
+  it("falls back to the SDK for a markerless path", async () => {
+    isRepository.mockResolvedValue(true);
+    expect(await isRepositoryRoot(plain, isRepository)).toBe(true);
+    expect(isRepository).toHaveBeenCalledWith(plain);
+  });
+
+  it("refuses a markerless path the SDK also rejects", async () => {
+    expect(await isRepositoryRoot(plain, isRepository)).toBe(false);
+  });
+
+  it("caches a verified markerless path for later callers", async () => {
+    isRepository.mockResolvedValue(true);
+    await isRepositoryRoot(plain, isRepository);
+    await isRepositoryRoot(plain, isRepository);
+
+    expect(isRepository).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks the SDK again once evicted", async () => {
+    isRepository.mockResolvedValue(true);
+    await isRepositoryRoot(plain, isRepository);
+
+    evictVerifiedRoot(plain);
+    await isRepositoryRoot(plain, isRepository);
+
+    expect(isRepository).toHaveBeenCalledTimes(2);
+  });
+});

@@ -2,15 +2,21 @@
 // SPDX-License-Identifier: MIT
 
 import { admitRepository } from "./fs/repositoryRegistry";
-import { hasRepositoryMarker } from "./utils/repositoryMarker";
+import { isRepositoryRoot } from "./utils/repositoryRoot";
 
 type OpenSource = "menu-open" | "second-instance" | "cli";
+type IsRepository = (repoPath: string) => Promise<boolean>;
 
-// Only a path main would load: the same marker check setRepositoryPathAndInitFS
-// applies. Checked here because opening may hand the path to another instance,
-// so this one never sees whether it loaded.
-function admitIfRepository(rawPath: string, source: OpenSource): void {
-  if (rawPath && hasRepositoryMarker(rawPath)) {
+// Only a path main would load: the same shared marker-or-SDK check
+// setRepositoryPathAndInitFS uses (repositoryRoot.ts). Checked here because
+// opening may hand the path to another instance, so this one never learns
+// whether it loaded. Not awaited: registration must not delay opening.
+async function admitIfRepository(
+  rawPath: string,
+  source: OpenSource,
+  isRepository: IsRepository
+): Promise<void> {
+  if (rawPath && (await isRepositoryRoot(rawPath, isRepository))) {
     admitRepository(rawPath, source);
   }
 }
@@ -19,10 +25,11 @@ function admitIfRepository(rawPath: string, source: OpenSource): void {
 // through something main controls. Open Recent does not register: its list is
 // filled by LOAD_REPOSITORY, which the renderer drives.
 export function createRepositoryOpenHandlers(
-  openRepository: (rawPath: string) => void
+  openRepository: (rawPath: string) => void,
+  isRepository: IsRepository
 ) {
   const admitAndOpen = (source: OpenSource) => (rawPath: string) => {
-    admitIfRepository(rawPath, source);
+    void admitIfRepository(rawPath, source, isRepository);
     openRepository(rawPath);
   };
   return {
@@ -36,7 +43,8 @@ export function createRepositoryOpenHandlers(
 // already admitted it if it was entitled to (Open Recent spawns one too).
 export function admitCommandLineRepository(
   rawPath: string,
-  isSpawnedInstance: boolean
+  isSpawnedInstance: boolean,
+  isRepository: IsRepository
 ): void {
-  if (!isSpawnedInstance) admitIfRepository(rawPath, "cli");
+  if (!isSpawnedInstance) void admitIfRepository(rawPath, "cli", isRepository);
 }

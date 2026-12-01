@@ -15,7 +15,7 @@ import {
 } from "./repositoryRegistry";
 import { displayPath } from "../utils/displayPath";
 import { normalizeRepositoryPath } from "../utils/normalizeRepositoryPath";
-import { hasRepositoryMarker } from "../utils/repositoryMarker";
+import { isRepositoryRoot } from "../utils/repositoryRoot";
 import { resolveInsideDirectory } from "../utils/resolveInsideDirectory";
 import { isSafeRepositoryPathShape } from "../utils/untrustedRepositoryPath";
 
@@ -54,10 +54,17 @@ function isLoadedRoot(loadedRoot: string, candidate: unknown): boolean {
 // confined to.
 async function confirmUnknown(
   rawPath: unknown,
-  askUser: (shownPath: string) => Promise<boolean>
+  askUser: (shownPath: string) => Promise<boolean>,
+  isRepository: (repoPath: string) => Promise<boolean>
 ): Promise<boolean> {
   const admissible = checkAdmissible(rawPath);
-  if (!admissible || !hasRepositoryMarker(admissible.path)) return false;
+  if (!admissible) return false;
+  // A virtualized repository's marker lives outside the workspace, so this
+  // falls back to the shared SDK check (repositoryRoot.ts), which caches the
+  // "yes" that activate()'s check below reuses instead of asking twice.
+  if (!(await isRepositoryRoot(admissible.path, isRepository))) {
+    return false;
+  }
   const approved = await askUser(displayPath(admissible.path)).catch(
     (error: unknown) => {
       log.error("Repository admission dialog failed:", error);
@@ -74,8 +81,9 @@ async function confirmUnknown(
 export async function loadRepository(
   rawPath: unknown,
   loadedRoot: string,
-  activate: (repoPath: string) => boolean,
-  askUser: (shownPath: string) => Promise<boolean>
+  activate: (repoPath: string) => boolean | Promise<boolean>,
+  askUser: (shownPath: string) => Promise<boolean>,
+  isRepository: (repoPath: string) => Promise<boolean>
 ): Promise<boolean> {
   // Decided against the root loaded before this request switches it.
   const nested = await isNestedInKnownRepository(loadedRoot, rawPath);
@@ -84,13 +92,13 @@ export async function loadRepository(
     isLoadedRoot(loadedRoot, rawPath) ||
     hasDialogTicket(rawPath) ||
     (isSafeRepositoryPathShape(rawPath) && isKnownRepositoryPath(rawPath)) ||
-    (await confirmUnknown(rawPath, askUser));
+    (await confirmUnknown(rawPath, askUser, isRepository));
   if (!authorized) {
     log.warn(`Refused to load repository: ${displayPath(rawPath)}`);
     return false;
   }
   try {
-    if (!activate(rawPath as string)) return false;
+    if (!(await activate(rawPath as string))) return false;
   } catch (error) {
     log.error("Failed to initialize project:", error);
     return false;

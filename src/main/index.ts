@@ -109,7 +109,7 @@ import {
 import { configureMainLog } from "./utils/logTransport";
 import { normalizeRepositoryPath } from "./utils/normalizeRepositoryPath";
 import { openExternalLinks } from "./utils/openExternalLinks";
-import { hasRepositoryMarker } from "./utils/repositoryMarker";
+import { isRepositoryRoot } from "./utils/repositoryRoot";
 import { resolveInsideDirectory } from "./utils/resolveInsideDirectory";
 import {
   LOG_SCRUB_MARKER,
@@ -135,6 +135,11 @@ const CONSOLE_SET_HEIGHT_THROTTLE_TIME = 16;
 let browserWindowShown = false;
 let repositoryPath = "";
 let isValidRepositoryPath = false;
+// The startup repository check (a markerless, virtualized repository asks the
+// SDK and can take 600+ ms) races the page's own GET_REPOSITORY_PATH query,
+// which otherwise reads isValidRepositoryPath before the check lands and
+// sends the page to the repositories list for good — it does not ask again.
+let repositoryPathReady: Promise<unknown> = Promise.resolve();
 let mainWindow: BrowserWindow;
 let consoleView: WebContentsView;
 let consoleHeight = CONSOLE_HEIGHT_MINIMIZED;
@@ -228,7 +233,24 @@ if (!process.env.LORE_SPAWNED) {
   }
 }
 
-const repositoryOpen = createRepositoryOpenHandlers(handleOpenRepo);
+// handleOpenRepo awaits an SDK check for a markerless repository; two quick
+// opens could otherwise both see !repositoryPath as true and both load.
+// Queued so each waits for the last; chained through catch so one failure
+// doesn't jam the rest.
+let openRepoQueue: Promise<void> = Promise.resolve();
+function queueOpenRepo(rawRepoPath: string): Promise<void> {
+  const next = openRepoQueue.then(
+    () => handleOpenRepo(rawRepoPath),
+    () => handleOpenRepo(rawRepoPath)
+  );
+  openRepoQueue = next.catch(() => {});
+  return next;
+}
+
+const repositoryOpen = createRepositoryOpenHandlers(
+  queueOpenRepo,
+  isLoreRepository
+);
 
 app.on("second-instance", (_event, _argv, _wd, additionalData) => {
   const data = additionalData as { repoPath: string };
@@ -374,8 +396,14 @@ async function askToAddRepository(shownPath: string): Promise<boolean> {
   return response === 0;
 }
 
-function setRepositoryPathAndInitFS(newPath: string) {
-  const isValidRepositoryPath = newPath ? hasRepositoryMarker(newPath) : false;
+// A virtualized repository's marker lives outside the workspace, so this
+// falls back to the shared marker-or-SDK check (repositoryRoot.ts) — otherwise
+// it could be admitted but never opened. Reuses confirmUnknown's cached "yes"
+// when LOAD_REPOSITORY just confirmed this path, instead of asking twice.
+async function setRepositoryPathAndInitFS(newPath: string): Promise<boolean> {
+  const isValidRepositoryPath = newPath
+    ? await isRepositoryRoot(newPath, isLoreRepository)
+    : false;
   if (repositoryPath === newPath) {
     log.info("[FS] Path unchanged. No re-initialization needed.");
   } else if (isValidRepositoryPath) {
@@ -486,8 +514,8 @@ function activateInstanceByPid(pid: number): boolean {
   return false;
 }
 
-function loadRepoInCurrentInstance(repoPath: string) {
-  isValidRepositoryPath = setRepositoryPathAndInitFS(repoPath);
+async function loadRepoInCurrentInstance(repoPath: string) {
+  isValidRepositoryPath = await setRepositoryPathAndInitFS(repoPath);
   if (!isValidRepositoryPath) return;
 
   recordRecentProject(repoPath);
@@ -501,7 +529,7 @@ function loadRepoInCurrentInstance(repoPath: string) {
   }
 }
 
-function handleOpenRepo(rawRepoPath: string) {
+async function handleOpenRepo(rawRepoPath: string) {
   if (!rawRepoPath) {
     openProjectInNewInstance("");
     return;
@@ -529,7 +557,7 @@ function handleOpenRepo(rawRepoPath: string) {
 
   // Current instance has no repo — load here
   if (!repositoryPath) {
-    loadRepoInCurrentInstance(repoPath);
+    await loadRepoInCurrentInstance(repoPath);
     return;
   }
 
@@ -561,15 +589,16 @@ app
       loadRepository(
         repoPath,
         repositoryPath,
-        (candidate) => {
-          isValidRepositoryPath = setRepositoryPathAndInitFS(candidate);
+        async (candidate) => {
+          isValidRepositoryPath = await setRepositoryPathAndInitFS(candidate);
           if (isValidRepositoryPath) {
             recordRecentProject(candidate);
             registerOpenInstance(process.pid, candidate);
           }
           return isValidRepositoryPath;
         },
-        askToAddRepository
+        askToAddRepository,
+        isLoreRepository
       )
     );
 
@@ -765,6 +794,7 @@ app
     ipcMain.handle(
       ipcEvent.GET_REPOSITORY_PATH,
       async (_event, filePath = "") => {
+        await repositoryPathReady;
         // lexicalOnly: returns a path string to the renderer; no syscall here,
         // and the path may not exist yet.
         const fullPath = filePath
@@ -802,13 +832,18 @@ app
       shell.openPath(logPath);
     });
 
-    isValidRepositoryPath = setRepositoryPathAndInitFS(repositoryPathFromArgs);
+    // Set before the await so a GET_REPOSITORY_PATH that lands mid-check
+    // waits on this call rather than reading the stale default.
+    const startupCheck = setRepositoryPathAndInitFS(repositoryPathFromArgs);
+    repositoryPathReady = startupCheck;
+    isValidRepositoryPath = await startupCheck;
     if (isValidRepositoryPath && repositoryPathFromArgs) {
       recordRecentProject(repositoryPathFromArgs);
       registerOpenInstance(process.pid, repositoryPathFromArgs);
       admitCommandLineRepository(
         repositoryPathFromArgs,
-        Boolean(process.env.LORE_SPAWNED)
+        Boolean(process.env.LORE_SPAWNED),
+        isLoreRepository
       );
     }
 

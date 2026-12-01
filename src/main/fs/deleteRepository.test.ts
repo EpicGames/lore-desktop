@@ -27,15 +27,16 @@ import {
 
 import {
   deleteRepository,
-  REPOSITORY_CHECK_TIMEOUT_MS,
   type DeleteRepositoryDeps,
 } from "./deleteRepository";
+import { REPOSITORY_CHECK_TIMEOUT_MS } from "../utils/isRepositoryWithTimeout";
 
 const {
   known,
   identities,
   removeRecentProject,
   forgetKnownRepository,
+  evictVerifiedRoot,
   logError,
   logWarn,
 } = vi.hoisted(() => {
@@ -48,6 +49,7 @@ const {
     forgetKnownRepository: vi.fn((key: string) => {
       delete known[key];
     }),
+    evictVerifiedRoot: vi.fn(),
     logError: vi.fn(),
     logWarn: vi.fn(),
   };
@@ -67,6 +69,7 @@ vi.mock("./repositoryRegistry", async (importOriginal) => ({
   forgetKnownRepository,
 }));
 vi.mock("../database/database", () => ({ removeRecentProject }));
+vi.mock("../utils/repositoryRoot", () => ({ evictVerifiedRoot }));
 
 // Registered paths are realpath'd at admission; macOS's tmpdir is not.
 const root = realpathSync.native(
@@ -105,6 +108,7 @@ beforeEach(() => {
   moveToTrash.mockClear();
   removeRecentProject.mockReset();
   forgetKnownRepository.mockClear();
+  evictVerifiedRoot.mockClear();
   logError.mockClear();
 });
 afterEach(() => {
@@ -164,6 +168,25 @@ describe("deleteRepository", () => {
     expect(existsSync(repo)).toBe(false);
     expect(known["key-1"]).toBeUndefined();
     expect(removeRecentProject).toHaveBeenCalledWith(repo);
+  });
+
+  // So a folder recreated at this path doesn't ride on the deleted folder's
+  // cached SDK "yes" in loreInvokePolicy.ts's verified-root cache.
+  it("evicts the verified-root cache entry on a successful delete", async () => {
+    known["key-1"] = repo;
+
+    await deleteRepository("key-1", deps);
+
+    expect(evictVerifiedRoot).toHaveBeenCalledExactlyOnceWith(repo);
+  });
+
+  it("does not evict the cache when the delete does not go through", async () => {
+    known["key-1"] = repo;
+    confirm.mockResolvedValue(false);
+
+    await deleteRepository("key-1", deps);
+
+    expect(evictVerifiedRoot).not.toHaveBeenCalled();
   });
 
   it("refuses an unregistered key without checking or deleting", async () => {
@@ -244,7 +267,7 @@ describe("deleteRepository", () => {
     const messages = logWarn.mock.calls.map(([message]) => String(message));
     expect(messages).toContainEqual(
       expect.stringContaining(
-        "Repository check timed out after 30 s; abandoned (the status call may still be running), not deleting"
+        "Repository check timed out after 30 s; abandoned, the status call may still be running"
       )
     );
     expect(messages.join("\n")).not.toMatch(/cancel/i);

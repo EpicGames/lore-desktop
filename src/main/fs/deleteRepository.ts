@@ -15,32 +15,10 @@ import {
 } from "./repositoryRegistry";
 import { removeRecentProject } from "../database/database";
 import { displayPath } from "../utils/displayPath";
+import { isRepositoryWithTimeout } from "../utils/isRepositoryWithTimeout";
+import { evictVerifiedRoot } from "../utils/repositoryRoot";
 
 import type { RepositoryActionResult } from "@shared/fs";
-
-// The SDK status read below blocks on a dead network share until the OS gives
-// up, which would leave the renderer's delete pending; bounded so it refuses
-// instead. Generous because a large repository's status is legitimately slow.
-export const REPOSITORY_CHECK_TIMEOUT_MS = 30_000;
-
-async function isRepositoryWithin(
-  repoPath: string,
-  isRepository: (repoPath: string) => Promise<boolean>
-): Promise<boolean> {
-  let timer: NodeJS.Timeout | undefined;
-  const timeout = new Promise<boolean>((resolve) => {
-    timer = setTimeout(() => {
-      log.warn(
-        `Repository check timed out after ${REPOSITORY_CHECK_TIMEOUT_MS / 1000} s; abandoned (the status call may still be running), not deleting (${displayPath(repoPath)})`
-      );
-      resolve(false);
-    }, REPOSITORY_CHECK_TIMEOUT_MS);
-  });
-  return Promise.race([
-    isRepository(repoPath).catch(() => false),
-    timeout,
-  ]).finally(() => clearTimeout(timer));
-}
 
 export interface DeleteConfirmation {
   shownPath: string;
@@ -166,6 +144,9 @@ async function confirmAndTrash(
   }
   // The folder is gone, so the delete succeeded: reporting otherwise would
   // leave the renderer listing it. Stale bookkeeping is only logged.
+  // Closes the window a recreated folder at this path could otherwise ride
+  // on the deleted folder's cached verification (loreInvokePolicy.ts).
+  evictVerifiedRoot(repoPath);
   // A confirmed legacy entry is filed under two keys (repositoryRegistry.ts).
   bestEffort("drop the registry row", () => forgetKnownRepository(key));
   const canonicalKey = hashRepositoryPath(repoPath);
@@ -187,7 +168,7 @@ async function checkedIdentity(
   // Taken on both sides of the SDK check, so the check vouches for this folder.
   const before = readFolderIdentity(repoPath);
   const isRepo =
-    before !== null && (await isRepositoryWithin(repoPath, isRepository));
+    before !== null && (await isRepositoryWithTimeout(repoPath, isRepository));
   const identity = isRepo ? readFolderIdentity(repoPath) : null;
   if (!before || !identity || !sameFolder(before, identity)) {
     log.warn(

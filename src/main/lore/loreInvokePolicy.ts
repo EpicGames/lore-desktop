@@ -13,7 +13,7 @@
 //
 // Four root classes:
 //   - repository-pinned (default, every write): runs against loaded repository only
-//   - renderer-targeted: reads before load; root is checked for shape and marker
+//   - renderer-targeted: reads before load; root is checked for shape, then marker or SDK (repositoryRoot.ts)
 //   - target-creating: clone/create; target is not a repository yet, its leaf must be one safe segment
 //   - pinned-or-remote: storage/revision-tree handles; pinned or in-memory remote store
 //
@@ -34,7 +34,7 @@ import log from "electron-log";
 
 import { describeLoreCall, isLoreCommandName } from "../lore-allowlist";
 import { normalizeRepositoryPath } from "../utils/normalizeRepositoryPath";
-import { hasRepositoryMarker } from "../utils/repositoryMarker";
+import { isRepositoryRoot } from "../utils/repositoryRoot";
 import { isSafeRepositoryPathShape } from "../utils/untrustedRepositoryPath";
 
 export type LoreRootClass =
@@ -46,7 +46,9 @@ export type LoreRootClass =
 // Calls made before LOAD_REPOSITORY or against a repository main has not loaded:
 // loreLoadRepository, repositoryList, repositoryInfo, auth* operations, and
 // revisionInfo. All are reads or credential operations; no write commands are here.
-// Spoofable root check (see repositoryMarker.ts): no command that writes runs through here.
+// Shape-only root check (repositoryRoot.ts): proves the path is some real
+// repository, not that this caller was granted it — no command that writes
+// runs through here.
 function isRendererTargetedCall(loreLibCall: string): boolean {
   switch (loreLibCall) {
     case "repositoryConfigGet":
@@ -120,14 +122,20 @@ function withoutUntrustedGlobals(
   return stripped;
 }
 
-// For renderer-targeted calls: "" passes through; anything else must be absolute,
-// NUL-free, `..`-free, and carry a repository marker (spoofable by design).
-function callerRepositoryRoot(loreLibCall: string, raw: unknown): string {
+// For renderer-targeted calls: "" passes through; anything else must be
+// absolute, NUL-free, `..`-free, and shape a real repository (repositoryRoot.ts).
+// Proves shape only, not authorization — decides whether a folder may be
+// opened, not deleted or owned.
+async function callerRepositoryRoot(
+  loreLibCall: string,
+  raw: unknown,
+  isRepository: (repoPath: string) => Promise<boolean>
+): Promise<string> {
   if (raw === "" || raw === undefined || raw === null) return "";
   if (!isSafeRepositoryPathShape(raw)) {
     throw new Error(`${loreLibCall}: invalid repository path`);
   }
-  if (!hasRepositoryMarker(raw)) {
+  if (!(await isRepositoryRoot(raw, isRepository))) {
     throw new Error(`${loreLibCall}: ${NOT_A_REPOSITORY_ERROR}: ${raw}`);
   }
   return raw;
@@ -306,10 +314,11 @@ function pinStorageOpenRepository(
 
 // Returns the args to dispatch, or throws — leaving the call unbroadcast and
 // undispatched.
-export function enforceLoreInvokePolicy(
+export async function enforceLoreInvokePolicy(
   args: InvokeArguments,
-  loadedRepositoryRoot: string
-): InvokeArguments {
+  loadedRepositoryRoot: string,
+  isRepository: (repoPath: string) => Promise<boolean>
+): Promise<InvokeArguments> {
   const loreLibCall: unknown = args.loreLibCall;
   if (!isLoreCommandName(loreLibCall)) {
     throw new Error(
@@ -331,9 +340,10 @@ export function enforceLoreInvokePolicy(
       assertSafeCreationTarget(loreLibCall, args.repositoryPath);
       return { ...args, loreGlobalArgs, loreLibArgs };
     case "renderer-targeted": {
-      const repositoryPath = callerRepositoryRoot(
+      const repositoryPath = await callerRepositoryRoot(
         loreLibCall,
-        args.repositoryPath
+        args.repositoryPath,
+        isRepository
       );
       if (!isLoadedRepository(repositoryPath, loadedRepositoryRoot)) {
         assertReadOnlyStatus(loreLibCall, loreLibArgs, repositoryPath);

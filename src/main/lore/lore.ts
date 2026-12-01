@@ -36,6 +36,7 @@ import {
   endCloneAttempt,
   scopedCloneOwner,
 } from "../fs/cloneTargets";
+import { isLoreRepository } from "../fs/isLoreRepository";
 import {
   admitAfterLoreSuccess,
   claimConfirmedTarget,
@@ -164,7 +165,11 @@ export function initLoreIPC(
     let args: InvokeArguments;
     try {
       const loadedRoot = getLoadedRepositoryRoot();
-      const policed = enforceLoreInvokePolicy(rawArgs, loadedRoot);
+      const policed = await enforceLoreInvokePolicy(
+        rawArgs,
+        loadedRoot,
+        isLoreRepository
+      );
       args = await resolveRepositoryPathArgs(policed, {
         repositoryRoot: loadedRoot,
         tempRoot: getTmpFilesDir(),

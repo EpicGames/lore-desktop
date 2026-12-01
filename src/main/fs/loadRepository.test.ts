@@ -45,6 +45,9 @@ for (const repo of [outer, nested, elsewhere]) {
 
 const activate = vi.fn((_p: string) => true);
 const askUser = vi.fn(async (_shownPath: string) => false);
+// Defaults to false: most tests exercise paths with an on-disk marker, which
+// never reach this check.
+const isRepository = vi.fn(async (_repoPath: string) => false);
 
 afterAll(() => {
   rmSync(root, { recursive: true, force: true });
@@ -55,20 +58,26 @@ beforeEach(() => {
   activate.mockReturnValue(true);
   askUser.mockReset();
   askUser.mockResolvedValue(false);
+  isRepository.mockReset();
+  isRepository.mockResolvedValue(false);
 });
 
 describe("loadRepository", () => {
   it("activates a registered repository without asking", async () => {
     rows[hashRepositoryPath(elsewhere)] = { path: elsewhere, source: "cli" };
 
-    expect(await loadRepository(elsewhere, "", activate, askUser)).toBe(true);
+    expect(
+      await loadRepository(elsewhere, "", activate, askUser, isRepository)
+    ).toBe(true);
     expect(activate).toHaveBeenCalledWith(elsewhere);
     expect(askUser).not.toHaveBeenCalled();
   });
 
   // The renderer cannot make an unknown folder the trusted root.
   it("refuses an unknown repository without the user's yes, activating nothing", async () => {
-    expect(await loadRepository(elsewhere, "", activate, askUser)).toBe(false);
+    expect(
+      await loadRepository(elsewhere, "", activate, askUser, isRepository)
+    ).toBe(false);
     expect(askUser).toHaveBeenCalledExactlyOnceWith(elsewhere);
     expect(activate).not.toHaveBeenCalled();
     expect(Object.keys(rows)).toHaveLength(0);
@@ -77,7 +86,9 @@ describe("loadRepository", () => {
   it("activates and registers an unknown repository the user approves", async () => {
     askUser.mockResolvedValue(true);
 
-    expect(await loadRepository(elsewhere, "", activate, askUser)).toBe(true);
+    expect(
+      await loadRepository(elsewhere, "", activate, askUser, isRepository)
+    ).toBe(true);
     expect(activate).toHaveBeenCalledWith(elsewhere);
     expect(rows[hashRepositoryPath(elsewhere)]?.source).toBe("confirmed");
   });
@@ -85,14 +96,44 @@ describe("loadRepository", () => {
   it("treats a failing dialog as a refusal", async () => {
     askUser.mockRejectedValue(new Error("no window"));
 
-    expect(await loadRepository(elsewhere, "", activate, askUser)).toBe(false);
+    expect(
+      await loadRepository(elsewhere, "", activate, askUser, isRepository)
+    ).toBe(false);
     expect(activate).not.toHaveBeenCalled();
   });
 
   it("does not ask about a folder without a repository marker", async () => {
     const plain = mkdtempSync(path.join(root, "plain-"));
 
-    expect(await loadRepository(plain, "", activate, askUser)).toBe(false);
+    expect(
+      await loadRepository(plain, "", activate, askUser, isRepository)
+    ).toBe(false);
+    expect(isRepository).toHaveBeenCalledWith(plain);
+    expect(askUser).not.toHaveBeenCalled();
+  });
+
+  // A virtualized repository's metadata lives outside the workspace, so it has
+  // no on-disk marker; the SDK check is the fallback.
+  it("asks about a virtualized repository the SDK recognizes despite no marker", async () => {
+    const plain = mkdtempSync(path.join(root, "plain-"));
+    isRepository.mockResolvedValue(true);
+    askUser.mockResolvedValue(true);
+
+    expect(
+      await loadRepository(plain, "", activate, askUser, isRepository)
+    ).toBe(true);
+    expect(isRepository).toHaveBeenCalledWith(plain);
+    expect(askUser).toHaveBeenCalledExactlyOnceWith(plain);
+    expect(rows[hashRepositoryPath(plain)]?.source).toBe("confirmed");
+  });
+
+  it("does not ask when the SDK check rejects", async () => {
+    const plain = mkdtempSync(path.join(root, "plain-"));
+    isRepository.mockRejectedValue(new Error("no lore service"));
+
+    expect(
+      await loadRepository(plain, "", activate, askUser, isRepository)
+    ).toBe(false);
     expect(askUser).not.toHaveBeenCalled();
   });
 
@@ -101,7 +142,9 @@ describe("loadRepository", () => {
     ["a traversal", "/a/../b"],
     ["a non-string", 42],
   ])("refuses %s without asking", async (_label, candidate) => {
-    expect(await loadRepository(candidate, "", activate, askUser)).toBe(false);
+    expect(
+      await loadRepository(candidate, "", activate, askUser, isRepository)
+    ).toBe(false);
     expect(askUser).not.toHaveBeenCalled();
     expect(activate).not.toHaveBeenCalled();
   });
@@ -109,7 +152,9 @@ describe("loadRepository", () => {
   it("returns false for a path that is not a repository", async () => {
     rows[hashRepositoryPath(elsewhere)] = { path: elsewhere, source: "cli" };
     activate.mockReturnValue(false);
-    expect(await loadRepository(elsewhere, "", activate, askUser)).toBe(false);
+    expect(
+      await loadRepository(elsewhere, "", activate, askUser, isRepository)
+    ).toBe(false);
   });
 
   it("returns false when activation throws", async () => {
@@ -117,22 +162,28 @@ describe("loadRepository", () => {
     activate.mockImplementation(() => {
       throw new Error("boom");
     });
-    expect(await loadRepository(elsewhere, "", activate, askUser)).toBe(false);
+    expect(
+      await loadRepository(elsewhere, "", activate, askUser, isRepository)
+    ).toBe(false);
   });
 
   it("does not register another repository while one is loaded", async () => {
-    await loadRepository(elsewhere, outer, activate, askUser);
+    await loadRepository(elsewhere, outer, activate, askUser, isRepository);
     expect(Object.keys(rows)).toHaveLength(0);
   });
 
   it("reloads the loaded root without asking or registering it", async () => {
-    expect(await loadRepository(outer, outer, activate, askUser)).toBe(true);
+    expect(
+      await loadRepository(outer, outer, activate, askUser, isRepository)
+    ).toBe(true);
     expect(askUser).not.toHaveBeenCalled();
     expect(Object.keys(rows)).toHaveLength(0);
   });
 
   it("asks about a nested repository when the loaded root is unregistered", async () => {
-    expect(await loadRepository(nested, outer, activate, askUser)).toBe(false);
+    expect(
+      await loadRepository(nested, outer, activate, askUser, isRepository)
+    ).toBe(false);
     expect(askUser).toHaveBeenCalledExactlyOnceWith(nested);
     expect(Object.keys(rows)).toHaveLength(0);
   });
@@ -140,7 +191,9 @@ describe("loadRepository", () => {
   it("registers a repository nested in a registered root", async () => {
     rows[hashRepositoryPath(outer)] = { path: outer, source: "cli" };
 
-    expect(await loadRepository(nested, outer, activate, askUser)).toBe(true);
+    expect(
+      await loadRepository(nested, outer, activate, askUser, isRepository)
+    ).toBe(true);
     expect(rows[hashRepositoryPath(nested)]).toEqual({
       path: nested,
       source: "nested",
@@ -150,7 +203,7 @@ describe("loadRepository", () => {
   it("does not register a nested path that failed to load", async () => {
     rows[hashRepositoryPath(outer)] = { path: outer, source: "cli" };
     activate.mockReturnValue(false);
-    await loadRepository(nested, outer, activate, askUser);
+    await loadRepository(nested, outer, activate, askUser, isRepository);
     expect(rows[hashRepositoryPath(nested)]).toBeUndefined();
   });
 
@@ -158,13 +211,15 @@ describe("loadRepository", () => {
     rows[hashRepositoryPath(outer)] = { path: outer, source: "cli" };
     const bundle = path.join(outer, "nested.app");
     mkdirSync(bundle);
-    await loadRepository(bundle, outer, activate, askUser);
+    await loadRepository(bundle, outer, activate, askUser, isRepository);
     expect(rows[hashRepositoryPath(bundle)]).toBeUndefined();
   });
 
   it("redeems a dialog ticket for the picked path without asking", async () => {
     recordDialogPick(elsewhere, "existing-repository");
-    expect(await loadRepository(elsewhere, "", activate, askUser)).toBe(true);
+    expect(
+      await loadRepository(elsewhere, "", activate, askUser, isRepository)
+    ).toBe(true);
     expect(askUser).not.toHaveBeenCalled();
     expect(rows[hashRepositoryPath(elsewhere)]?.source).toBe("dialog");
   });
@@ -172,7 +227,7 @@ describe("loadRepository", () => {
   it("leaves a dialog ticket unredeemed when the load fails", async () => {
     activate.mockReturnValue(false);
     recordDialogPick(elsewhere, "existing-repository");
-    await loadRepository(elsewhere, "", activate, askUser);
+    await loadRepository(elsewhere, "", activate, askUser, isRepository);
     expect(Object.keys(rows)).toHaveLength(0);
   });
 });
@@ -182,7 +237,7 @@ describe("loadRepository and admitted identity", () => {
     rows[hashRepositoryPath(elsewhere)] = { path: elsewhere, source: "cli" };
     backfill.mockClear();
 
-    await loadRepository(elsewhere, "", activate, askUser);
+    await loadRepository(elsewhere, "", activate, askUser, isRepository);
 
     expect(backfill).toHaveBeenCalledWith(
       elsewhere,
@@ -195,7 +250,7 @@ describe("loadRepository and admitted identity", () => {
     activate.mockReturnValue(false);
     backfill.mockClear();
 
-    await loadRepository(elsewhere, "", activate, askUser);
+    await loadRepository(elsewhere, "", activate, askUser, isRepository);
 
     expect(backfill).not.toHaveBeenCalled();
   });
