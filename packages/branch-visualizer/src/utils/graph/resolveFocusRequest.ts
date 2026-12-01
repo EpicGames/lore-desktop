@@ -85,7 +85,7 @@ export const resolveFocusRequest = ({
 }: IResolveFocusRequestArgs): FocusResolution => {
   if (!currentBranchLoaded) return { type: "wait" };
 
-  let branchId = request.branchId;
+  const branchId = request.branchId;
   let revisionId = request.revisionId;
 
   if (
@@ -102,7 +102,7 @@ export const resolveFocusRequest = ({
     } else if (!has(parentByBranchId, branchId)) {
       return { type: "wait" };
     } else if (isAncestor(revisionNode.branchId, branchId, parentByBranchId)) {
-      branchId = revisionNode.branchId;
+      revisionId = null;
     } else {
       return {
         type: "drop",

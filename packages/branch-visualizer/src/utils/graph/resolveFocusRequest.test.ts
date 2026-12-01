@@ -114,7 +114,7 @@ describe("resolveFocusRequest", () => {
     expect(result).toEqual({ type: "drop", warning: expect.any(String) });
   });
 
-  it("a revision on an ancestor of the named branch acts on the ancestor's lane, also through a middle branch", () => {
+  it("a revision on an ancestor of the named branch is a branch-only focus of the named branch, also through a middle branch", () => {
     expect(
       resolveFocusRequest(
         withRequest("b3", "r1", {
@@ -123,10 +123,9 @@ describe("resolveFocusRequest", () => {
       )
     ).toMatchObject({
       type: "act",
-      node: { id: "r1" },
-      branchId: "b1",
-      revisionId: "r1",
-      pulse: false,
+      branchId: "b3",
+      revisionId: null,
+      pulse: true,
     });
   });
 

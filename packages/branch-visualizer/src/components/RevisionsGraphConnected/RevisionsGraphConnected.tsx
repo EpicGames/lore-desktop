@@ -540,7 +540,10 @@ export const RevisionsGraphConnected = ({
     selectBranchLane(branchId);
     dispatch(focusApplied({ seq, branchId, revisionId }));
     if (focusRequest.notify) {
-      notifyRevisionSelected(onRevisionSelected, { branchId, revisionId });
+      notifyRevisionSelected(
+        onRevisionSelected,
+        revisionId === null ? null : { branchId, revisionId }
+      );
     }
 
     const screenX = node.x * viewport.scale + viewport.x;

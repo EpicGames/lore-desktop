@@ -4,6 +4,12 @@ All notable changes to `@lore-vcs/branch-visualizer`. The format follows [Keep a
 
 ## [Unreleased]
 
+## [2.2.1] - 2026-12-01
+
+### Changed
+
+- A focus on an empty branch whose current revision is still on its parent (a `focusRevision` event or the zoom-controls Focus button) now pans to the branch's own label, selects its lane and pulses it. It no longer selects the revision on the parent branch, and the Focus button calls `onRevisionSelected(null)`, so the host clears its selected revision.
+
 ## [2.2.0] - 2026-11-30
 
 ### Added

@@ -367,7 +367,7 @@ describe("RevisionsGraphConnected focus request", () => {
     expect(store.getState().revisionsSlice.focusRequest).toBeNull();
   });
 
-  it("a revision on an ancestor of the named branch is focused where it sits: an empty branch whose current revision is still on its parent", () => {
+  it("an empty branch whose current revision is still on its parent is focused on its own label: lane selected and pulsed, no revision selected", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const { store } = makeStore();
     store.dispatch(
@@ -386,16 +386,53 @@ describe("RevisionsGraphConnected focus request", () => {
     request(store, "b5", "r2");
 
     expect(warn).not.toHaveBeenCalled();
-    expect(pulse).not.toHaveBeenCalled();
-    expect(selectedLanes(container)).toEqual(["b1"]);
+    expect(pulse).toHaveBeenCalledWith("b5");
+    expect(selectedLanes(container)).toEqual(["b5"]);
     expect(selection(store)).toEqual({
-      selectedBranchId: "b1",
-      selectedRevisionId: "r2",
+      selectedBranchId: "b5",
+      selectedRevisionId: null,
     });
     expect(store.getState().revisionsSlice.focusRequest).toBeNull();
   });
 
-  it("a personal branch that the graph does not show still lends its ancestry: its parent's revision is focused", () => {
+  it("an empty branch out of view is panned to its own label, not to the revision on its parent, and pulses once the pan settles", async () => {
+    const { store } = makeStore();
+    store.dispatch(
+      loreBranchListEntry(
+        branch({
+          id: "b5",
+          name: "empty",
+          stack: [{ branch: "b3", revision: "r3" }],
+          created: 1005,
+        })
+      )
+    );
+    const { fit, settles } = deferredPans();
+    const { controller } = renderGraph({
+      store,
+      fitNodesInViewport: fit,
+      viewport: OUT_OF_VIEW,
+    });
+    const pulse = vi.spyOn(controller, "pulse");
+    fit.mockClear();
+    settles.length = 0;
+
+    request(store, "b5", "r2");
+
+    expect(fit).toHaveBeenCalledTimes(1);
+    expect(fit).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "label:b5" }),
+      { animate: true }
+    );
+    expect(pulse).not.toHaveBeenCalled();
+
+    settles[0]();
+    await flush();
+
+    expect(pulse).toHaveBeenCalledWith("b5");
+  });
+
+  it("an empty personal branch that the graph does not show is dropped without a warning and selects nothing on its parent", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const { store } = makeStore();
     store.dispatch(
@@ -415,9 +452,10 @@ describe("RevisionsGraphConnected focus request", () => {
 
     expect(warn).not.toHaveBeenCalled();
     expect(selection(store)).toEqual({
-      selectedBranchId: "b1",
-      selectedRevisionId: "r2",
+      selectedBranchId: null,
+      selectedRevisionId: null,
     });
+    expect(store.getState().revisionsSlice.focusRequest).toBeNull();
   });
 
   it("a revision that is not loaded is treated as a branch-only focus", () => {
@@ -1140,6 +1178,39 @@ describe("RevisionsGraphConnected focus request", () => {
       branchId: "b1",
       revisionId: "r2",
     });
+  });
+
+  it("the Focus button on an empty branch selects and pulses its lane and reports a cleared selection to the host", () => {
+    const { store } = makeStore();
+    store.dispatch(
+      loreBranchListEntry(
+        branch({
+          id: "b5",
+          name: "empty",
+          stack: [{ branch: "b3", revision: "r3" }],
+          created: 1005,
+        })
+      )
+    );
+    const { controller, container, onRevisionSelected } = renderGraph({
+      store,
+    });
+    const pulse = vi.spyOn(controller, "pulse");
+
+    act(() => {
+      store.dispatch(
+        focusRequested({ branchId: "b5", revisionId: "r2", notify: true })
+      );
+    });
+
+    expect(pulse).toHaveBeenCalledWith("b5");
+    expect(selectedLanes(container)).toEqual(["b5"]);
+    expect(selection(store)).toEqual({
+      selectedBranchId: "b5",
+      selectedRevisionId: null,
+    });
+    expect(onRevisionSelected).toHaveBeenCalledTimes(1);
+    expect(onRevisionSelected).toHaveBeenCalledWith(null);
   });
 
   it("a dropped Focus button request reports nothing to the host", () => {
