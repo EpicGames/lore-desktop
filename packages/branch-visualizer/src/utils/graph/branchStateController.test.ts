@@ -12,13 +12,15 @@ const attrs = (el: Element) =>
     .sort();
 
 describe("createBranchStateController", () => {
-  it("exposes exactly clearPulse, pulse, register, unregister and setSelected", () => {
+  it("exposes exactly clearPulse, markUserGesture, pulse, register, setSelected, unregister and userGestures", () => {
     expect(Object.keys(createBranchStateController()).sort()).toEqual([
       "clearPulse",
+      "markUserGesture",
       "pulse",
       "register",
       "setSelected",
       "unregister",
+      "userGestures",
     ]);
   });
 

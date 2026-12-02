@@ -31,6 +31,8 @@ const stubController = () => {
     setSelected,
     pulse: vi.fn(),
     clearPulse: vi.fn(),
+    markUserGesture: vi.fn(),
+    userGestures: vi.fn(),
   };
   return { controller, setSelected };
 };

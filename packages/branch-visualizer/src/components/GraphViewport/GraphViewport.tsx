@@ -88,7 +88,10 @@ export const GraphViewport = memo(function GraphViewport({
     () => ({
       ...viewportCallbacks,
       onInteractionStart: (userInitiated) => {
-        if (userInitiated) branchStateController.clearPulse();
+        if (userInitiated) {
+          branchStateController.clearPulse();
+          branchStateController.markUserGesture();
+        }
         viewportCallbacks?.onInteractionStart?.(userInitiated);
       },
     }),

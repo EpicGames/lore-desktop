@@ -59,7 +59,7 @@ const isAncestor = (
   return false;
 };
 
-const branchHead = (
+export const branchHead = (
   nodes: Record<string, TGraphNode>,
   branchId: string
 ): TGraphNode | undefined => {

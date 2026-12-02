@@ -9,6 +9,8 @@ export interface IBranchStateController {
   setSelected(branchId: string | null): void;
   pulse(branchId: string): void;
   clearPulse(): void;
+  markUserGesture(): void;
+  userGestures(): number;
 }
 
 type TLayerElements = Record<TBranchLayer, Element[]>;
@@ -27,6 +29,7 @@ export const createBranchStateController = (): IBranchStateController => {
   let pulsing: string | null = null;
   let pulseTimeout: ReturnType<typeof setTimeout> | null = null;
   let pendingPulse: { branchId: string } | null = null;
+  let userGestureCount = 0;
 
   const forEachElement = (branchId: string, apply: (el: Element) => void) => {
     const layers = elementsByBranch[branchId];
@@ -89,5 +92,9 @@ export const createBranchStateController = (): IBranchStateController => {
     setSelected: writeSelected,
     pulse,
     clearPulse,
+    markUserGesture: () => {
+      userGestureCount += 1;
+    },
+    userGestures: () => userGestureCount,
   };
 };

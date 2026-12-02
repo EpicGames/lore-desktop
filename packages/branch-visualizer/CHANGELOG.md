@@ -4,6 +4,8 @@ All notable changes to `@lore-vcs/branch-visualizer`. The format follows [Keep a
 
 ## [Unreleased]
 
+## [2.3.0] - 2026-12-02
+
 ### Added
 
 - The synced branch shows its check on every label along the branch, not only the first one. A label too short to hold the icon next to at least an ellipsis shows no icon.
@@ -13,6 +15,7 @@ All notable changes to `@lore-vcs/branch-visualizer`. The format follows [Keep a
 ### Changed
 
 - A branch label now brightens slightly more on hover and fades in and out, and the branch pulse is now two brighter beats with a soft white glow over 1.4 s. The pulse is off when the system asks for reduced motion.
+- A label click and `viewBranch()` now pan to the branch's head when it is out of view; a label click waits for the double-click window first.
 
 ## [2.2.1] - 2026-12-01
 
