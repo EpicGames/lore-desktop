@@ -109,6 +109,16 @@ export const GraphViewport = memo(function GraphViewport({
     canZoomIn,
     canZoomOut,
   } = useViewport(svgRef, callbacksWithPulseStop);
+  // The zoom buttons transform programmatically, so D3 reports no user gesture.
+  const zoomInByUser = useCallback(() => {
+    branchStateController.markUserGesture();
+    zoomIn();
+  }, [branchStateController, zoomIn]);
+  const zoomOutByUser = useCallback(() => {
+    branchStateController.markUserGesture();
+    zoomOut();
+  }, [branchStateController, zoomOut]);
+
   const setGraphBoundsWrapped = useCallback(
     (bounds: IGraphBounds) => {
       setGraphBounds(bounds);
@@ -201,8 +211,8 @@ export const GraphViewport = memo(function GraphViewport({
         </svg>
         <BranchTooltip svgRef={svgRef} menuOpen={menuOpen} />
         <ZoomControls
-          onZoomIn={zoomIn}
-          onZoomOut={zoomOut}
+          onZoomIn={zoomInByUser}
+          onZoomOut={zoomOutByUser}
           onFocus={onFocus}
           canZoomIn={canZoomIn}
           canZoomOut={canZoomOut}

@@ -4,6 +4,12 @@ All notable changes to `@lore-vcs/branch-visualizer`. The format follows [Keep a
 
 ## [Unreleased]
 
+## [2.3.1] - 2026-12-02
+
+### Fixed
+
+- Fixed the graph still panning to a branch's head when a zoom button was clicked right after a click on the branch's label.
+
 ## [2.3.0] - 2026-12-02
 
 ### Added
