@@ -67,10 +67,10 @@ export const createAppearanceCache = (
       if (!node) return null;
       return node.type === GraphNodeType.REVISION
         ? resolveNodeAppearance(node, ctx)
-        : resolveLabelAppearance(node, ctx, "permanent");
+        : resolveLabelAppearance(node, ctx);
     }
     const label = layout.labelsByKey[id];
-    return label ? resolveLabelAppearance(label, ctx, "floating") : null;
+    return label ? resolveLabelAppearance(label, ctx) : null;
   };
 
   const resolve = (kind: TAppearanceKind, id: string): IAppearance | null => {

@@ -4,6 +4,11 @@ All notable changes to `@lore-vcs/branch-visualizer`. The format follows [Keep a
 
 ## [Unreleased]
 
+### Added
+
+- The synced branch shows its check on every label along the branch, not only the first one. A label too short to hold the icon next to at least an ellipsis shows no icon.
+- The branch being viewed shows an eye icon on each of its labels, and its revisions show their authors' colours and initials, like the synced branch. A branch that is both viewed and synced shows only the check.
+
 ### Changed
 
 - A branch label now brightens slightly more on hover and fades in and out, and the branch pulse is now two brighter beats with a soft white glow over 1.4 s. The pulse is off when the system asks for reduced motion.

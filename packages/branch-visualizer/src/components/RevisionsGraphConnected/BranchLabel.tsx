@@ -29,7 +29,10 @@ const TEXT_NODE_HEIGHT = BRANCH_NAME_FONT_SIZE * 1.25;
 
 const CHECK_SIZE = 12;
 const CHECK_GAP = 4;
+const ICON_EXTENT = CHECK_GAP + CHECK_SIZE;
 const CHECK_PATH = "M14.5 4.5L6.5 12.5L2.5 8.5";
+const EYE_OUTLINE_PATH =
+  "M8.083 4c-4.5 0-7.5 4.5-7.5 4.5s3 4.5 7.5 4.5 7.5-4.5 7.5-4.5-3-4.5-7.5-4.5Z";
 
 const BRANCH_NAME_FONT = `${BRANCH_NAME_FONT_SIZE}px ${GRAPH_FONT_FAMILY}`;
 
@@ -48,15 +51,38 @@ export const BranchLabel = ({
     attrs,
     displayedName: branchName,
     showSyncedCheck,
+    showViewedEye,
   } = appearance;
   const clipId = useId();
   const textNodeRef = useRef<SVGTextElement>(null);
   const [textNodeWidth, setTextNodeWidth] = useState(0);
 
-  const checkExtent = showSyncedCheck ? CHECK_GAP + CHECK_SIZE : 0;
+  const hasIcon = showSyncedCheck || showViewedEye;
+
+  // The icon is dropped when the gap cannot hold it next to at least an ellipsis.
+  const { displayText, showIcon } = useMemo(() => {
+    if (maxWidth <= 0 || !branchName) {
+      return { displayText: maxWidth <= 0 ? "" : branchName, showIcon: false };
+    }
+    const measure = (text: string) => measureLabelWidth(text, BRANCH_NAME_FONT);
+    const innerWidth = Math.max(0, maxWidth - 2 * BRANCHNAME_TAG_PADDING);
+    const widthBesideIcon = innerWidth - ICON_EXTENT;
+    if (hasIcon) {
+      const text = truncateLabelText(branchName, widthBesideIcon, measure);
+      if (measure(text) <= widthBesideIcon) {
+        return { displayText: text, showIcon: true };
+      }
+    }
+    return {
+      displayText: truncateLabelText(branchName, innerWidth, measure),
+      showIcon: false,
+    };
+  }, [maxWidth, branchName, hasIcon]);
+
+  const iconExtent = showIcon ? ICON_EXTENT : 0;
   const availableTextWidth = Math.max(
     0,
-    maxWidth - 2 * BRANCHNAME_TAG_PADDING - checkExtent
+    maxWidth - 2 * BRANCHNAME_TAG_PADDING - iconExtent
   );
 
   useLayoutEffect(() => {
@@ -75,18 +101,6 @@ export const BranchLabel = ({
     }
   }, [maxWidth, branchName, availableTextWidth]);
 
-  const displayText = useMemo(() => {
-    if (maxWidth <= 0) {
-      return "";
-    }
-    if (branchName) {
-      return truncateLabelText(branchName, availableTextWidth, (text) =>
-        measureLabelWidth(text, BRANCH_NAME_FONT)
-      );
-    }
-    return branchName;
-  }, [maxWidth, branchName, availableTextWidth]);
-
   if (!branchName) {
     return null;
   }
@@ -94,7 +108,7 @@ export const BranchLabel = ({
   const tagHeight = TEXT_NODE_HEIGHT + 2 * BRANCHNAME_TAG_PADDING;
   const tagYOffset =
     -TEXT_NODE_HEIGHT / 2 - BRANCHNAME_TAG_PADDING - BRANCH_NAME_Y_OFFSET / 2;
-  const tagWidth = textNodeWidth + 2 * BRANCHNAME_TAG_PADDING + checkExtent;
+  const tagWidth = textNodeWidth + 2 * BRANCHNAME_TAG_PADDING + iconExtent;
   const textX = -tagWidth / 2 + BRANCHNAME_TAG_PADDING;
   const checkX = textX + textNodeWidth + CHECK_GAP;
   const checkY = tagYOffset + (tagHeight - CHECK_SIZE) / 2;
@@ -137,7 +151,7 @@ export const BranchLabel = ({
           >
             {displayText}
           </text>
-          {showSyncedCheck && textNodeWidth > 0 && (
+          {showSyncedCheck && showIcon && textNodeWidth > 0 && (
             <svg
               className="label-check"
               x={checkX}
@@ -152,6 +166,32 @@ export const BranchLabel = ({
                 strokeWidth={2}
                 strokeLinecap="round"
                 strokeLinejoin="round"
+                fill="none"
+              />
+            </svg>
+          )}
+          {showViewedEye && showIcon && textNodeWidth > 0 && (
+            <svg
+              className="label-check"
+              data-icon="eye"
+              x={checkX}
+              y={checkY}
+              width={CHECK_SIZE}
+              height={CHECK_SIZE}
+              viewBox="0 0 17 16"
+              style={{ pointerEvents: "none" }}
+            >
+              <path
+                d={EYE_OUTLINE_PATH}
+                strokeWidth={0.971}
+                strokeMiterlimit={10}
+                fill="none"
+              />
+              <circle
+                cx={8.103}
+                cy={8.5}
+                r={1.25}
+                strokeWidth={2.5}
                 fill="none"
               />
             </svg>

@@ -15,8 +15,6 @@ import type { IBranchListEntry } from "../../../state/selectors/selectBranches";
 import type { IResolvedUser } from "../../../state/slices/usersSlice";
 import type { HexColor } from "../getColorFromString";
 
-export type TLabelKind = "floating" | "permanent";
-
 export interface ILabelAppearanceContext {
   branchesWithColorById: Record<
     string,
@@ -26,6 +24,7 @@ export interface ILabelAppearanceContext {
   otherUsersPersonalBranchIds: Record<string, true>;
   users: Record<string, IResolvedUser>;
   syncedBranchId: string | null;
+  viewedBranchId: string | null;
   menuEnabled: boolean;
   switchEnabled: boolean;
   selectEnabled: boolean;
@@ -45,13 +44,13 @@ export interface ILabelAppearance {
   contrastText: boolean;
   isRevealedArchived: boolean;
   showSyncedCheck: boolean;
+  showViewedEye: boolean;
   interactive: boolean;
 }
 
 export const resolveLabelAppearance = (
   label: { branchId: string; branchName: string },
-  ctx: ILabelAppearanceContext,
-  kind: TLabelKind
+  ctx: ILabelAppearanceContext
 ): ILabelAppearance | null => {
   const entry = ctx.branchesWithColorById[label.branchId];
   if (!entry) return null;
@@ -61,8 +60,9 @@ export const resolveLabelAppearance = (
     : isRevealedArchived
       ? ctx.t("archive.displayName", { name: label.branchName })
       : label.branchName;
-  const showSyncedCheck =
-    kind === "permanent" && ctx.syncedBranchId === label.branchId;
+  const showSyncedCheck = ctx.syncedBranchId === label.branchId;
+  const showViewedEye =
+    !showSyncedCheck && ctx.viewedBranchId === label.branchId;
   const contrastText = entry.color === PERSONAL_BRANCH_HEX;
   const interactive =
     (ctx.menuEnabled || ctx.switchEnabled || ctx.selectEnabled) &&
@@ -76,6 +76,7 @@ export const resolveLabelAppearance = (
       "data-personal": isPersonal(entry.branch),
       "data-revealed-archived": isRevealedArchived,
       "data-synced": showSyncedCheck,
+      "data-viewed": showViewedEye,
       "data-interactive": interactive,
     }),
     displayedName,
@@ -83,6 +84,7 @@ export const resolveLabelAppearance = (
     contrastText,
     isRevealedArchived,
     showSyncedCheck,
+    showViewedEye,
     interactive,
   };
 };

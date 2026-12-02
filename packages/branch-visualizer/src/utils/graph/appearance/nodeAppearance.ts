@@ -21,6 +21,7 @@ export interface INodeAppearanceContext {
   otherUsersPersonalBranchIds: Record<string, true>;
   trackedBranchId: string | null;
   currentBranchId: string | null;
+  viewedBranchId: string | null;
   currentUserId: string | null;
   currentRevisionId: string | null;
   rewoundRevisionId: string | null;
@@ -92,7 +93,9 @@ export const resolveNodeAppearance = (
   const isOnTrackedBranch = ctx.trackedBranchId === node.branchId;
   const isOnCurrentPersonalBranch = isOnPersonalBranch && isOnCurrentBranch;
   const userData =
-    isOnTrackedBranch || isOnCurrentPersonalBranch
+    isOnTrackedBranch ||
+    isOnCurrentPersonalBranch ||
+    ctx.viewedBranchId === node.branchId
       ? ctx.revisionUserDataById[node.id]
       : undefined;
   const isPushed = isOnCurrentPersonalBranch

@@ -31,7 +31,7 @@ describe("resolveLabelAppearance", () => {
         `${candidate.branchId}:${candidate.leftNodeId}` === labelKey
     );
     if (!label) throw new Error(`no floating label ${labelKey}`);
-    return resolveLabelAppearance(label, context, "floating");
+    return resolveLabelAppearance(label, context);
   };
 
   const project = (appearance: ILabelAppearance | null) =>
@@ -48,7 +48,7 @@ describe("resolveLabelAppearance", () => {
     if (node.type !== GraphNodeType.BRANCH_LABEL) {
       throw new Error(`${nodeId} is not a label node`);
     }
-    return resolveLabelAppearance(node, context, "permanent");
+    return resolveLabelAppearance(node, context);
   };
 
   it("floating and permanent revealed-archive labels are both localised; personal-other's floating label carries the pending-creator ellipsis and feature-t's labels show its name; revealed-archived personal label has no contrast text", () => {
@@ -97,8 +97,7 @@ describe("resolveLabelAppearance", () => {
     expect(
       resolveLabelAppearance(
         { branchId: "feature-t", branchName: "feature-t" },
-        withoutFeature,
-        "floating"
+        withoutFeature
       )
     ).toBeNull();
   });
@@ -167,7 +166,7 @@ describe("resolveLabelAppearance", () => {
     );
   });
 
-  it("synced check lands on the permanent label only when the synced branch has one, and floating labels of that branch stay unchecked", () => {
+  it("synced check lands on every label of the synced branch, permanent and floating, and on no other branch", () => {
     for (const labelKey of Object.values(cases.labels)) {
       expect(
         floating(labelKey, ctxSyncedBranch)?.showSyncedCheck,
@@ -185,10 +184,39 @@ describe("resolveLabelAppearance", () => {
     }
   });
 
-  it("a root branch with no permanent label gets no check on any label", () => {
+  it("every label of the viewed branch carries the eye, other branches' labels do not, and the synced branch keeps the check alone", () => {
+    const viewed = { ...ctx, viewedBranchId: "feature-t" };
+    expect(permanent(cases.permanentLabel, viewed)).toMatchObject({
+      showViewedEye: true,
+      showSyncedCheck: false,
+      attrs: { "data-viewed": "" },
+    });
+    for (const labelKey of Object.values(cases.labels)) {
+      expect(floating(labelKey, viewed)?.showViewedEye, labelKey).toBe(
+        labelKey.startsWith("feature-t:")
+      );
+    }
+    expect(permanent(cases.permanentLabel)?.showViewedEye).toBe(false);
+
+    const viewedAndSynced = { ...ctxSyncedBranch, viewedBranchId: "feature-t" };
+    expect(permanent(cases.permanentLabel, viewedAndSynced)).toMatchObject({
+      showViewedEye: false,
+      showSyncedCheck: true,
+    });
+    expect(
+      permanent(cases.permanentLabel, viewedAndSynced)?.attrs
+    ).not.toHaveProperty("data-viewed");
+    for (const labelKey of Object.values(cases.labels)) {
+      expect(floating(labelKey, viewedAndSynced)?.showViewedEye, labelKey).toBe(
+        false
+      );
+    }
+  });
+
+  it("a synced root branch, which has no permanent label, gets the check on its floating labels only", () => {
     for (const labelKey of Object.values(cases.labels)) {
       expect(floating(labelKey, ctxSyncedRoot)?.showSyncedCheck, labelKey).toBe(
-        false
+        labelKey === cases.labels.main
       );
     }
     for (const nodeId of [
@@ -202,12 +230,13 @@ describe("resolveLabelAppearance", () => {
     }
   });
 
-  it("showSyncedCheck is false everywhere when no branch is synced, and data-synced is emitted only on the checked permanent label", () => {
+  it("showSyncedCheck is false everywhere when no branch is synced, and data-synced is emitted only on the checked labels", () => {
     for (const labelKey of Object.values(cases.labels)) {
       expect(floating(labelKey)?.showSyncedCheck, labelKey).toBe(false);
-      expect(floating(labelKey, ctxSyncedBranch)?.attrs).not.toHaveProperty(
-        "data-synced"
-      );
+      expect(
+        "data-synced" in (floating(labelKey, ctxSyncedBranch)?.attrs ?? {}),
+        labelKey
+      ).toBe(labelKey === cases.labels.featureT);
     }
     expect(permanent(cases.permanentLabel)?.attrs).not.toHaveProperty(
       "data-synced"

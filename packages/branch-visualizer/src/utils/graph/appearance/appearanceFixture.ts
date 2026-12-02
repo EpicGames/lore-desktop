@@ -45,6 +45,7 @@ export interface IAppearanceContext {
   trackedBranchId: string | null;
   currentBranchId: string | null;
   syncedBranchId: string | null;
+  viewedBranchId: string | null;
   currentUserId: string | null;
   currentRevisionId: string | null;
   rewoundRevisionId: string | null;
@@ -440,6 +441,7 @@ export const buildAppearanceFixture = () => {
     switchEnabled: true,
     selectEnabled: false,
     selectedRevisionId: null,
+    viewedBranchId: null,
     t: translate,
   };
 
@@ -487,7 +489,7 @@ export const buildAppearanceFixture = () => {
   const ctxSyncedRoot: IAppearanceContext = {
     ...ctx,
     currentBranchId: "main",
-    syncedBranchId: null,
+    syncedBranchId: "main",
   };
 
   const cases = {
@@ -537,7 +539,10 @@ export const buildAppearanceFixture = () => {
 
   const expected = {
     syncedCheckBranch: {
-      floating: allFalse(Object.values(cases.labels)),
+      floating: {
+        ...allFalse(Object.values(cases.labels)),
+        [cases.labels.featureT]: true,
+      } as Record<string, boolean>,
       permanent: {
         ...allFalse([
           cases.permanentLabelArchived,

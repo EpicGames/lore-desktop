@@ -235,6 +235,34 @@ describe("resolveNodeAppearance", () => {
     expect(appearance?.isPushed).toBeUndefined();
   });
 
+  it("revisions of the viewed branch show their author initial and colour; a viewed revealed-archived branch keeps the archived look; a null viewed branch changes nothing", () => {
+    const feature = revisionNode(cases.nodes.feature);
+    const viewed = resolveNodeAppearance(feature, {
+      ...ctx,
+      viewedBranchId: feature.branchId,
+    });
+    expect(viewed?.text).toBe(ctx.revisionUserDataById[feature.id].initial);
+    expect(viewed?.innerColor).toBe(ctx.revisionUserDataById[feature.id].color);
+
+    const archived = revisionNode(cases.nodes.revealedArchivedRegular);
+    const viewedArchived = resolveNodeAppearance(archived, {
+      ...ctx,
+      viewedBranchId: archived.branchId,
+    });
+    expect(viewedArchived?.text).toBeUndefined();
+    expect(viewedArchived?.innerColor).toBeUndefined();
+
+    for (const nodeId of Object.values(cases.nodes)) {
+      expect(
+        resolveNodeAppearance(revisionNode(nodeId), {
+          ...ctx,
+          viewedBranchId: null,
+        }),
+        nodeId
+      ).toEqual(resolveNodeAppearance(revisionNode(nodeId), ctx));
+    }
+  });
+
   it("id membership uses a lookup record, not an array", () => {
     expectTypeOf<
       INodeAppearanceContext["revealedArchivedBranchIds"]
