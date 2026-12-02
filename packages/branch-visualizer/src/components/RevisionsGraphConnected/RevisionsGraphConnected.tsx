@@ -872,21 +872,17 @@ export const RevisionsGraphConnected = ({
     [onMenuTrigger, onMenuStateChange]
   );
 
-  const selectRevision = useCallback(
+  const applySelection = useCallback(
     (
-      event: React.MouseEvent,
       branchId: string,
       revisionId: string | null,
-      labelAnchorNodeId?: string
+      viaLabel: boolean,
+      anchorNodeId?: string
     ) => {
-      if (event.button !== 0 || !isSelectableBranch(branchId)) return;
+      if (!isSelectableBranch(branchId)) return;
       const selection = { branchId, revisionId };
       stopFocusMotion();
-      viewBranch(
-        branchId,
-        revisionId === null,
-        revisionId ?? labelAnchorNodeId
-      );
+      viewBranch(branchId, viaLabel, anchorNodeId);
       dispatch(setSelection(selection));
       notifyRevisionSelected(onRevisionSelected, selection);
     },
@@ -899,8 +895,55 @@ export const RevisionsGraphConnected = ({
     ]
   );
 
+  const selectRevision = useCallback(
+    (
+      event: React.MouseEvent,
+      branchId: string,
+      revisionId: string | null,
+      labelAnchorNodeId?: string
+    ) => {
+      if (event.button !== 0) return;
+      applySelection(
+        branchId,
+        revisionId,
+        revisionId === null,
+        revisionId ?? labelAnchorNodeId
+      );
+    },
+    [applySelection]
+  );
+
+  const viewBranchFromGraph = useCallback(
+    (branchId: string, viaLabel: boolean, anchorNodeId?: string) => {
+      if (!branchesWithColorById[branchId] || !isSelectableBranch(branchId))
+        return;
+      // Drops focus requests still in flight, which would move it back.
+      dispatch(branchLaneSelected(branchId));
+      selectBranchLane(branchId);
+      applySelection(branchId, null, viaLabel, anchorNodeId);
+      branchStateController?.pulse(branchId);
+      if (!onBranchLabelClick) return;
+      try {
+        onBranchLabelClick(branchId);
+      } catch (error) {
+        console.error("Error in onBranchLabelClick callback:", error);
+      }
+    },
+    [
+      applySelection,
+      branchStateController,
+      branchesWithColorById,
+      dispatch,
+      isSelectableBranch,
+      onBranchLabelClick,
+      selectBranchLane,
+    ]
+  );
+  const viewBranchFromGraphRef = useRef(viewBranchFromGraph);
+  viewBranchFromGraphRef.current = viewBranchFromGraph;
+
   const buildBranchClickPayload = useCallback(
-    (branchId: string) => {
+    (branchId: string, anchorNodeId?: string) => {
       const branchData = branchesWithColorById[branchId];
       if (!branchData) return null;
       const isRevealedArchived = branchId in revealedArchivedBranchIdLookup;
@@ -932,9 +975,13 @@ export const RevisionsGraphConnected = ({
           branches,
           currentUser
         ),
+        isViewedBranch: branchId === viewedBranchId,
+        viewBranch: () =>
+          viewBranchFromGraphRef.current(branchId, false, anchorNodeId),
       };
     },
     [
+      viewedBranchId,
       branchesWithColorById,
       revealedArchivedBranchIdLookup,
       currentBranchId,
@@ -1088,9 +1135,9 @@ export const RevisionsGraphConnected = ({
   );
 
   const handleBranchLabelClick = useCallback(
-    (branchId: string, event: React.MouseEvent) => {
+    (branchId: string, anchorNodeId: string, event: React.MouseEvent) => {
       if (isOtherUsersPersonalBranch(branchId)) return;
-      const payload = buildBranchClickPayload(branchId);
+      const payload = buildBranchClickPayload(branchId, anchorNodeId);
       if (!payload) return;
       triggerMenu({ type: ClickContextType.BRANCH_LABEL, ...payload }, event);
     },
@@ -1125,27 +1172,14 @@ export const RevisionsGraphConnected = ({
       if (!onBranchLabelClick && !onRevisionSelected && !onSwitchBranchRequest)
         return;
       if (event.button !== 0 || isOtherUsersPersonalBranch(branchId)) return;
-      // Drops focus requests still in flight, which would move it back.
-      dispatch(branchLaneSelected(branchId));
-      selectBranchLane(branchId);
-      selectRevision(event, branchId, null, anchorNodeId);
-      branchStateController?.pulse(branchId);
-      if (!onBranchLabelClick) return;
-      try {
-        onBranchLabelClick(branchId);
-      } catch (error) {
-        console.error("Error in onBranchLabelClick callback:", error);
-      }
+      viewBranchFromGraph(branchId, true, anchorNodeId);
     },
     [
-      branchStateController,
-      dispatch,
       isOtherUsersPersonalBranch,
       onBranchLabelClick,
       onRevisionSelected,
       onSwitchBranchRequest,
-      selectBranchLane,
-      selectRevision,
+      viewBranchFromGraph,
     ]
   );
 
@@ -1328,7 +1362,7 @@ export const RevisionsGraphConnected = ({
         onClick={(e) =>
           handleBranchLabelPrimaryClick(node.branchId, node.id, e)
         }
-        onContextMenu={(e) => handleBranchLabelClick(node.branchId, e)}
+        onContextMenu={(e) => handleBranchLabelClick(node.branchId, node.id, e)}
         onDoubleClick={(e) => handleBranchLabelDoubleClick(node.branchId, e)}
       >
         <GraphNode
@@ -1350,7 +1384,9 @@ export const RevisionsGraphConnected = ({
         onClick={(e) =>
           handleBranchLabelPrimaryClick(label.branchId, label.leftNodeId, e)
         }
-        onRightClick={(e) => handleBranchLabelClick(label.branchId, e)}
+        onRightClick={(e) =>
+          handleBranchLabelClick(label.branchId, label.leftNodeId, e)
+        }
         onDoubleClick={(e) => handleBranchLabelDoubleClick(label.branchId, e)}
       />
     );

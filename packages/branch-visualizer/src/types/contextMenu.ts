@@ -50,6 +50,8 @@ export type BranchLabelClickContext = {
   isDefaultBranch: boolean;
   isSameEffectiveBranch: boolean;
   hasCurrentUserPendingChanges: boolean;
+  isViewedBranch: boolean;
+  viewBranch: () => void;
 };
 
 export type EdgeClickContext = {
@@ -63,6 +65,8 @@ export type EdgeClickContext = {
   isDefaultBranch: boolean;
   isSameEffectiveBranch: boolean;
   hasCurrentUserPendingChanges: boolean;
+  isViewedBranch: boolean;
+  viewBranch: () => void;
 };
 
 export type ClickContext =

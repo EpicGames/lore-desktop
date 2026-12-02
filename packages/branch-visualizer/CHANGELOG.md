@@ -8,6 +8,7 @@ All notable changes to `@lore-vcs/branch-visualizer`. The format follows [Keep a
 
 - The synced branch shows its check on every label along the branch, not only the first one. A label too short to hold the icon next to at least an ellipsis shows no icon.
 - The branch being viewed shows an eye icon on each of its labels, and its revisions show their authors' colours and initials, like the synced branch. A branch that is both viewed and synced shows only the check.
+- The branch-label and edge menu contexts have `isViewedBranch` and `viewBranch()`, so a host menu can offer to view a branch: `viewBranch()` does what a left-click on the label does, and `isViewedBranch` tells whether the branch is already viewed.
 
 ### Changed
 

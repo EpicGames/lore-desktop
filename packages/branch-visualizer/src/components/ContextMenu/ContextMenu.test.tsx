@@ -27,6 +27,8 @@ const makeMenuState = (clientX: number, clientY: number): MenuState => ({
     isDefaultBranch: false,
     isSameEffectiveBranch: false,
     hasCurrentUserPendingChanges: false,
+    isViewedBranch: false,
+    viewBranch: () => {},
   },
   clientX,
   clientY,

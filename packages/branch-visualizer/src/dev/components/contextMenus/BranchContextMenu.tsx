@@ -61,6 +61,8 @@ export interface IBranchContextMenuProps {
   archiveDisabledReason: ArchiveDisabledReason | null;
   switchDisabledReason: SwitchDisabledReason | null;
   mergeDisabledReason: MergeDisabledReason | null;
+  isViewedBranch: boolean;
+  onViewBranch: () => void;
   onClose: () => void;
 }
 
@@ -70,6 +72,8 @@ export const BranchContextMenu = ({
   archiveDisabledReason,
   switchDisabledReason,
   mergeDisabledReason,
+  isViewedBranch,
+  onViewBranch,
   onClose,
 }: IBranchContextMenuProps) => {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -89,6 +93,11 @@ export const BranchContextMenu = ({
 
   const onSwitchClick = () => {
     switchToBranch(branchId);
+    onClose();
+  };
+
+  const onPreviewClick = () => {
+    onViewBranch();
     onClose();
   };
 
@@ -117,6 +126,9 @@ export const BranchContextMenu = ({
           tooltip={switchTooltip}
         >
           Switch to Branch
+        </ContextMenuItem>
+        <ContextMenuItem onClick={onPreviewClick} disabled={isViewedBranch}>
+          Preview Branch
         </ContextMenuItem>
         <ContextMenuItem
           onClick={onMergeClick}

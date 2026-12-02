@@ -14,11 +14,15 @@ const menuStyle = { ...containerStyle, width: "240px" };
 
 export interface IArchivedBranchContextMenuProps {
   branchId: string;
+  isViewedBranch: boolean;
+  onViewBranch: () => void;
   onClose: () => void;
 }
 
 export const ArchivedBranchContextMenu = ({
   branchId,
+  isViewedBranch,
+  onViewBranch,
   onClose,
 }: IArchivedBranchContextMenuProps) => {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -28,6 +32,11 @@ export const ArchivedBranchContextMenu = ({
 
   const onRestoreClick = () => {
     unarchiveBranch(branchId);
+    onClose();
+  };
+
+  const onPreviewClick = () => {
+    onViewBranch();
     onClose();
   };
 
@@ -42,6 +51,9 @@ export const ArchivedBranchContextMenu = ({
         <ContextMenuSectionHeader title="Archived branch actions" />
         <ContextMenuItem onClick={onRestoreClick}>
           Restore Branch
+        </ContextMenuItem>
+        <ContextMenuItem onClick={onPreviewClick} disabled={isViewedBranch}>
+          Preview Branch
         </ContextMenuItem>
       </div>
     </div>

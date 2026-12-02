@@ -52,6 +52,8 @@ export const renderDevMenu: MenuRenderFunction = (context, onClose) => {
     return (
       <ArchivedBranchContextMenu
         branchId={context.branchId}
+        isViewedBranch={context.isViewedBranch}
+        onViewBranch={context.viewBranch}
         onClose={onClose}
       />
     );
@@ -63,6 +65,8 @@ export const renderDevMenu: MenuRenderFunction = (context, onClose) => {
       archiveDisabledReason={getArchiveDisabledReason(context)}
       switchDisabledReason={getSwitchDisabledReason(context)}
       mergeDisabledReason={getMergeDisabledReason(context)}
+      isViewedBranch={context.isViewedBranch}
+      onViewBranch={context.viewBranch}
       onClose={onClose}
     />
   );
