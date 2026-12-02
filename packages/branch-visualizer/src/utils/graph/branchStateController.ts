@@ -19,7 +19,7 @@ const emptyLayers = (): TLayerElements => ({
   overlays: [],
 });
 
-const BRANCH_PULSE_DURATION_MS = 1100;
+export const BRANCH_PULSE_DURATION_MS = 1400;
 
 export const createBranchStateController = (): IBranchStateController => {
   const elementsByBranch: Record<string, TLayerElements> = Object.create(null);

@@ -3,6 +3,7 @@
 
 import { css, keyframes } from "@emotion/css";
 
+import { BRANCH_PULSE_DURATION_MS } from "../../utils/graph/branchStateController";
 import {
   BASE_SCALE,
   GRAPH_WHITE,
@@ -13,6 +14,7 @@ import {
 export interface IStyleRule {
   selector: string;
   declarations: Record<string, string>;
+  media?: string;
 }
 
 export const EDGE_VARS = [
@@ -25,15 +27,21 @@ export const LABEL_VARS = ["--label-fill", "--label-text"] as const;
 const HIT_STROKE_WIDTH_PX = 10;
 const NODE_HOVER_STROKE = GRAPH_WHITE;
 
-const LABEL_HOVER_BRIGHTNESS = "brightness(1.135)";
-const BRANCH_PULSE_BRIGHTNESS = "brightness(1.4)";
+const LABEL_HOVER_BRIGHTNESS = "brightness(1.16)";
+const BRANCH_PULSE_BRIGHTNESS = "brightness(1.68)";
+
+const pulseFrame = (brightness: string, blur: string, alpha: number) =>
+  `filter: ${brightness} drop-shadow(0 0 ${blur} rgba(255, 255, 255, ${alpha}));`;
 
 const branchPulseKeyframes = keyframes`
   0%, 100% {
-    filter: brightness(1);
+    ${pulseFrame("brightness(1)", "0", 0)}
+  }
+  25%, 75% {
+    ${pulseFrame(BRANCH_PULSE_BRIGHTNESS, "3px", 0.64)}
   }
   50% {
-    filter: ${BRANCH_PULSE_BRIGHTNESS};
+    ${pulseFrame("brightness(1.11)", "1px", 0.22)}
   }
 `;
 
@@ -86,7 +94,7 @@ export const GRAPH_STYLE_RULES: IStyleRule[] = [
   },
   {
     selector: ".label[data-interactive]",
-    declarations: { cursor: "pointer" },
+    declarations: { cursor: "pointer", transition: "filter 120ms ease" },
   },
   {
     selector: ".label[data-interactive]:hover",
@@ -95,10 +103,18 @@ export const GRAPH_STYLE_RULES: IStyleRule[] = [
   {
     selector: "[data-pulse]",
     declarations: {
-      animation: `${branchPulseKeyframes} 1.1s ease-in-out 1`,
+      animation: `${branchPulseKeyframes} ${BRANCH_PULSE_DURATION_MS}ms ease-in-out 1`,
     },
   },
+  {
+    selector: "[data-pulse]",
+    declarations: { animation: "none" },
+    media: "(prefers-reduced-motion: reduce)",
+  },
 ];
+
+const withMedia = (rule: IStyleRule, scoped: string): string =>
+  rule.media ? `@media ${rule.media} { ${scoped} }` : scoped;
 
 const declarationBlock = (declarations: Record<string, string>): string =>
   Object.entries(declarations)
@@ -110,16 +126,21 @@ export const renderStyleRules = (
   rootClass: string
 ): string =>
   rules
-    .map(
-      (rule) =>
+    .map((rule) =>
+      withMedia(
+        rule,
         `.${rootClass} ${rule.selector} { ${declarationBlock(rule.declarations)} }`
+      )
     )
     .join("\n");
 
 const nestedRules = (rules: IStyleRule[]): string =>
   rules
-    .map(
-      (rule) => `& ${rule.selector} { ${declarationBlock(rule.declarations)} }`
+    .map((rule) =>
+      withMedia(
+        rule,
+        `& ${rule.selector} { ${declarationBlock(rule.declarations)} }`
+      )
     )
     .join("\n");
 

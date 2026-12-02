@@ -84,7 +84,7 @@ describe("createBranchStateController", () => {
       vi.useRealTimers();
     });
 
-    it("sets data-pulse on every registered layer, gives an element registered mid-pulse none so it cannot start a cut-off animation, and clears it after 1100 ms", () => {
+    it("sets data-pulse on every registered layer, gives an element registered mid-pulse none so it cannot start a cut-off animation, and clears it after 1400 ms", () => {
       const controller = createBranchStateController();
       const edges = group();
       const nodes = group();
@@ -105,7 +105,7 @@ describe("createBranchStateController", () => {
       controller.register("a", "nodes", late);
       expect(attrs(late)).toEqual([]);
 
-      vi.advanceTimersByTime(1099);
+      vi.advanceTimersByTime(1399);
       expect(attrs(edges)).toEqual(["data-pulse"]);
       vi.advanceTimersByTime(1);
       for (const el of [edges, nodes, overlays]) {
@@ -140,7 +140,7 @@ describe("createBranchStateController", () => {
       expect(calls).toEqual(["remove", "flush", "set"]);
     });
 
-    it("re-pulsing mid-cycle keeps the attribute until 1100 ms after the second call", () => {
+    it("re-pulsing mid-cycle keeps the attribute until 1400 ms after the second call", () => {
       const controller = createBranchStateController();
       const el = group();
       controller.register("a", "nodes", el);
@@ -148,13 +148,13 @@ describe("createBranchStateController", () => {
       controller.pulse("a");
       vi.advanceTimersByTime(600);
       controller.pulse("a");
-      vi.advanceTimersByTime(1000);
+      vi.advanceTimersByTime(1300);
       expect(attrs(el)).toEqual(["data-pulse"]);
       vi.advanceTimersByTime(100);
       expect(attrs(el)).toEqual([]);
     });
 
-    it("pulsing branch B while A is pulsing removes A's attribute immediately and B's clears 1100 ms after B's call, not A's", () => {
+    it("pulsing branch B while A is pulsing removes A's attribute immediately and B's clears 1400 ms after B's call, not A's", () => {
       const controller = createBranchStateController();
       const a = group();
       const b = group();
@@ -169,7 +169,7 @@ describe("createBranchStateController", () => {
 
       vi.advanceTimersByTime(500);
       expect(attrs(b)).toEqual(["data-pulse"]);
-      vi.advanceTimersByTime(600);
+      vi.advanceTimersByTime(900);
       expect(attrs(b)).toEqual([]);
     });
 
@@ -192,7 +192,7 @@ describe("createBranchStateController", () => {
     });
 
     describe("a pulse requested before the branch has any group", () => {
-      it("is applied to every group of the commit that registers them, and runs 1100 ms from then", async () => {
+      it("is applied to every group of the commit that registers them, and runs 1400 ms from then", async () => {
         const controller = createBranchStateController();
         const edges = group();
         const nodes = group();
@@ -205,7 +205,7 @@ describe("createBranchStateController", () => {
         expect(attrs(edges)).toEqual(["data-pulse"]);
         expect(attrs(nodes)).toEqual(["data-pulse"]);
 
-        vi.advanceTimersByTime(1099);
+        vi.advanceTimersByTime(1399);
         expect(attrs(nodes)).toEqual(["data-pulse"]);
         vi.advanceTimersByTime(1);
         expect(attrs(nodes)).toEqual([]);
@@ -215,7 +215,7 @@ describe("createBranchStateController", () => {
         const controller = createBranchStateController();
         const el = group();
         controller.pulse("a");
-        vi.advanceTimersByTime(1100);
+        vi.advanceTimersByTime(1400);
 
         controller.register("a", "nodes", el);
         await Promise.resolve();

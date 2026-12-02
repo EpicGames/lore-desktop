@@ -4,6 +4,10 @@ All notable changes to `@lore-vcs/branch-visualizer`. The format follows [Keep a
 
 ## [Unreleased]
 
+### Changed
+
+- A branch label now brightens slightly more on hover and fades in and out, and the branch pulse is now two brighter beats with a soft white glow over 1.4 s. The pulse is off when the system asks for reduced motion.
+
 ## [2.2.1] - 2026-12-01
 
 ### Changed
