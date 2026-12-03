@@ -97,7 +97,14 @@ describe("index exports", () => {
       | "branchId"
     >();
     expectTypeOf<keyof IBranchLabelNode>().toEqualTypeOf<
-      "id" | "type" | "x" | "y" | "lane" | "branchId" | "branchName"
+      | "id"
+      | "type"
+      | "x"
+      | "y"
+      | "lane"
+      | "branchId"
+      | "branchName"
+      | "branchCreated"
     >();
     expectTypeOf<keyof TGraphNode>().toEqualTypeOf<
       "id" | "type" | "x" | "y" | "lane" | "branchId"

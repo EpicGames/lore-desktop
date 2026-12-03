@@ -75,6 +75,7 @@ export interface IBranchLabelNode {
   lane: number;
   branchId: string;
   branchName: string;
+  branchCreated?: number;
 }
 
 export type TGraphNode = IRevisionNode | IBranchLabelNode;

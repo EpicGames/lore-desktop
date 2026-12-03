@@ -52,6 +52,7 @@ export const groupNodesByDay = (
     }
   }
 
+  const newestDayMs = Math.max(...groups.keys());
   const byAscendingX = [...revisionNodes].sort((a, b) => a.x - b.x);
   for (const label of labelNodes) {
     let low = 0;
@@ -68,6 +69,18 @@ export const groupNodesByDay = (
     for (let i = low; i < byAscendingX.length && !group; i += 1) {
       const dayMs = dayMsByRevisionId.get(byAscendingX[i].id);
       group = dayMs === undefined ? undefined : groups.get(dayMs);
+    }
+    if (!group) {
+      const created = label.branchCreated;
+      if (
+        created === undefined ||
+        !Number.isFinite(created) ||
+        created <= 0 ||
+        startOfDay(new Date(created)).getTime() !== newestDayMs
+      ) {
+        continue;
+      }
+      group = groups.get(newestDayMs);
     }
     if (!group) {
       continue;

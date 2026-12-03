@@ -4,9 +4,14 @@ All notable changes to `@lore-vcs/branch-visualizer`. The format follows [Keep a
 
 ## [Unreleased]
 
+### Added
+
+- `IBranchLabelNode` has an optional `branchCreated`, the branch's creation time in epoch milliseconds.
+
 ### Fixed
 
 - Fixed a floating branch label drawn over a revision that shows both the merge and the branch icon. A gap too narrow to hold a label next to such a revision now shows none.
+- Fixed the labels of empty branches running past the end of the date strip. A branch created on the strip's newest day now sits inside that day's panel; a branch created on any other day stays outside, as before.
 
 ## [2.3.1] - 2026-12-02
 

@@ -53,7 +53,7 @@ const revisionNode = (id: string, x: number, date: Date): TGraphNode =>
     },
   }) as TGraphNode;
 
-const labelNode = (id: string, x: number): TGraphNode =>
+const labelNode = (id: string, x: number, branchCreated?: number): TGraphNode =>
   ({
     id,
     type: GraphNodeType.BRANCH_LABEL,
@@ -62,6 +62,7 @@ const labelNode = (id: string, x: number): TGraphNode =>
     lane: 1,
     branchId: "b2",
     branchName: "feature",
+    branchCreated,
   }) as TGraphNode;
 
 const toRecord = (nodes: TGraphNode[]): Record<string, TGraphNode> =>
@@ -160,6 +161,47 @@ describe("computeDateBuckets", () => {
     const withIt = computeDateBuckets(withLabel, 1, "en-US");
 
     expect(withIt).toEqual(withoutLabel);
+  });
+
+  const withLabel = (label: TGraphNode) => {
+    const nodes = burstyThenQuiet();
+    nodes[label.id] = label;
+    return computeDateBuckets(nodes, 1, "en-US");
+  };
+  const unlabelled = () => computeDateBuckets(burstyThenQuiet(), 1, "en-US");
+
+  it("puts a label right of every revision in the newest bucket when its branch was created on the newest day", () => {
+    const buckets = withLabel(
+      labelNode("label:b2", 500, day(2024, 8, 5).getTime() + 3_600_000)
+    );
+
+    expect(buckets[0].xEndWorld).toBeGreaterThanOrEqual(500);
+    expect(buckets[0].xEndWorld).toBeGreaterThan(unlabelled()[0].xEndWorld);
+  });
+
+  it("leaves a label right of every revision outside the strip when its branch was created on the next day", () => {
+    expect(
+      withLabel(labelNode("label:b2", 500, day(2024, 8, 6).getTime()))
+    ).toEqual(unlabelled());
+  });
+
+  it("leaves a label right of every revision outside the strip when its branch was created on an earlier day", () => {
+    expect(
+      withLabel(labelNode("label:b2", 500, day(2024, 8, 4).getTime()))
+    ).toEqual(unlabelled());
+  });
+
+  it("leaves a label right of every revision outside the strip when its branch has an invalid creation time", () => {
+    expect(withLabel(labelNode("label:b2", 500, NaN))).toEqual(unlabelled());
+    expect(withLabel(labelNode("label:b2", 500, 0))).toEqual(unlabelled());
+  });
+
+  it("ignores the creation day of a label that has a revision to its right", () => {
+    const sameDayAsNewest = day(2024, 8, 5).getTime();
+    const buckets = withLabel(labelNode("label:b2", -190, sameDayAsNewest));
+
+    expect(buckets[0].xStartWorld).toBe(-195);
+    expect(buckets[0].xEndWorld).toBe(unlabelled()[0].xEndWorld);
   });
 
   it("merges more days at lower scale, where the same span buys fewer pixels", () => {
