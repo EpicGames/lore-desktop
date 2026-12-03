@@ -4,6 +4,10 @@ All notable changes to `@lore-vcs/branch-visualizer`. The format follows [Keep a
 
 ## [Unreleased]
 
+### Fixed
+
+- Fixed a floating branch label drawn over a revision that shows both the merge and the branch icon. A gap too narrow to hold a label next to such a revision now shows none.
+
 ## [2.3.1] - 2026-12-02
 
 ### Fixed

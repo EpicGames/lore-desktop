@@ -12,6 +12,7 @@ export const CANVAS_BACKGROUND_COLOR = "#1A1A1A";
 export const Y_AXIS_SCALING_COEFF = 1.2;
 export const NODE_RADIUS = 12;
 export const LABEL_MARGIN = 4;
+export const PILL_WIDTH = 44;
 export const LABEL_SLOTS = 3; // Slots reserved per cascade level for label readability
 // Clear space a branch needs before it may reuse another branch's lane. A break
 // of one node gap is indistinguishable from the spacing between two revisions on

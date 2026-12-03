@@ -16,6 +16,7 @@ import {
   MIN_LANE_REUSE_GAP,
   NODE_DISTANCE,
   NODE_RADIUS,
+  PILL_WIDTH,
 } from "./constants";
 import {
   assignBranchLanesByExtent,
@@ -4090,6 +4091,61 @@ describe("universal branch labels", () => {
 
       expect(labelFor(result, "A")).toBeDefined();
       expect(labels.filter((l) => l.branchId === "A")).toHaveLength(0);
+    });
+
+    describe("clearance from a pill node", () => {
+      const a = makeBranch({
+        id: "A",
+        name: "A",
+        latest: "a6",
+        stack: [{ branch: "main", revision: "r2" }],
+        created: 2000,
+      });
+      const gapWidth = 240;
+      const maxWidthInGap = (pillNodeId: string | null) => {
+        const revisions = [...mainRevisions()];
+        for (let i = 1; i <= 6; i++) {
+          revisions.push(
+            makeRevision(`a${i}`, "A", [i === 1 ? "r2" : `a${i - 1}`, ""])
+          );
+        }
+        const result = buildGraphLayout(revisions, [mainBranch, a], null);
+        const nodes: Record<string, TGraphNode> = { ...result.nodes };
+        for (const id of ["a4", "a5", "a6"]) {
+          nodes[id] = {
+            ...nodes[id],
+            x: nodes[id].x + gapWidth - NODE_DISTANCE,
+          };
+        }
+        if (pillNodeId) {
+          nodes[pillNodeId] = {
+            ...nodes[pillNodeId],
+            isBranchingPoint: true,
+            isMergingPoint: true,
+          } as TGraphNode;
+        }
+        return computeLabelPlacements(
+          nodes,
+          result.branchLanes,
+          [mainBranch, a],
+          100
+        ).find((l) => l.leftNodeId === "a3")!.maxWidth;
+      };
+
+      it("reserves the same width for a gap between two round nodes", () => {
+        expect(maxWidthInGap(null)).toBe(
+          gapWidth * BASE_SCALE - 2 * NODE_RADIUS - 2 * LABEL_MARGIN
+        );
+      });
+
+      it.each(["a3", "a4"])(
+        "shrinks the budget by the pill's extra half width when %s is a pill",
+        (pillNodeId) => {
+          expect(maxWidthInGap(pillNodeId)).toBe(
+            maxWidthInGap(null) - 2 * (PILL_WIDTH / 2 - NODE_RADIUS)
+          );
+        }
+      );
     });
 
     it("keeps a head label on a long branch and places every floating label in an inter-node gap", () => {

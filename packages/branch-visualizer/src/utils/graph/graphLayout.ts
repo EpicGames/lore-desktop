@@ -12,6 +12,7 @@ import {
   MIN_LANE_REUSE_GAP,
   NODE_DISTANCE,
   NODE_RADIUS,
+  PILL_WIDTH,
 } from "./constants";
 import { CurveShape } from "./edgePath";
 import { laneToY } from "./laneToY";
@@ -46,6 +47,7 @@ interface IGap {
   width: number;
   labelY: number;
   leftNodeId: string;
+  halfExtent: number;
 }
 
 interface IResolvedParent {
@@ -980,7 +982,7 @@ export const computeLabelPlacements = (
 
   // Pre-group revision nodes by branchId (O(R) once, instead of O(R) per branch).
   // REVISION-only: the branchNodes.length === 0 guard below depends on it.
-  const revisionNodesByBranch: Record<string, TGraphNode[]> =
+  const revisionNodesByBranch: Record<string, IRevisionNode[]> =
     Object.create(null);
   for (const node of Object.values(nodes)) {
     if (node.type === GraphNodeType.REVISION) {
@@ -1006,11 +1008,17 @@ export const computeLabelPlacements = (
     for (let i = 0; i < branchNodes.length - 1; i++) {
       const ax = branchNodes[i].x;
       const bx = branchNodes[i + 1].x;
+      const halfExtent = Math.max(
+        ...[branchNodes[i], branchNodes[i + 1]].map((n) =>
+          n.isBranchingPoint && n.isMergingPoint ? PILL_WIDTH / 2 : NODE_RADIUS
+        )
+      );
       gaps.push({
         midX: (ax + bx) / 2,
         width: bx - ax,
         labelY: y,
         leftNodeId: branchNodes[i].id,
+        halfExtent,
       });
     }
 
@@ -1054,7 +1062,7 @@ export const computeLabelPlacements = (
       const gap = gaps.find((g) => g.midX === midX);
       if (!gap) continue;
       const maxWidth =
-        gap.width * BASE_SCALE - 2 * NODE_RADIUS - 2 * LABEL_MARGIN;
+        gap.width * BASE_SCALE - 2 * gap.halfExtent - 2 * LABEL_MARGIN;
       if (maxWidth <= 0) continue;
       labels.push({
         branchId: branch.id,
