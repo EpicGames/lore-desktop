@@ -108,13 +108,6 @@ export const DateAxisConnected = ({
       />
       <rect
         x={0}
-        y={0}
-        width={dimensions.width}
-        height={DATE_AXIS_BORDER_PX}
-        fill={DATE_AXIS_BORDER_COLOR}
-      />
-      <rect
-        x={0}
         y={DATE_AXIS_PANEL_BOTTOM_PX}
         width={dimensions.width}
         height={DATE_AXIS_BORDER_PX}

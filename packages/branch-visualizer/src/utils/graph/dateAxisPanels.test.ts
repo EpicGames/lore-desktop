@@ -5,8 +5,12 @@
  * @vitest-environment jsdom
  */
 import {
+  DATE_AXIS_BORDER_PX,
+  DATE_AXIS_HEIGHT_PX,
   DATE_AXIS_LABEL_INSET_PX,
   DATE_AXIS_LABEL_PADDING_PX,
+  DATE_AXIS_PANEL_BOTTOM_PX,
+  DATE_AXIS_PANEL_TOP_PX,
   DATE_AXIS_STICKY_LINE_X_PX,
 } from "./constants";
 import { buildDateAxisPanels } from "./dateAxisPanels";
@@ -324,5 +328,16 @@ describe("buildDateAxisPanels", () => {
         ).toBeLessThanOrEqual(shown[i].labelX);
       }
     }
+  });
+});
+
+describe("date axis geometry", () => {
+  it("is 32px tall with no top border and a 1px bottom border", () => {
+    expect(DATE_AXIS_HEIGHT_PX).toBe(32);
+    expect(DATE_AXIS_PANEL_TOP_PX).toBe(0);
+    expect(DATE_AXIS_PANEL_BOTTOM_PX + DATE_AXIS_BORDER_PX).toBe(
+      DATE_AXIS_HEIGHT_PX
+    );
+    expect(DATE_AXIS_BORDER_PX).toBe(1);
   });
 });
