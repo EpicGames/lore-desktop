@@ -52,29 +52,29 @@ export const mockBranches: Record<string, IBranch> = {
     latestRemote:
       "9aacce1b3fcc7779fa0059c927f326854254b43bd5c434b6f975eb6d2a681f88",
     branchPoint: "",
-    createdAt: 1760424034,
+    createdAt: 1760424034000,
     createdBy: {
       id: "01900000000000000000000000000518",
     },
     isCurrent: false,
   },
-  // Keep for reference. Simulates a personal branch off main deleted after merge back into main
-  // 01800000000000000000000000000011: {
-  //   name: "main-personal",
-  //   id: "01800000000000000000000000000011",
-  //   parentId: "01800000000000000000000000000001",
-  //   category: "personal",
-  //   headLocal:
-  //     "788ecf439624acb3c5a24d25dff916c03d5c8edca758bf0cc74fdacb17b89e11",
-  //   headRemote: "",
-  //   branchPoint:
-  //     "3bacce1b3fcc7779fa0059c927f326854254b43bd5c434b6f975eb6d2a681f3a",
-  //   createdAt: 1760424034,
-  //   createdBy: {
-  //     id: "01900000000000000000000000000518",
-  //   },
-  //   isCurrent: false,
-  // },
+  // A personal merge bridge off main, deleted after merging back: unlisted, but BRANCH_INFO still answers for it.
+  "01800000000000000000000000000011": {
+    name: "main-personal",
+    id: "01800000000000000000000000000011",
+    parentId: "01800000000000000000000000000001",
+    category: "personal",
+    latest: "788ecf439624acb3c5a24d25dff916c03d5c8edca758bf0cc74fdacb17b89e11",
+    latestRemote: "",
+    branchPoint:
+      "3bacce1b3fcc7779fa0059c927f326854254b43bd5c434b6f975eb6d2a681f3a",
+    createdAt: 1760424034000,
+    createdBy: {
+      id: "01900000000000000000000000000518",
+    },
+    isCurrent: false,
+    isArchived: true,
+  },
   "01800000000000000000000000000005": {
     name: "release-38",
     id: "01800000000000000000000000000005",
@@ -85,7 +85,7 @@ export const mockBranches: Record<string, IBranch> = {
       "aff090199ab757679bd5e6351f695704787d3d87a710c74524e76c8af50dc8c7",
     branchPoint:
       "c6714cd2ce069c9140bea9a7d6b0a537831b9afe47c47ea36821d46d5fdcfff5",
-    createdAt: 1760424325,
+    createdAt: 1760424325000,
     createdBy: {
       id: "01900000000000000000000000000514",
     },
@@ -101,7 +101,7 @@ export const mockBranches: Record<string, IBranch> = {
       "1d267a3dbf20498018ac99c0e78593a4504b783e823a6df02044323f18853936",
     branchPoint:
       "1d267a3dbf20498018ac99c0e78593a4504b783e823a6df02044323f18853936",
-    createdAt: 1760424925,
+    createdAt: 1760424925000,
     createdBy: {
       id: "01900000000000000000000000000514",
     },
@@ -117,7 +117,7 @@ export const mockBranches: Record<string, IBranch> = {
       "6cab686e8dd4e848c8da2ff01b7e67b82b8d48daed103c40fcac9de5040f7ba1",
     branchPoint:
       "57eaae79c27694f9f878b272e6781fa4fe141af3485de7cf66304a020765063a",
-    createdAt: 1760605480,
+    createdAt: 1760605480000,
     createdBy: {
       id: "01900000000000000000000000000515",
     },
@@ -133,7 +133,7 @@ export const mockBranches: Record<string, IBranch> = {
       "458ecf439624acb3c5a24d25dff916c03d5c8edca758bf0cc74fdacb17b89e83",
     branchPoint:
       "44eb78aa32601923c8691689c00a23ee5e878c78dd56408fbc9f92a711c0819f",
-    createdAt: 1760424700,
+    createdAt: 1760424700000,
     createdBy: {
       id: "01900000000000000000000000000514",
     },
@@ -149,7 +149,7 @@ export const mockBranches: Record<string, IBranch> = {
       "14a8062ab3d36305db1846b5b1fec7d2761d3de46209fa298ed6bc461bac08c5",
     branchPoint:
       "14a8062ab3d36305db1846b5b1fec7d2761d3de46209fa298ed6bc461bac08c5",
-    createdAt: 1760425033,
+    createdAt: 1760425033000,
     createdBy: {
       id: "01900000000000000000000000000514",
     },
@@ -164,7 +164,7 @@ export const mockBranches: Record<string, IBranch> = {
     latestRemote: "",
     branchPoint:
       "458ecf439624acb3c5a24d25dff916c03d5c8edca758bf0cc74fdacb17b89e83",
-    createdAt: 1760503434,
+    createdAt: 1760503434000,
     createdBy: {
       id: "01900000000000000000000000000515",
     },
@@ -180,7 +180,7 @@ export const mockBranches: Record<string, IBranch> = {
       "2feb686e8dd4e848c8da2ff01b7e67b82b8d48daed103c40fcac9de5040f7aa7",
     branchPoint:
       "14a8062ab3d36305db1846b5b1fec7d2761d3de46209fa298ed6bc461bac08c5",
-    createdAt: 1760605450,
+    createdAt: 1760605450000,
     createdBy: {
       id: "01900000000000000000000000000515",
     },
@@ -195,7 +195,7 @@ export const mockBranches: Record<string, IBranch> = {
     latestRemote: "01b0000000000000000000000000aa02",
     branchPoint:
       "458ecf439624acb3c5a24d25dff916c03d5c8edca758bf0cc74fdacb17b89e83",
-    createdAt: 1760600000,
+    createdAt: 1760600000000,
     createdBy: {
       id: "01900000000000000000000000000514",
     },
@@ -213,7 +213,7 @@ export const mockBranches: Record<string, IBranch> = {
     latestRemote: "01b0000000000000000000000000bb02",
     branchPoint:
       "44eb78aa32601923c8691689c00a23ee5e878c78dd56408fbc9f92a711c0819f",
-    createdAt: 1760601000,
+    createdAt: 1760601000000,
     createdBy: {
       id: "01900000000000000000000000000514",
     },
@@ -229,7 +229,7 @@ export const mockBranches: Record<string, IBranch> = {
     latestRemote: "01c0000000000000000000000000dd02",
     branchPoint:
       "14a8062ab3d36305db1846b5b1fec7d2761d3de46209fa298ed6bc461bac08c5",
-    createdAt: 1760603000,
+    createdAt: 1760603000000,
     createdBy: {
       id: "01900000000000000000000000000514",
     },
@@ -244,7 +244,7 @@ export const mockBranches: Record<string, IBranch> = {
     latestRemote: "01b0000000000000000000000000ee02",
     branchPoint:
       "458ecf439624acb3c5a24d25dff916c03d5c8edca758bf0cc74fdacb17b89e83",
-    createdAt: 1760602000,
+    createdAt: 1760602000000,
     createdBy: {
       id: "01900000000000000000000000000514",
     },
@@ -262,7 +262,7 @@ export const mockBranches: Record<string, IBranch> = {
     latestRemote: "01c0000000000000000000000000c01a",
     branchPoint:
       "14a8062ab3d36305db1846b5b1fec7d2761d3de46209fa298ed6bc461bac08c5",
-    createdAt: 1760610000,
+    createdAt: 1760610000000,
     createdBy: {
       id: "01900000000000000000000000000514",
     },
@@ -277,7 +277,7 @@ export const mockBranches: Record<string, IBranch> = {
     latest: "01c0000000000000000000000000c02a",
     latestRemote: "01c0000000000000000000000000c02a",
     branchPoint: "01c0000000000000000000000000c01a",
-    createdAt: 1760610100,
+    createdAt: 1760610100000,
     createdBy: {
       id: "01900000000000000000000000000514",
     },
@@ -292,7 +292,7 @@ export const mockBranches: Record<string, IBranch> = {
     latest: "01c0000000000000000000000000c03a",
     latestRemote: "01c0000000000000000000000000c03a",
     branchPoint: "01c0000000000000000000000000c02a",
-    createdAt: 1760610200,
+    createdAt: 1760610200000,
     createdBy: {
       id: "01900000000000000000000000000514",
     },
@@ -308,7 +308,7 @@ export const mockBranches: Record<string, IBranch> = {
     latestRemote: "01c0000000000000000000000000d01a",
     branchPoint:
       "9d2b484907cfd6976d1ab55180fd11fc1c08c32be43fdadca2ab0a77bb45bad5",
-    createdAt: 1760611000,
+    createdAt: 1760611000000,
     createdBy: {
       id: "01900000000000000000000000000514",
     },
@@ -323,7 +323,7 @@ export const mockBranches: Record<string, IBranch> = {
     latest: "01c0000000000000000000000000d02a",
     latestRemote: "01c0000000000000000000000000d02a",
     branchPoint: "01c0000000000000000000000000d01a",
-    createdAt: 1760611100,
+    createdAt: 1760611100000,
     createdBy: {
       id: "01900000000000000000000000000514",
     },
@@ -338,7 +338,7 @@ export const mockBranches: Record<string, IBranch> = {
     latest: "01c0000000000000000000000000d03a",
     latestRemote: "01c0000000000000000000000000d03a",
     branchPoint: "01c0000000000000000000000000d01a",
-    createdAt: 1760611200,
+    createdAt: 1760611200000,
     createdBy: {
       id: "01900000000000000000000000000515",
     },
@@ -353,7 +353,7 @@ export const mockBranches: Record<string, IBranch> = {
     latest: "01c0000000000000000000000000d04a",
     latestRemote: "01c0000000000000000000000000d04a",
     branchPoint: "01c0000000000000000000000000d02a",
-    createdAt: 1760611300,
+    createdAt: 1760611300000,
     createdBy: {
       id: "01900000000000000000000000000514",
     },
@@ -367,7 +367,7 @@ export const mockBranches: Record<string, IBranch> = {
     latest: "01c0000000000000000000000000d05a",
     latestRemote: "01c0000000000000000000000000d05a",
     branchPoint: "01c0000000000000000000000000d03a",
-    createdAt: 1760611400,
+    createdAt: 1760611400000,
     createdBy: {
       id: "01900000000000000000000000000515",
     },
@@ -383,7 +383,7 @@ export const mockBranches: Record<string, IBranch> = {
     latestRemote: "01c0000000000000000000000000f01a",
     branchPoint:
       "f4ad2c3f9952c87afb452f1fcef5affea6fb0f07211f4536960d6dea07e42042",
-    createdAt: 1760612000,
+    createdAt: 1760612000000,
     createdBy: {
       id: "01900000000000000000000000000514",
     },
@@ -399,7 +399,7 @@ export const mockBranches: Record<string, IBranch> = {
     latestRemote: "01c0000000000000000000000000f02a",
     branchPoint:
       "f4ad2c3f9952c87afb452f1fcef5affea6fb0f07211f4536960d6dea07e42042",
-    createdAt: 1760612100,
+    createdAt: 1760612100000,
     createdBy: {
       id: "01900000000000000000000000000514",
     },
@@ -414,7 +414,7 @@ export const mockBranches: Record<string, IBranch> = {
     latest: "01c0000000000000000000000000f03a",
     latestRemote: "01c0000000000000000000000000f03a",
     branchPoint: "01c0000000000000000000000000f01a",
-    createdAt: 1760612200,
+    createdAt: 1760612200000,
     createdBy: {
       id: "01900000000000000000000000000514",
     },
@@ -428,7 +428,7 @@ export const mockBranches: Record<string, IBranch> = {
     latest: "01c0000000000000000000000000f04a",
     latestRemote: "01c0000000000000000000000000f04a",
     branchPoint: "01c0000000000000000000000000f02a",
-    createdAt: 1760612300,
+    createdAt: 1760612300000,
     createdBy: {
       id: "01900000000000000000000000000515",
     },
@@ -444,7 +444,7 @@ export const mockBranches: Record<string, IBranch> = {
     latestRemote: "01c0000000000000000000000000m01a",
     branchPoint:
       "14a8062ab3d36305db1846b5b1fec7d2761d3de46209fa298ed6bc461bac08c5",
-    createdAt: 1760620000,
+    createdAt: 1760620000000,
     createdBy: {
       id: "01900000000000000000000000000514",
     },
@@ -459,7 +459,7 @@ export const mockBranches: Record<string, IBranch> = {
     latest: "01c0000000000000000000000000m02a",
     latestRemote: "01c0000000000000000000000000m02a",
     branchPoint: "01c0000000000000000000000000m01a",
-    createdAt: 1760620100,
+    createdAt: 1760620100000,
     createdBy: {
       id: "01900000000000000000000000000514",
     },
@@ -475,7 +475,7 @@ export const mockBranches: Record<string, IBranch> = {
     latest: "01c0000000000000000000000000m03a",
     latestRemote: "01c0000000000000000000000000m03a",
     branchPoint: "01c0000000000000000000000000m02a",
-    createdAt: 1760620200,
+    createdAt: 1760620200000,
     createdBy: {
       id: "01900000000000000000000000000514",
     },
@@ -490,7 +490,7 @@ export const mockBranches: Record<string, IBranch> = {
     latest: "01c0000000000000000000000000m04a",
     latestRemote: "01c0000000000000000000000000m04a",
     branchPoint: "01c0000000000000000000000000m03a",
-    createdAt: 1760620300,
+    createdAt: 1760620300000,
     createdBy: {
       id: "01900000000000000000000000000515",
     },
