@@ -24,6 +24,7 @@ import {
   isReconciledPathEqual,
   isRealPathInside,
   isRealPathInsideRoot,
+  isRealPathInsideRootSync,
   reconcileRealPaths,
   resolveInsideDirectory,
 } from "../resolveInsideDirectory";
@@ -611,6 +612,96 @@ describe("isRealPathInside", () => {
   it("fails closed when the root cannot be resolved", () => {
     expect(
       isRealPathInside(path.join(root, "gone"), path.join(root, "src"))
+    ).toBe(false);
+  });
+
+  // Mirrors the "different methods" cases in isRealPathInsideRootSync below:
+  // root and target resolve independently, so one can fall back to the
+  // portable call while the other stays native, leaving them in different
+  // spellings of the same real path (e.g. Windows 8.3 short names) that a
+  // plain isPathInside on the two fallback results would misread as an
+  // escape. isRealPathInside must reconcile the same way, not just fall back.
+  it("recognizes a target as inside when only the root fell back to the portable call", () => {
+    const directory = "/Volumes/SWFS/SHORT~1";
+    const childOriginal = path.join(directory, "file.txt");
+    // Native expands the short form for anything it resolves directly
+    // (the target), but is made to reject the root itself, as a VFS mount
+    // rejecting only some paths would.
+    const childNativeForm = "/Volumes/SWFS/LongRepoName/file.txt";
+
+    vi.mocked(realpathSync.native).mockImplementation((target: unknown) => {
+      if (target === directory) {
+        throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+      }
+      return childNativeForm;
+    });
+    vi.mocked(lstatSync).mockImplementation(
+      () => ({}) as ReturnType<typeof lstatSync>
+    );
+    // Portable never expands short names, so it preserves whatever spelling
+    // its input already had on both sides.
+    vi.mocked(realpathSync).mockImplementation(
+      (target: unknown) => target as string
+    );
+
+    expect(isRealPathInside(directory, childOriginal)).toBe(true);
+  });
+});
+
+describe("isRealPathInsideRootSync (root and child resolved through different methods)", () => {
+  afterEach(() => {
+    vi.mocked(realpathSync.native).mockReset();
+    vi.mocked(realpathSync).mockReset();
+  });
+
+  const directory = "/Volumes/SWFS/SHORT~1";
+  const longRootForm = "/Volumes/SWFS/LongRepoName";
+  const childOriginal = path.join(directory, "file.txt");
+
+  function mockDivergentFormsSync() {
+    vi.mocked(realpathSync.native).mockImplementation((target: unknown) => {
+      if (target === directory) return longRootForm;
+      throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+    });
+    vi.mocked(realpathSync).mockImplementation(
+      (target: unknown) => target as string
+    );
+  }
+
+  it("recognizes a child as inside when only the child fell back to the portable call", () => {
+    mockDivergentFormsSync();
+
+    expect(
+      isRealPathInsideRootSync(
+        directory,
+        longRootForm,
+        childOriginal,
+        childOriginal
+      )
+    ).toBe(true);
+  });
+
+  it("still rejects a target that is genuinely outside, even after reconciling", () => {
+    mockDivergentFormsSync();
+    const elsewhere = "/Volumes/SWFS/Elsewhere/file.txt";
+
+    expect(
+      isRealPathInsideRootSync(directory, longRootForm, elsewhere, elsewhere)
+    ).toBe(false);
+  });
+
+  it("fails closed when the portable call cannot resolve either side", () => {
+    vi.mocked(realpathSync).mockImplementation(() => {
+      throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+    });
+
+    expect(
+      isRealPathInsideRootSync(
+        directory,
+        longRootForm,
+        childOriginal,
+        childOriginal
+      )
     ).toBe(false);
   });
 });

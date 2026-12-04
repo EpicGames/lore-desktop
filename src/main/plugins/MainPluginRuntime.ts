@@ -81,6 +81,7 @@ import { attachRendererHostCommandClient } from "./rendererHostCommandClient";
 import {
   isPathInside,
   isReconciledPathEqual,
+  isRealPathInsideRoot,
   realpathWithVfsFallback,
 } from "../utils/resolveInsideDirectory";
 
@@ -312,11 +313,22 @@ export class MainPluginRuntime {
       let reason: string | null = null;
       if (!existsSync(row.path)) {
         reason = "folder missing";
-      } else if (
-        row.source === "user" &&
-        !isPathInside(root, path.resolve(row.path))
-      ) {
-        reason = "outside the plugins root";
+      } else if (row.source === "user") {
+        // realpath row.path too, not just root — comparing a realpath'd root
+        // against a merely lexical path can misjudge a genuinely-inside row
+        // on a VFS mount. Falls back to the lexical form if realpath fails.
+        // row.path is itself the realpath stored at discovery, not a path
+        // joined onto userRoot(), so isRealPathInsideRoot's shared-prefix
+        // assumption doesn't strictly hold here — same as the uninstall
+        // containment check below, which reconciles row.path the same way.
+        const realRowPath = await realpathWithVfsFallback(row.path).catch(() =>
+          path.resolve(row.path)
+        );
+        if (
+          !(await isRealPathInsideRoot(userRoot(), root, row.path, realRowPath))
+        ) {
+          reason = "outside the plugins root";
+        }
       }
       if (!reason) continue;
       deletePlugin(row.id);

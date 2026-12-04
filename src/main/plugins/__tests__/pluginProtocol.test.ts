@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
-import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "fs";
+import { mkdirSync, realpath, rmSync, symlinkSync, writeFileSync } from "fs";
 import os from "os";
 import path from "path";
 
@@ -12,6 +12,22 @@ import {
   initPluginProtocol,
   registerPluginProtocolScheme,
 } from "../pluginProtocol";
+
+import type * as FsModuleNs from "fs";
+
+type FsModule = typeof FsModuleNs;
+
+// realpath.native is wrapped (not replaced), same as
+// resolveInsideDirectory.test.ts, so a test can simulate a VFS mount (SWFS,
+// FUSE) that rejects the native call while the portable one keeps working.
+vi.mock("fs", async (importOriginal) => {
+  const actual = await importOriginal<FsModule>();
+  const realpathMock = vi.fn(actual.realpath) as typeof actual.realpath & {
+    native: typeof actual.realpath.native;
+  };
+  realpathMock.native = vi.fn(actual.realpath.native);
+  return { ...actual, realpath: realpathMock };
+});
 
 vi.mock("electron", () => ({
   protocol: {
@@ -253,6 +269,49 @@ describe("initPluginProtocol", () => {
 
     expect(response.status).toBe(404);
     expect(await response.text()).toBe("Not Found");
+  });
+});
+
+describe("initPluginProtocol — VFS mount (native realpath rejects)", () => {
+  afterEach(() => {
+    vi.mocked(realpath.native).mockReset();
+  });
+
+  it("falls back to the portable realpath and still serves the file", async () => {
+    writeFileSync(path.join(pluginDir, "widget.js"), "export {}");
+    vi.mocked(realpath.native).mockImplementation(
+      (_target, callback: (err: NodeJS.ErrnoException | null) => void) => {
+        callback(Object.assign(new Error("ENOENT"), { code: "ENOENT" }));
+      }
+    );
+
+    initPluginProtocol(() => pluginDir);
+    const handler = captureHandler();
+    const response = await handler(
+      mockRequest(`urc-plugin://plugins/${ENCODED_ID}/widget.js`)
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe("export {}");
+  });
+
+  it("still returns 403 for a symlink escape once the fallback resolves it", async () => {
+    const outside = path.join(tmpRoot, "secret.js");
+    writeFileSync(outside, "do-not-leak");
+    symlinkSync(outside, path.join(pluginDir, "leak.js"));
+    vi.mocked(realpath.native).mockImplementation(
+      (_target, callback: (err: NodeJS.ErrnoException | null) => void) => {
+        callback(Object.assign(new Error("ENOENT"), { code: "ENOENT" }));
+      }
+    );
+
+    initPluginProtocol(() => pluginDir);
+    const handler = captureHandler();
+    const response = await handler(
+      mockRequest(`urc-plugin://plugins/${ENCODED_ID}/leak.js`)
+    );
+
+    expect(response.status).toBe(403);
   });
 });
 

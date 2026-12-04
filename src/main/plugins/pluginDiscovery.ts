@@ -1,20 +1,17 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
-import {
-  existsSync,
-  readdirSync,
-  readFileSync,
-  realpathSync,
-  statSync,
-} from "fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "fs";
 import path from "path";
 
 import { resolveUserPluginsRoot } from "@shared/plugins/pluginsRoot";
 import { app } from "electron";
 import log from "electron-log";
 
-import { isPathInside } from "../utils/resolveInsideDirectory";
+import {
+  isRealPathInsideRootSync,
+  realpathSyncWithVfsFallback,
+} from "../utils/resolveInsideDirectory";
 
 import type { PluginSource } from "@lore-vcs/desktop-plugins-sdk";
 
@@ -138,7 +135,7 @@ function pushFrom(
       // root pointer-transparent.
       const pluginReal = safeRealpath(pluginDir);
       if (!pluginReal) continue;
-      if (!isPathInside(rootReal, pluginReal)) {
+      if (!isRealPathInsideRootSync(root, rootReal, pluginDir, pluginReal)) {
         log.warn(
           `[plugins] rejected ${pluginDir}: realpath ${pluginReal} escapes ${rootReal}`
         );
@@ -185,8 +182,10 @@ function readFileSyncSafe(p: string): string | null {
 function safeRealpath(p: string): string | null {
   try {
     // .native matches the canonicalization used elsewhere (case restoration on
-    // case-insensitive filesystems), so boundary comparisons stay symmetric.
-    return realpathSync.native(p);
+    // case-insensitive filesystems); falls back to the portable call on a
+    // VFS mount (SWFS, FUSE) that rejects the native one. See
+    // realpathSyncWithVfsFallback for why.
+    return realpathSyncWithVfsFallback(p);
   } catch {
     return null;
   }

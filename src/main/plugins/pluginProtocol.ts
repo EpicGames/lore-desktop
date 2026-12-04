@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
-import { realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 
 import { protocol } from "electron";
@@ -10,7 +9,8 @@ import log from "electron-log";
 import { mimeForPath } from "../../shared/pluginMime";
 import { isGenerationSegment } from "../../shared/plugins/pluginUrlGeneration";
 import {
-  isPathInside,
+  isRealPathInsideRoot,
+  realpathWithVfsFallback,
   resolveInsideDirectory,
 } from "../utils/resolveInsideDirectory";
 
@@ -109,7 +109,7 @@ export function initPluginProtocol(
       // makes every request look like an escape).
       let realRoot: string;
       try {
-        realRoot = realpathSync.native(pluginPath);
+        realRoot = await realpathWithVfsFallback(pluginPath);
       } catch (e) {
         log.error(
           `[plugin-protocol] 500 — plugin root unresolvable id="${pluginId}": ${(e as Error).message}`
@@ -119,10 +119,10 @@ export function initPluginProtocol(
 
       let realTarget: string;
       try {
-        realTarget = realpathSync.native(target);
+        realTarget = await realpathWithVfsFallback(target);
       } catch (e) {
         const code = (e as NodeJS.ErrnoException).code;
-        if (code === "ENOENT") {
+        if (code === "ENOENT" || code === "ENOTDIR") {
           log.warn(
             `[plugin-protocol] 404 — missing file id="${pluginId}" path="${relativePath}"`
           );
@@ -131,7 +131,12 @@ export function initPluginProtocol(
         throw e;
       }
 
-      if (!isPathInside(realRoot, realTarget)) {
+      // Reconciled, not a plain isPathInside: realRoot/realTarget can differ
+      // in form between the native and portable branches above (see
+      // reconcileRealPaths).
+      if (
+        !(await isRealPathInsideRoot(pluginPath, realRoot, target, realTarget))
+      ) {
         log.warn(
           `[plugin-protocol] 403 — symlink escape id="${pluginId}" path="${relativePath}" realpath="${realTarget}"`
         );

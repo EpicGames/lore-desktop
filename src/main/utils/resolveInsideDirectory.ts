@@ -236,8 +236,10 @@ export const isReconciledPathEqual = async (
 };
 
 // Sync mirror of realpathWithVfsFallback, for callers that cannot await (see
-// isRealPathInside below).
-const realpathSyncWithVfsFallback = (target: string): string => {
+// isRealPathInside below). Exported too: plugin discovery at startup is
+// fully synchronous end to end and would gain nothing from going async for
+// this one call.
+export const realpathSyncWithVfsFallback = (target: string): string => {
   try {
     return realpathSync.native(target);
   } catch (err) {
@@ -258,7 +260,11 @@ const realpathSyncWithVfsFallback = (target: string): string => {
 // outside the root through an intermediate symlink ("dist" -> ../../elsewhere),
 // which lstat on the leaf cannot see. Both sides go through the sync VFS
 // fallback above, not realpathSync.native alone, so a mount where native
-// rejects but portable works doesn't read a built plugin as escaping.
+// rejects but portable works doesn't read a built plugin as escaping. Then
+// isRealPathInsideRootSync reconciles root and target against each other —
+// root and target can independently land on native vs. portable and come
+// back in different spellings (see its comment above), which a plain
+// isPathInside on the two fallback results would misread as an escape.
 //
 // Sync, unlike the helpers above, because its callers are: require()'s
 // resolution and the dev plugin built-output check are synchronous and already
@@ -268,13 +274,35 @@ const realpathSyncWithVfsFallback = (target: string): string => {
 // proven contained.
 export const isRealPathInside = (root: string, target: string): boolean => {
   try {
-    return isPathInside(
-      realpathSyncWithVfsFallback(root),
-      realpathSyncWithVfsFallback(target)
-    );
+    const realRoot = realpathSyncWithVfsFallback(root);
+    const realTarget = realpathSyncWithVfsFallback(target);
+    return isRealPathInsideRootSync(root, realRoot, target, realTarget);
   } catch {
     return false;
   }
+};
+
+// Sync counterpart to isRealPathInsideRoot — same reconcile-the-originals
+// fix as reconcileRealPaths above, needed here because the sync caller
+// (plugin discovery) can't await.
+export const isRealPathInsideRootSync = (
+  root: string,
+  realRoot: string,
+  target: string,
+  realTarget: string
+): boolean => {
+  if (isPathInside(realRoot, realTarget)) {
+    return true;
+  }
+  let portableRoot: string;
+  let portableTarget: string;
+  try {
+    portableRoot = realpathSync(root);
+    portableTarget = realpathSync(target);
+  } catch {
+    return false;
+  }
+  return isPathInside(portableRoot, portableTarget);
 };
 
 // Resolves `targetPath` against `directory` and asserts it stays inside.
