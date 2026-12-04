@@ -1,10 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
-import { type Stats, realpath as realpathCb } from "fs";
+import { type Stats } from "fs";
 import { lstat, readdir, stat } from "fs/promises";
 import path from "path";
-import { promisify } from "util";
 
 import { isExpandableNode, REPOSITORY_METADATA_FOLDER_NAMES } from "@shared/fs";
 
@@ -13,15 +12,12 @@ import {
   isMetadataDirName,
 } from "../utils/repositoryMetadataPath";
 import {
-  isPathInside,
+  reconcileRealPaths,
   realpathRootCached,
+  realpathWithVfsFallback,
 } from "../utils/resolveInsideDirectory";
 
 import type { FsNode } from "@shared/fs";
-
-// Per-symlink-node resolution (not the root, which comes from the shared
-// session cache). fs/promises has no .native, so promisify the callback form.
-const realpathNative = promisify(realpathCb.native);
 
 const unifyPath = (path: string) =>
   path.replace(/\\/g, "/").replace(/\/{2,}/g, "/");
@@ -122,19 +118,30 @@ export async function readDirTree(
     if (node.type === "symlink") {
       try {
         // Fail closed: null root (unresolvable) counts as escaping.
-        const realTarget = await realpathNative(full);
+        const realTarget = await realpathWithVfsFallback(full);
+        // Reconciled, not the raw pair: hasMetadataSegment's relative-path
+        // check needs consistent forms too, not just the escape check below
+        // (see reconcileRealPaths).
+        const reconciled =
+          realRoot === null
+            ? null
+            : await reconcileRealPaths(
+                repositoryPath,
+                realRoot,
+                full,
+                realTarget
+              );
         // A link into metadata is treated like an escape: no target, no
         // listing of its contents.
         const escapesRepo =
-          realRoot === null ||
-          !isPathInside(realRoot, realTarget) ||
-          hasMetadataSegment(realRoot, realTarget);
+          !reconciled ||
+          hasMetadataSegment(reconciled.realRoot, reconciled.realTarget);
 
         // Omit symlinkTarget for escaping links so the renderer can't map the
         // host filesystem.
-        if (!escapesRepo) {
+        if (!escapesRepo && reconciled) {
           node.symlinkTarget = unifyPath(
-            path.relative(repositoryPath, realTarget)
+            path.relative(reconciled.realRoot, reconciled.realTarget)
           );
         }
 

@@ -35,7 +35,7 @@ vi.mock("node:fs/promises", () => ({
 vi.mock("../../utils/resolveInsideDirectory", async (importOriginal) => ({
   ...(await importOriginal<typeof ResolveInsideDirectoryModule>()),
   resolveInsideDirectory: vi.fn(),
-  realpathNative: vi.fn(async (target: string) => target),
+  realpathWithVfsFallback: vi.fn(async (target: string) => target),
   realpathRootCached: vi.fn(async (root: string) => root),
 }));
 

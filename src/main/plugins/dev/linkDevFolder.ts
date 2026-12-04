@@ -13,8 +13,9 @@ import log from "electron-log";
 
 import {
   isPathInside,
+  isPhysicallyInside,
   isRealPathInside,
-  realpathNative,
+  realpathWithVfsFallback,
 } from "../../utils/resolveInsideDirectory";
 import {
   describeValidationFailure,
@@ -113,7 +114,7 @@ export async function linkDevFolder(
     // a raw errno.
     try {
       lstatSync(picked);
-      realDir = await realpathNative(picked);
+      realDir = await realpathWithVfsFallback(picked);
     } catch {
       throw new Error(FOLDER_NOT_FOUND);
     }
@@ -171,11 +172,25 @@ export async function assertLinkableDir(
   // detectable this way; the checks below still run against what is there now.
   let current: string;
   try {
-    current = await realpathNative(dir);
+    current = await realpathWithVfsFallback(dir);
   } catch {
     throw new Error(FOLDER_CHANGED);
   }
-  if (current !== dir) throw new Error(FOLDER_CHANGED);
+  if (current !== dir) {
+    // A string mismatch alone isn't proof of a change (see isSameDirectory);
+    // but dir having become a symlink, even one pointing back to the same
+    // real directory, is exactly the change this check exists to catch —
+    // stat follows symlinks, so it can't tell the two apart; lstat first.
+    let isSymlinkNow: boolean;
+    try {
+      isSymlinkNow = lstatSync(dir).isSymbolicLink();
+    } catch {
+      throw new Error(FOLDER_CHANGED);
+    }
+    if (isSymlinkNow || !isSameDirectory(current, dir)) {
+      throw new Error(FOLDER_CHANGED);
+    }
+  }
 
   // stat the resolved path, so a symlink pointing at a file is refused here
   // rather than failing later with a manifest-parse error.
@@ -189,7 +204,10 @@ export async function assertLinkableDir(
     async () => false
   );
   for (const root of [...(forbiddenRoots ?? []), pluginsRoot]) {
-    if (isPathInside(await realpathOrResolve(root), dir)) {
+    // isPhysicallyInside: dir is independently supplied (the picker's
+    // result), not derived from root, so there is no shared spelling for a
+    // realpath fallback to recover (see isPhysicallyInside's own comment).
+    if (await isPhysicallyInside(root, dir)) {
       throw new Error(FORBIDDEN_ROOT);
     }
   }
@@ -203,6 +221,23 @@ function isDirectory(target: string): boolean {
   }
 }
 
+// Native expands Windows' 8.3 short names, portable preserves them, so a
+// fresh resolution can differ in spelling from an earlier one for the same
+// directory with nothing actually changed. Falls back to identity (dev/ino)
+// before concluding it changed. Some filesystems report no usable inode
+// (ino 0), in which case there is nothing more to check than the string
+// comparison that already failed.
+function isSameDirectory(a: string, b: string): boolean {
+  try {
+    const statA = statSync(a);
+    const statB = statSync(b);
+    if (statA.ino === 0 && statB.ino === 0) return false;
+    return statA.dev === statB.dev && statA.ino === statB.ino;
+  } catch {
+    return false;
+  }
+}
+
 // lstat, not stat: a directory or a symlink standing in for an entry file is
 // refused rather than followed.
 function isRegularFile(target: string): boolean {
@@ -210,15 +245,5 @@ function isRegularFile(target: string): boolean {
     return lstatSync(target).isFile();
   } catch {
     return false;
-  }
-}
-
-// A root that does not exist yet (the plugins root before the first install)
-// cannot contain anything, so the lexical resolve is enough to compare against.
-async function realpathOrResolve(root: string): Promise<string> {
-  try {
-    return await realpathNative(root);
-  } catch {
-    return path.resolve(root);
   }
 }

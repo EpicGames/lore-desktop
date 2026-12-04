@@ -11,9 +11,9 @@ import log from "electron-log";
 import { exceedsImageLimits } from "../utils/imageDimensions";
 import { resolveRepositoryContentPath } from "../utils/repositoryMetadataPath";
 import {
-  isPathInside,
-  realpathNative,
+  isRealPathInsideRoot,
   realpathRootCached,
+  realpathWithVfsFallback,
 } from "../utils/resolveInsideDirectory";
 
 import type { Stats } from "node:fs";
@@ -56,7 +56,7 @@ async function openInsideRepository(
   const handle = await open(fullPath, IMAGE_OPEN_FLAGS);
   try {
     const opened = await handle.stat();
-    const realTarget = await realpathNative(fullPath);
+    const realTarget = await realpathWithVfsFallback(fullPath);
     const realRoot = await realpathRootCached(repositoryPath);
     const current = await stat(realTarget);
     // Some Windows filesystems report no file index (ino 0); containment is
@@ -65,7 +65,16 @@ async function openInsideRepository(
     const isSameFile =
       !hasFileIdentity ||
       (current.dev === opened.dev && current.ino === opened.ino);
-    if (opened.isFile() && isPathInside(realRoot, realTarget) && isSameFile) {
+    if (
+      opened.isFile() &&
+      (await isRealPathInsideRoot(
+        repositoryPath,
+        realRoot,
+        fullPath,
+        realTarget
+      )) &&
+      isSameFile
+    ) {
       return handle;
     }
   } catch (error) {

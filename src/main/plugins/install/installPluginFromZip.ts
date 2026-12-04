@@ -22,7 +22,9 @@ import log from "electron-log";
 
 import {
   isPathInside,
-  realpathNative,
+  isPhysicallyInside,
+  isReconciledPathEqual,
+  realpathWithVfsFallback,
 } from "../../utils/resolveInsideDirectory";
 import {
   describeValidationFailure,
@@ -279,7 +281,7 @@ async function installValidatedZip(
     }
 
     mkdirSync(deps.pluginsRoot, { recursive: true });
-    const rootReal = await realpathNative(deps.pluginsRoot);
+    const rootReal = await realpathWithVfsFallback(deps.pluginsRoot);
     const dest = path.join(rootReal, scope, name);
     if (!isPathInside(rootReal, path.resolve(rootReal, scope, name))) {
       throw new Error(INVALID_PLUGIN_ID);
@@ -381,7 +383,16 @@ async function replaceExisting(input: {
   // A row resolving anywhere but `dest` is corruption; refusing before
   // retire() leaves the running plugin untouched.
   const existingReal = await realpathOrNull(existingPath);
-  if (existingReal && existingReal !== dest) {
+  if (
+    existingReal &&
+    !(await isReconciledPathEqual(
+      deps.pluginsRoot,
+      rootReal,
+      dest,
+      existingPath,
+      existingReal
+    ))
+  ) {
     throw new Error(EXISTING_OUTSIDE_ROOT);
   }
 
@@ -403,7 +414,16 @@ async function replaceExisting(input: {
     // before it is touched. This narrows the window rather than closing it; the
     // residual race grants nothing an in-process plugin could not do directly.
     const currentReal = await realpathOrNull(existingPath);
-    if (currentReal && currentReal !== dest) {
+    if (
+      currentReal &&
+      !(await isReconciledPathEqual(
+        deps.pluginsRoot,
+        rootReal,
+        dest,
+        existingPath,
+        currentReal
+      ))
+    ) {
       throw new Error(EXISTING_CHANGED_DURING_REMOVAL);
     }
 
@@ -500,13 +520,14 @@ async function validateZipPath(
 
   let realZip: string;
   try {
-    realZip = await realpathNative(zipPath);
+    realZip = await realpathWithVfsFallback(zipPath);
   } catch {
     throw new Error(INVALID_ZIP_PATH);
   }
 
   // Installing from inside the plugins root would have us extract over the
-  // source; the other roots hold host files.
+  // source; the other roots hold host files. realZip, not zipPath: see
+  // containsPath.
   for (const forbidden of [...(deps.forbiddenRoots ?? []), deps.pluginsRoot]) {
     if (await containsPath(forbidden, realZip)) {
       throw new Error(INVALID_ZIP_PATH);
@@ -580,15 +601,22 @@ function moveDirectory(from: string, to: string): void {
   }
 }
 
-async function containsPath(root: string, target: string): Promise<boolean> {
+// isPhysicallyInside: the zip's path is independently supplied (the
+// picker's or the drop's own path), not derived from root, so there is no
+// shared spelling for a realpath fallback to recover. realTarget, not the
+// raw path: the ancestor walk needs it already resolved (see
+// isPhysicallyInside's own comment).
+async function containsPath(
+  root: string,
+  realTarget: string
+): Promise<boolean> {
   if (!root) return false;
-  const rootReal = await realpathOrNull(root);
-  return isPathInside(rootReal ?? path.resolve(root), target);
+  return isPhysicallyInside(root, realTarget);
 }
 
 async function realpathOrNull(target: string): Promise<string | null> {
   try {
-    return await realpathNative(target);
+    return await realpathWithVfsFallback(target);
   } catch (e) {
     const code = (e as NodeJS.ErrnoException).code;
     if (code === "ENOENT" || code === "ENOTDIR") return null;

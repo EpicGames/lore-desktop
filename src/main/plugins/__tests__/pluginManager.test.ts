@@ -5,6 +5,7 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  realpath,
   realpathSync,
   renameSync,
   rmSync,
@@ -30,9 +31,11 @@ import { resolveUserPluginsRoot } from "../../../shared/plugins/pluginsRoot";
 import type { createDevPluginWatcher } from "../dev/devPluginWatcher";
 import type { InitPluginManagerOptions } from "../pluginManager";
 import type { PluginRendererEntryPayload } from "@shared/plugins/pluginManagementIpc";
+import type * as FsModuleNs from "fs";
 import type * as OsModuleNs from "os";
 
 type OsModule = typeof OsModuleNs;
+type FsModule = typeof FsModuleNs;
 
 // Electron stubs must be set up before importing modules that touch the app.
 const hostVersion = "1.3.0";
@@ -115,6 +118,21 @@ vi.mock("electron", () => {
       },
     },
     MessageChannelMain: FakeMessageChannelMain,
+  };
+});
+
+// realpath and realpath.native are wrapped (not replaced) so a test can
+// simulate the plugins root resolving to a mismatched form, as on a VFS
+// mount; every other test gets the real passthrough behavior.
+vi.mock("fs", async (importOriginal) => {
+  const actual = await importOriginal<FsModule>();
+  const realpathMock = vi.fn(actual.realpath) as typeof actual.realpath & {
+    native: typeof actual.realpath.native;
+  };
+  realpathMock.native = vi.fn(actual.realpath.native);
+  return {
+    ...actual,
+    realpath: realpathMock,
   };
 });
 
@@ -397,6 +415,8 @@ afterEach(async () => {
   await shutdownPlugins().catch(() => {});
   // Drop all tables between runs so markMissing doesn't carry across tests.
   rmSync(tmpRoot, { recursive: true, force: true });
+  vi.mocked(realpath.native).mockReset();
+  vi.mocked(realpath).mockReset();
 });
 
 function joinedLogs(
@@ -2741,6 +2761,101 @@ describe("pluginManager — plugin management", () => {
       expect(sentOn(wc, ipcEvent.PLUGIN_MGMT_CHANGED)).toEqual([]);
     }
   );
+
+  // Caller-level coverage for resolveInsideDirectory's reconciliation: the
+  // unit tests there cover the mechanism, these cover it through the actual
+  // uninstall path that relies on it.
+  it("still uninstalls when the plugins root's native call resolves to a different spelling", async () => {
+    writePlugin(userRoot, { id: "@test/u", mainSource: helloSource });
+    const actualFs = await vi.importActual<FsModule>("fs");
+    const expandedUserRoot = `${userRoot}-EXPANDED`;
+    vi.mocked(realpath.native).mockImplementation((target, callback) => {
+      if (target === userRoot) {
+        callback(null, expandedUserRoot);
+        return;
+      }
+      actualFs.realpath.native(target as string, callback);
+    });
+
+    const wc = makeMgmtWebContents();
+    await initPluginManager(defaultInitOpts({ getWebContents: () => [wc] }));
+    const runtime = getMainPluginRuntime()!;
+    wc.send.mockClear();
+
+    await runtime.uninstall("@test/u");
+
+    expectOneDeactivationWithoutReason(wc, "@test/u");
+    expect(existsSync(path.join(userRoot, "@test", "u"))).toBe(false);
+    expect(getAll().find((r) => r.id === "@test/u")).toBeUndefined();
+  });
+
+  // Same mismatched root as above, but the registry row genuinely points
+  // elsewhere — the mismatch tolerance must not also tolerate that.
+  it("still refuses a corrupted row under the same mismatched root", async () => {
+    writePlugin(userRoot, { id: "@test/u", mainSource: helloSource });
+    writePlugin(userRoot, { id: "@test/other", mainSource: helloSource });
+    const actualFs = await vi.importActual<FsModule>("fs");
+    const expandedUserRoot = `${userRoot}-EXPANDED`;
+    vi.mocked(realpath.native).mockImplementation((target, callback) => {
+      if (target === userRoot) {
+        callback(null, expandedUserRoot);
+        return;
+      }
+      actualFs.realpath.native(target as string, callback);
+    });
+
+    const wc = makeMgmtWebContents();
+    await initPluginManager(defaultInitOpts({ getWebContents: () => [wc] }));
+    const runtime = getMainPluginRuntime()!;
+    getById("@test/u")!.path = path.join(userRoot, "@test", "other");
+    wc.send.mockClear();
+
+    await expect(runtime.uninstall("@test/u")).rejects.toThrow(
+      "not the plugin's own folder"
+    );
+
+    expect(isPluginActive("@test/u")).toBe(true);
+    expect(existsSync(path.join(userRoot, "@test", "u", "package.json"))).toBe(
+      true
+    );
+    expect(
+      existsSync(path.join(userRoot, "@test", "other", "package.json"))
+    ).toBe(true);
+    expect(getAll().find((r) => r.id === "@test/u")).toBeDefined();
+  });
+
+  // The post-retire re-check resolves row.path independently of the
+  // pre-retire resolution; the two can land on different spellings of the
+  // same real folder. A true mismatch can't be reproduced here (same
+  // limitation as the earlier caller-level tests), so this checks the
+  // decision reached, not whether rmSync's target is the real folder.
+  it("still uninstalls when the post-retire re-check resolves to a different spelling than the pre-retire one", async () => {
+    writePlugin(userRoot, { id: "@test/u", mainSource: helloSource });
+    const pluginDir = realpathSync.native(path.join(userRoot, "@test", "u"));
+    const actualFs = await vi.importActual<FsModule>("fs");
+    const divergentSpelling = path.join(tmpRoot, "alt-u");
+    let callsForPluginDir = 0;
+    vi.mocked(realpath.native).mockImplementation((target, callback) => {
+      if (target === pluginDir) {
+        callsForPluginDir += 1;
+        if (callsForPluginDir > 1) {
+          callback(null, divergentSpelling);
+          return;
+        }
+      }
+      actualFs.realpath.native(target as string, callback);
+    });
+
+    const wc = makeMgmtWebContents();
+    await initPluginManager(defaultInitOpts({ getWebContents: () => [wc] }));
+    const runtime = getMainPluginRuntime()!;
+    wc.send.mockClear();
+
+    await runtime.uninstall("@test/u");
+
+    expectOneDeactivationWithoutReason(wc, "@test/u");
+    expect(getAll().find((r) => r.id === "@test/u")).toBeUndefined();
+  });
 
   // retire() runs the plugin's own teardown code between validation and
   // deletion; a folder swapped in that window must not be followed.

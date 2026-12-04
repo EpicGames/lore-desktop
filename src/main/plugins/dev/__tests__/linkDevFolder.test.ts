@@ -6,8 +6,10 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  realpath,
   realpathSync,
   rmSync,
+  stat,
   symlinkSync,
   writeFileSync,
 } from "fs";
@@ -36,10 +38,32 @@ let resourcesDir: string;
 let pluginsRoot: string;
 
 // lstatSync is wrapped (not replaced) so a test can prove the shape check
-// refuses a malformed path before any filesystem call happens.
+// refuses a malformed path before any filesystem call happens. realpath and
+// realpath.native are wrapped too, so a test can simulate root and dir
+// resolving through different methods, as on a VFS mount. stat is wrapped
+// so a test can give a fictional root string the identity of a real
+// directory, standing in for an alias nothing on this filesystem backs.
+// realpathSync.native is wrapped the same way, for the built-output check's
+// sync VFS fallback.
 vi.mock("fs", async (importOriginal) => {
   const actual = await importOriginal<FsModule>();
-  return { ...actual, lstatSync: vi.fn(actual.lstatSync) };
+  const realpathMock = vi.fn(actual.realpath) as typeof actual.realpath & {
+    native: typeof actual.realpath.native;
+  };
+  realpathMock.native = vi.fn(actual.realpath.native);
+  const realpathSyncMock = vi.fn(
+    actual.realpathSync
+  ) as typeof actual.realpathSync & {
+    native: typeof actual.realpathSync.native;
+  };
+  realpathSyncMock.native = vi.fn(actual.realpathSync.native);
+  return {
+    ...actual,
+    lstatSync: vi.fn(actual.lstatSync),
+    stat: vi.fn(actual.stat),
+    realpath: realpathMock,
+    realpathSync: realpathSyncMock,
+  };
 });
 
 // Electron stubs must be in place before importing modules that touch `app`.
@@ -172,6 +196,10 @@ beforeEach(() => {
 afterEach(() => {
   mutableProcess.resourcesPath = originalResourcesPath;
   rmSync(workDir, { recursive: true, force: true });
+  vi.mocked(realpath.native).mockReset();
+  vi.mocked(realpath).mockReset();
+  vi.mocked(stat).mockReset();
+  vi.mocked(realpathSync.native).mockReset();
 });
 
 describe("linkDevFolder dialog", () => {
@@ -386,6 +414,135 @@ describe("linkDevFolder forbidden roots", () => {
     ).resolves.toEqual({ status: "linked", pluginId: "@acme/dev" });
     expect(runtime.linkDevDirectory).toHaveBeenCalledWith(real);
   });
+
+  // The picked folder resolves for real (unmocked); only the plugins root's
+  // own native call resolves to a different spelling, standing in for
+  // Windows expanding an 8.3 short root to its long form. A plain
+  // isPathInside would read dir as outside the root and let this through.
+  // Portable is left unmocked so reconciliation can re-resolve the root
+  // fresh and recover its own spelling.
+  it("still refuses when the plugins root's native call resolves to a different spelling", async () => {
+    const dir = writeDevPlugin(path.join(pluginsRoot, "@acme", "dev"));
+    const expandedPluginsRoot = `${pluginsRoot}-EXPANDED`;
+    const actualFs = await vi.importActual<FsModule>("fs");
+
+    vi.mocked(realpath.native).mockImplementation((target, callback) => {
+      if (target === pluginsRoot) {
+        callback(null, expandedPluginsRoot);
+        return;
+      }
+      actualFs.realpath.native(target as string, callback);
+    });
+
+    await expect(
+      linkDevFolder(runtime, {
+        showOpenDialog: pick(dir),
+        homeDir: injectedHome,
+      })
+    ).rejects.toThrow(FORBIDDEN);
+    expect(runtime.linkDevDirectory).not.toHaveBeenCalled();
+  });
+
+  // process.resourcesPath is configured under an alias (standing in for a
+  // Windows short name) with no literal prefix shared with the real
+  // resources folder, whose native realpath fails on this VFS and whose
+  // portable fallback only preserves the alias unchanged: nothing to
+  // reconcile by spelling. stat is mocked only for the alias string; the
+  // picked folder itself is real and unmocked.
+  it("refuses a folder physically inside a forbidden root configured under an alias with no shared spelling", async () => {
+    const resourcesAlias = `${workDir}${path.sep}resources-SHORT~1`;
+    mutableProcess.resourcesPath = resourcesAlias;
+    const dir = writeDevPlugin(path.join(resourcesDir, "plugins", "dev"));
+    const actualFs = await vi.importActual<FsModule>("fs");
+    const resourcesStats = actualFs.statSync(resourcesDir);
+
+    vi.mocked(realpath.native).mockImplementation((target, callback) => {
+      if (target === resourcesAlias) {
+        callback(Object.assign(new Error("ENOENT"), { code: "ENOENT" }));
+        return;
+      }
+      actualFs.realpath.native(target as string, callback);
+    });
+    vi.mocked(realpath).mockImplementation((target, callback) => {
+      if (target === resourcesAlias) {
+        callback(null, resourcesAlias);
+        return;
+      }
+      actualFs.realpath(target as string, callback);
+    });
+    vi.mocked(stat).mockImplementation((target, callback) => {
+      if (target === resourcesAlias) {
+        callback(null, resourcesStats);
+        return;
+      }
+      actualFs.stat(target as string, callback);
+    });
+
+    await expect(
+      linkDevFolder(runtime, {
+        showOpenDialog: pick(dir),
+        homeDir: injectedHome,
+      })
+    ).rejects.toThrow(FORBIDDEN);
+    expect(runtime.linkDevDirectory).not.toHaveBeenCalled();
+  });
+
+  // A filesystem reporting no usable inode for a forbidden root can't prove
+  // containment either way; isPhysicallyInside must fail closed (refuse)
+  // rather than read the unproven result as confirmed-outside.
+  it("refuses when the plugins root reports no usable inode", async () => {
+    const dir = writeDevPlugin(path.join(pluginsRoot, "@acme", "dev"));
+    const actualFs = await vi.importActual<FsModule>("fs");
+    const pluginsRootStats = actualFs.statSync(pluginsRoot);
+
+    vi.mocked(stat).mockImplementation((target, callback) => {
+      if (target === pluginsRoot) {
+        callback(null, { ...pluginsRootStats, ino: 0 } as FsModuleNs.Stats);
+        return;
+      }
+      actualFs.stat(target as string, callback);
+    });
+
+    await expect(
+      linkDevFolder(runtime, {
+        showOpenDialog: pick(dir),
+        homeDir: injectedHome,
+      })
+    ).rejects.toThrow(FORBIDDEN);
+    expect(runtime.linkDevDirectory).not.toHaveBeenCalled();
+  });
+});
+
+describe("linkDevFolder re-check tolerance", () => {
+  // assertLinkableDir re-resolves dir to catch a symlink swapped in since
+  // the picker ran. A second resolution returning a different spelling of
+  // the same real directory must not read as a change — only a genuine
+  // symlink swap, or an actually different directory, should.
+  it("accepts a folder whose own re-check resolves to a different spelling of the same real directory", async () => {
+    const dir = writeDevPlugin(path.join(workDir, "workspace", "dev-plugin"));
+    const actualFs = await vi.importActual<FsModule>("fs");
+    let callsForDir = 0;
+    vi.mocked(realpath.native).mockImplementation((target, callback) => {
+      if (target === dir) {
+        callsForDir += 1;
+        // First call: the picker's own resolution, real. Second call:
+        // assertLinkableDir's re-check — same real directory ("/." changes
+        // nothing about which inode it names), different spelling.
+        if (callsForDir > 1) {
+          callback(null, `${dir}${path.sep}.`);
+          return;
+        }
+      }
+      actualFs.realpath.native(target as string, callback);
+    });
+
+    await expect(
+      linkDevFolder(runtime, {
+        showOpenDialog: pick(dir),
+        homeDir: injectedHome,
+      })
+    ).resolves.toEqual({ status: "linked", pluginId: "@acme/dev" });
+  });
 });
 
 describe("linkDevFolder manifest", () => {
@@ -480,6 +637,26 @@ describe("linkDevFolder built output", () => {
 
   it("needs only main when the manifest declares no renderer", async () => {
     const dir = writeDevPlugin(devPluginPath());
+
+    await expect(link(dir)).resolves.toEqual({
+      status: "linked",
+      pluginId: "@acme/dev",
+    });
+  });
+
+  // assertBuiltOutput's containment check (isRealPathInside) is sync, since
+  // require() can't await; it needs its own VFS fallback rather than relying
+  // on the picker-time async one already proven elsewhere.
+  it("links a folder with a built main entry when the native call rejects, as on a VFS mount", async () => {
+    const dir = writeDevPlugin(devPluginPath());
+    const actualFs = await vi.importActual<FsModule>("fs");
+
+    vi.mocked(realpathSync.native).mockImplementation((target: unknown) => {
+      if ((target as string).startsWith(dir)) {
+        throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+      }
+      return actualFs.realpathSync.native(target as string);
+    });
 
     await expect(link(dir)).resolves.toEqual({
       status: "linked",

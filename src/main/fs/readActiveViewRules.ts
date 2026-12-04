@@ -10,9 +10,9 @@ import log from "electron-log";
 
 import { MAX_VIEW_FILE_BYTES, MAX_VIEW_RULES } from "../lore/viewFile";
 import {
-  isPathInside,
-  realpathNative,
+  isRealPathInsideRoot,
   realpathRootCached,
+  realpathWithVfsFallback,
   resolveInsideDirectory,
 } from "../utils/resolveInsideDirectory";
 
@@ -121,9 +121,16 @@ export async function readActiveViewRules(
     // An intermediate folder can be swapped between the containment check and
     // the open, so re-identify the opened file: its path must still resolve
     // inside the repository, to this same file.
-    const realTarget = await realpathNative(filePath);
+    const realTarget = await realpathWithVfsFallback(filePath);
     const realRoot = await realpathRootCached(repositoryPath);
-    if (!isPathInside(realRoot, realTarget)) {
+    if (
+      !(await isRealPathInsideRoot(
+        repositoryPath,
+        realRoot,
+        filePath,
+        realTarget
+      ))
+    ) {
       log.warn("Refused to read the repository's active view file", {
         reason: "resolves outside the repository after opening",
       });

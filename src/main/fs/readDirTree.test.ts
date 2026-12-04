@@ -1,13 +1,47 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  realpath,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 
 import { readDirTree } from "./readDirTree";
+import { clearRealpathRootCache } from "../utils/resolveInsideDirectory";
+
+import type * as FsModuleNs from "fs";
+
+type FsModule = typeof FsModuleNs;
+
+// realpath.native is wrapped (not replaced) so a test can simulate a VFS
+// mount (SWFS, FUSE) that rejects the native call while readdir,
+// lstat and the portable realpath keep working.
+vi.mock("fs", async (importOriginal) => {
+  const actual = await importOriginal<FsModule>();
+  const realpathMock = vi.fn(actual.realpath) as typeof actual.realpath & {
+    native: typeof actual.realpath.native;
+  };
+  realpathMock.native = vi.fn(actual.realpath.native);
+  return { ...actual, realpath: realpathMock };
+});
 
 let dir: string;
 
@@ -150,5 +184,68 @@ describe("readDirTree", () => {
     expect(link?.symlinkTargetType).toBe("other");
     expect(link?.symlinkTarget).toBeUndefined();
     expect(link?.children).toBeUndefined();
+  });
+
+  describe("when the native realpath rejects, as on an SWFS mount", () => {
+    // Earlier tests warm the root cache through the real native call; a stale
+    // entry would be compared against the portable realpath's target, and on
+    // Windows those can differ (8.3 short path vs. long path).
+    beforeEach(() => {
+      clearRealpathRootCache();
+    });
+
+    afterEach(() => {
+      vi.mocked(realpath.native).mockReset();
+      vi.mocked(realpath).mockReset();
+      clearRealpathRootCache();
+    });
+
+    it("still lists the root and still resolves an in-repo symlink", async () => {
+      vi.mocked(realpath.native).mockImplementation(
+        (
+          _target: unknown,
+          callback: (err: NodeJS.ErrnoException | null) => void
+        ) => {
+          callback(Object.assign(new Error("ENOENT"), { code: "ENOENT" }));
+        }
+      );
+
+      const nodes = await readDirTree(dir, 2, dir);
+
+      expect(nodes.find((n) => n.name === "plain")?.children).toEqual([
+        expect.objectContaining({ name: "a.txt" }),
+      ]);
+      const nestedLink = nodes.find((n) => n.name === "nested-link");
+      expect(nestedLink?.isNestedRepository).toBe(true);
+    });
+
+    // Native resolves the root to a different spelling (an 8.3 short root
+    // expanding to long form, say); the symlink's own native call fails and
+    // falls back to portable, left real. symlinkTarget must come from the
+    // reconciled pair, not the raw mismatch, or it reads as a bogus "../"
+    // path.
+    it("computes an in-repo symlink target relative to the reconciled root, not a mismatched form", async () => {
+      const resolvedDir = realpathSync.native(dir);
+      const linkPath = join(resolvedDir, "nested-link");
+      const expandedRoot = `${resolvedDir}-EXPANDED`;
+
+      const actualFs = await vi.importActual<FsModule>("fs");
+      vi.mocked(realpath.native).mockImplementation((target, callback) => {
+        if (target === resolvedDir) {
+          callback(null, expandedRoot);
+          return;
+        }
+        if (target === linkPath) {
+          callback(Object.assign(new Error("ENOENT"), { code: "ENOENT" }));
+          return;
+        }
+        actualFs.realpath.native(target as string, callback);
+      });
+
+      const nodes = await readDirTree(resolvedDir, 2, resolvedDir);
+      const link = nodes.find((n) => n.name === "nested-link");
+
+      expect(link?.symlinkTarget).toBe("nested");
+    });
   });
 });

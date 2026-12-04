@@ -9,9 +9,11 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpath,
   realpathSync,
   renameSync,
   rmSync,
+  stat,
   symlinkSync,
   writeFileSync,
 } from "fs";
@@ -37,13 +39,24 @@ let pluginsRoot: string;
 let appPath: string;
 
 // lstatSync is wrapped (not replaced) so a test can prove the provenance
-// check refuses a forged path before any filesystem call happens.
+// check refuses a forged path before any filesystem call happens. realpath
+// and realpath.native are wrapped too, so a test can simulate the plugins
+// root and an installed plugin's path resolving through different methods,
+// as on a VFS mount. stat is wrapped so a test can give a fictional
+// forbidden-root path the identity of a real one, standing in for an alias
+// nothing on this filesystem backs.
 vi.mock("fs", async (importOriginal) => {
   const actual = await importOriginal<FsModule>();
+  const realpathMock = vi.fn(actual.realpath) as typeof actual.realpath & {
+    native: typeof actual.realpath.native;
+  };
+  realpathMock.native = vi.fn(actual.realpath.native);
   return {
     ...actual,
     lstatSync: vi.fn(actual.lstatSync),
     renameSync: vi.fn(actual.renameSync),
+    stat: vi.fn(actual.stat),
+    realpath: realpathMock,
   };
 });
 
@@ -134,6 +147,9 @@ afterEach(() => {
   // No exit path may leave its extraction directory behind.
   expect(installTempDirs()).toEqual(leftoverTempDirs);
   rmSync(workDir, { recursive: true, force: true });
+  vi.mocked(realpath.native).mockReset();
+  vi.mocked(realpath).mockReset();
+  vi.mocked(stat).mockReset();
 });
 
 function installTempDirs(): string[] {
@@ -647,6 +663,85 @@ describe("installPluginFromZip", () => {
       expect(existsSync(pluginsRoot)).toBe(true);
     }
   );
+
+  // Caller-level coverage for resolveInsideDirectory's reconciliation,
+  // exercised through the actual install/replace path. A true 8.3-style
+  // mismatch can't be reproduced here (a real symlink alias would get
+  // resolved away by the portable call, unlike a short name). rootReal is
+  // mocked to a sibling path nothing backs on disk, so these assert only
+  // the decision reached (retire/install calls), not file placement.
+  it("still replaces when the plugins root's native call resolves to a different spelling than the installed plugin's own path", async () => {
+    const zip = await validPluginZip();
+    const realDir = path.join(pluginsRoot, "@acme", "demo");
+    mkdirSync(realDir, { recursive: true });
+    writeFileSync(path.join(realDir, "old.txt"), "old");
+    const actualFs = await vi.importActual<FsModule>("fs");
+    const expandedPluginsRoot = `${pluginsRoot}-EXPANDED`;
+
+    vi.mocked(realpath.native).mockImplementation((target, callback) => {
+      if (target === pluginsRoot) {
+        callback(null, expandedPluginsRoot);
+        return;
+      }
+      actualFs.realpath.native(target as string, callback);
+    });
+
+    const result = await installPluginFromZip(
+      pickerArgs(zip),
+      deps({
+        getInstalled: () => ({
+          version: "0.9.0",
+          path: realDir,
+          source: "user",
+        }),
+      })
+    );
+
+    expect(result).toEqual({ status: "installed", pluginId: "@acme/demo" });
+    expect(calls).toEqual([
+      { kind: "retire", arg: "@acme/demo" },
+      { kind: "install", arg: path.join(expandedPluginsRoot, "@acme", "demo") },
+    ]);
+  });
+
+  // Same mismatched root as above, but the registry row genuinely points
+  // elsewhere — the mismatch tolerance must not also tolerate that.
+  it("still refuses a corrupted row under the same mismatched root", async () => {
+    const zip = await validPluginZip();
+    const realDir = path.join(pluginsRoot, "@acme", "demo");
+    const otherDir = path.join(pluginsRoot, "@acme", "other");
+    mkdirSync(realDir, { recursive: true });
+    writeFileSync(path.join(realDir, "old.txt"), "old");
+    mkdirSync(otherDir, { recursive: true });
+    writeFileSync(path.join(otherDir, "keep.txt"), "keep");
+    const actualFs = await vi.importActual<FsModule>("fs");
+    const expandedPluginsRoot = `${pluginsRoot}-EXPANDED`;
+
+    vi.mocked(realpath.native).mockImplementation((target, callback) => {
+      if (target === pluginsRoot) {
+        callback(null, expandedPluginsRoot);
+        return;
+      }
+      actualFs.realpath.native(target as string, callback);
+    });
+
+    await expect(
+      installPluginFromZip(
+        pickerArgs(zip),
+        deps({
+          getInstalled: () => ({
+            version: "0.9.0",
+            path: otherDir,
+            source: "user",
+          }),
+        })
+      )
+    ).rejects.toThrow("not in the plugin's own folder");
+
+    expect(calls).toEqual([]);
+    expect(readdirSync(realDir)).toEqual(["old.txt"]);
+    expect(readdirSync(otherDir)).toEqual(["keep.txt"]);
+  });
 
   // retire() runs the plugin's own teardown code between validation and
   // deletion; a folder swapped in that window must not be followed.
@@ -1386,6 +1481,91 @@ describe("installPluginFromZip", () => {
       const inside = path.join(bundle, "demo.zip");
       copyFileSync(zip, inside);
       picked.record(inside);
+
+      await expect(
+        installPluginFromZip(
+          pickerArgs(inside),
+          deps({ forbiddenRoots: [bundle] })
+        )
+      ).rejects.toThrow("Invalid plugin zip path");
+      expect(readdirSync(pluginsRoot)).toEqual([]);
+    });
+
+    // isPhysicallyInside's ancestor walk needs its target already resolved
+    // (see its own comment); zipPath can still have an intermediate symlink
+    // in it.
+    it("rejects a zip reached through a directory symlink into a forbidden root", async () => {
+      const bundle = path.join(workDir, "bundle");
+      const nested = path.join(bundle, "nested");
+      mkdirSync(nested, { recursive: true });
+      const zip = await validPluginZip();
+      copyFileSync(zip, path.join(nested, "demo.zip"));
+      const link = path.join(workDir, "link");
+      symlinkSync(nested, link);
+      const inside = path.join(link, "demo.zip");
+      picked.record(inside);
+
+      await expect(
+        installPluginFromZip(
+          pickerArgs(inside),
+          deps({ forbiddenRoots: [bundle] })
+        )
+      ).rejects.toThrow("Invalid plugin zip path");
+      expect(readdirSync(pluginsRoot)).toEqual([]);
+    });
+
+    // The forbidden root is configured under an alias (standing in for a
+    // Windows short name) with no literal prefix shared with the zip's own
+    // path: nothing to reconcile by spelling. stat is mocked only for the
+    // alias; the zip's own path is real and unmocked.
+    it("rejects a zip under a forbidden root configured under an alias with no shared spelling", async () => {
+      const bundle = path.join(workDir, "bundle");
+      mkdirSync(bundle);
+      const zip = await validPluginZip();
+      const inside = path.join(bundle, "demo.zip");
+      copyFileSync(zip, inside);
+      picked.record(inside);
+      const bundleAlias = `${workDir}${path.sep}bundle-SHORT~1`;
+      const actualFs = await vi.importActual<FsModule>("fs");
+      const bundleStats = actualFs.statSync(bundle);
+
+      vi.mocked(stat).mockImplementation((target, callback) => {
+        if (target === bundleAlias) {
+          callback(null, bundleStats);
+          return;
+        }
+        actualFs.stat(target as string, callback);
+      });
+
+      await expect(
+        installPluginFromZip(
+          pickerArgs(inside),
+          deps({ forbiddenRoots: [bundleAlias] })
+        )
+      ).rejects.toThrow("Invalid plugin zip path");
+      expect(readdirSync(pluginsRoot)).toEqual([]);
+    });
+
+    // A filesystem reporting no usable inode for a forbidden root can't
+    // prove containment either way; isPhysicallyInside must fail closed
+    // (refuse) rather than read the unproven result as confirmed-outside.
+    it("rejects a zip under a forbidden root that reports no usable inode", async () => {
+      const bundle = path.join(workDir, "bundle");
+      mkdirSync(bundle);
+      const zip = await validPluginZip();
+      const inside = path.join(bundle, "demo.zip");
+      copyFileSync(zip, inside);
+      picked.record(inside);
+      const actualFs = await vi.importActual<FsModule>("fs");
+      const bundleStats = actualFs.statSync(bundle);
+
+      vi.mocked(stat).mockImplementation((target, callback) => {
+        if (target === bundle) {
+          callback(null, { ...bundleStats, ino: 0 } as FsModuleNs.Stats);
+          return;
+        }
+        actualFs.stat(target as string, callback);
+      });
 
       await expect(
         installPluginFromZip(

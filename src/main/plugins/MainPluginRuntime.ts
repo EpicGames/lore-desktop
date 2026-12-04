@@ -78,7 +78,11 @@ import {
 } from "./pluginRegistryRepo";
 import { initRendererBridgeServer } from "./rendererBridgeServer";
 import { attachRendererHostCommandClient } from "./rendererHostCommandClient";
-import { isPathInside, realpathNative } from "../utils/resolveInsideDirectory";
+import {
+  isPathInside,
+  isReconciledPathEqual,
+  realpathWithVfsFallback,
+} from "../utils/resolveInsideDirectory";
 
 import type { EventDispatcher } from "./eventDispatcher";
 import type { HostEventForwarder } from "./hostEventForwarder";
@@ -1799,7 +1803,7 @@ export class MainPluginRuntime {
 
     // Resolved before retire(): a row we refuse to delete must leave the
     // plugin exactly as it was, not deactivated with its files still on disk.
-    const { target, scopeDir } = await this.resolveDeletableDir(
+    const { target, scopeDir, root, expected } = await this.resolveDeletableDir(
       pluginId,
       row.path
     );
@@ -1809,9 +1813,21 @@ export class MainPluginRuntime {
     // retire() ran the plugin's own teardown code, so the folder is re-resolved
     // before deletion. This narrows the window rather than closing it; the
     // residual race grants nothing an in-process plugin could not do directly.
+    // Reconciled against the same root resolved pre-retire, not a raw
+    // equality on two independently resolved strings: the first resolution
+    // and this one can land on different spellings of the same real folder.
     if (target) {
       const current = await realpathOrNull(row.path);
-      if (current && current !== target) {
+      if (
+        current &&
+        !(await isReconciledPathEqual(
+          userRoot(),
+          root,
+          expected,
+          row.path,
+          current
+        ))
+      ) {
         this.broadcastChanged();
         throw new Error(
           `Refusing to delete "${row.path}": the plugin folder changed during removal`
@@ -2154,31 +2170,49 @@ export class MainPluginRuntime {
   // the root, a parent, a sibling or another plugin is refused rather than
   // contained. A null target means the folder is already gone. `scopeDir` is
   // the id-derived <root>/@scope, the only parent uninstall may tidy up.
+  // `root` and `expected` are returned too, so the post-retire re-check can
+  // reconcile against the same resolved root rather than comparing two
+  // independently resolved strings by exact equality.
   private async resolveDeletableDir(
     pluginId: string,
     rowPath: string
-  ): Promise<{ target: string | null; scopeDir: string }> {
+  ): Promise<{
+    target: string | null;
+    scopeDir: string;
+    root: string;
+    expected: string;
+  }> {
     const refuse = () =>
       new Error(`Refusing to delete "${rowPath}": not the plugin's own folder`);
     if (!PLUGIN_NAME_PATTERN.test(pluginId)) throw refuse();
     const [scope, name] = pluginId.split("/");
 
-    const root = await realpathNative(userRoot());
+    const root = await realpathWithVfsFallback(userRoot());
     const scopeDir = path.join(root, scope);
     const expected = path.join(scopeDir, name);
     if (!isPathInside(root, expected)) throw refuse();
 
     let target: string;
     try {
-      target = await realpathNative(rowPath);
+      target = await realpathWithVfsFallback(rowPath);
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === "ENOENT") {
-        return { target: null, scopeDir };
+        return { target: null, scopeDir, root, expected };
       }
       throw err;
     }
-    if (target !== expected) throw refuse();
-    return { target, scopeDir };
+    if (
+      !(await isReconciledPathEqual(
+        userRoot(),
+        root,
+        expected,
+        rowPath,
+        target
+      ))
+    ) {
+      throw refuse();
+    }
+    return { target, scopeDir, root, expected };
   }
 
   // Remove the id-derived @scope directory only when it is empty. rmdirSync
@@ -2222,11 +2256,17 @@ async function pruneInstallLeftovers(): Promise<void> {
     // readdir follows a symlinked @scope, and a lexical check on the joined
     // path would still pass, so the scope itself is resolved and must be a
     // real child of the root before anything under it is enumerated.
-    const scopeReal = await realpathOrNull(path.join(root, scope));
+    const scopeOriginal = path.join(root, scope);
+    const scopeReal = await realpathOrNull(scopeOriginal);
     if (
       !scopeReal ||
-      path.dirname(scopeReal) !== root ||
-      path.basename(scopeReal) !== scope
+      !(await isReconciledPathEqual(
+        userRoot(),
+        root,
+        scopeOriginal,
+        scopeOriginal,
+        scopeReal
+      ))
     ) {
       log.warn(
         `[plugins] skipping install-leftover scan of ${path.join(root, scope)}: not a real directory inside the plugins root`
@@ -2284,7 +2324,7 @@ function isDirectory(target: string): boolean {
 // propagate so a permissions problem is never mistaken for "gone".
 async function realpathOrNull(target: string): Promise<string | null> {
   try {
-    return await realpathNative(target);
+    return await realpathWithVfsFallback(target);
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
     if (code === "ENOENT" || code === "ENOTDIR") return null;

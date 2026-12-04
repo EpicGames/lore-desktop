@@ -7,9 +7,10 @@ import path from "path";
 import { REPOSITORY_METADATA_FOLDER_NAMES } from "@shared/fs";
 
 import {
-  realpathNative,
+  reconcileRealPaths,
   realpathOfNearestAncestor,
   realpathRootCached,
+  realpathWithVfsFallback,
   resolveInsideDirectory,
 } from "./resolveInsideDirectory";
 
@@ -38,7 +39,7 @@ const realpathAllowingMissingLeaf = async (
   hops = 0
 ): Promise<string> => {
   try {
-    return await realpathNative(target);
+    return await realpathWithVfsFallback(target);
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
     if (code !== "ENOENT" && code !== "ENOTDIR") {
@@ -51,7 +52,7 @@ const realpathAllowingMissingLeaf = async (
     if (hops >= MAX_SYMLINK_HOPS) {
       throw err;
     }
-    const linkDir = await realpathNative(path.dirname(target));
+    const linkDir = await realpathWithVfsFallback(path.dirname(target));
     return realpathAllowingMissingLeaf(
       path.resolve(linkDir, await readlink(target)),
       hops + 1
@@ -70,7 +71,21 @@ export const assertNotMetadataPath = async (
   }
   const realTarget = await realpathAllowingMissingLeaf(resolved);
   const realRoot = await realpathRootCached(root);
-  if (hasMetadataSegment(realRoot, realTarget)) {
+  // Reconciled (see reconcileRealPaths), so a form mismatch can't hide a
+  // target that genuinely is in metadata. No reconciled pair just means
+  // containment can't be shown here, a real escape included — not this
+  // function's job either way; resolveInsideDirectory and whatever opens
+  // the file are what refuse that.
+  const reconciled = await reconcileRealPaths(
+    root,
+    realRoot,
+    resolved,
+    realTarget
+  );
+  if (
+    reconciled &&
+    hasMetadataSegment(reconciled.realRoot, reconciled.realTarget)
+  ) {
     throw new Error("Path is inside repository metadata");
   }
 };
