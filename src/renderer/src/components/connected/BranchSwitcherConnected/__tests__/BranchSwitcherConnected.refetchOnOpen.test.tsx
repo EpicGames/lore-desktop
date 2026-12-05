@@ -140,7 +140,17 @@ const makeStore = (list: IInitialStateType["list"] = {}) => {
     dispatched.find((action) => action.type === "lore/branchList/pending")?.meta
       ?.requestId ?? "";
 
-  return { store, branchListTypes, branchListRequestId };
+  const branchListPendingArgs = () =>
+    dispatched
+      .filter((action) => action.type === "lore/branchList/pending")
+      .map((action) => action.meta?.arg);
+
+  return {
+    store,
+    branchListTypes,
+    branchListRequestId,
+    branchListPendingArgs,
+  };
 };
 
 const renderSwitcher = (store: ReturnType<typeof makeStore>["store"]) => {
@@ -247,6 +257,25 @@ describe("BranchSwitcherConnected branch-list refetch", () => {
     expect(screen.queryByText(loadingLabel)).toBeNull();
   });
 
+  it("opening the switcher lists throttled", () => {
+    repoCounter += 1;
+    mockApi();
+    const { store, branchListPendingArgs } = makeStore();
+    act(() => {
+      store.dispatch(
+        statusRead(`repo-view-${repoCounter}`, `/repos/view-${repoCounter}`)
+      );
+    });
+    renderSwitcher(store);
+
+    openPopover();
+
+    expect(branchListPendingArgs()).toEqual([
+      expect.objectContaining({ location: "local", force: false }),
+      expect.objectContaining({ location: "remote", force: false }),
+    ]);
+  });
+
   it("does not fetch again when the popover opens on a completed list", () => {
     repoCounter += 1;
     const repositoryId = `repo-complete-${repoCounter}`;
@@ -268,6 +297,47 @@ describe("BranchSwitcherConnected branch-list refetch", () => {
     openPopover();
 
     expect(branchListTypes()).toEqual([]);
+  });
+
+  it("retries on open when the last remote listing failed", () => {
+    repoCounter += 1;
+    const repositoryId = `repo-remote-failed-${repoCounter}`;
+    const repositoryPath = `/repos/remote-failed-${repoCounter}`;
+    mockApi();
+    const { store, branchListPendingArgs } = makeStore({
+      [repositoryId]: {
+        local: { "branch-main": localBranch("branch-main", "main") },
+        remote: {},
+        isListingBranches: false,
+        hasCompletedBranchList: true,
+        listStatus: {
+          local: {
+            listing: false,
+            completedOnce: true,
+            error: null,
+            listedAt: 1,
+          },
+          remote: {
+            listing: false,
+            completedOnce: true,
+            error: { message: "Disconnected from server", at: 2 },
+            listedAt: null,
+          },
+        },
+      },
+    });
+    act(() => {
+      store.dispatch(statusRead(repositoryId, repositoryPath));
+    });
+
+    renderSwitcher(store);
+    openPopover();
+
+    expect(
+      branchListPendingArgs().some(
+        (arg) => (arg as { location?: string })?.location === "remote"
+      )
+    ).toBe(true);
   });
 
   it("recovers a branch list hidden by a stuck isListingBranches restored from persistence", async () => {
@@ -328,7 +398,7 @@ describe("BranchSwitcherConnected branch-list refetch", () => {
 
     renderSwitcher(store);
     openPopover();
-    expect(pendings()).toBe(1);
+    expect(pendings()).toBe(2);
 
     await streamPartialThenAbort(
       store,
@@ -354,7 +424,7 @@ describe("BranchSwitcherConnected branch-list refetch", () => {
     });
     openPopover();
 
-    expect(pendings()).toBe(2);
+    expect(pendings()).toBe(4);
     expect(screen.getByText(loadingLabel)).toBeTruthy();
     expect(screen.queryByText("partial/only")).toBeNull();
   });

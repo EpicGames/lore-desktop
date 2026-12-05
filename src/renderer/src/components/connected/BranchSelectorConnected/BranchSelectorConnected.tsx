@@ -4,8 +4,11 @@
 import { ClassNames } from "@emotion/react";
 import { ComboBox, Divider, themeVars } from "@epicgames/eds-react";
 import { LoreBranchLocation } from "@lore-vcs/sdk/types/enums";
-import { loreBranchList } from "@renderer/state/actions/loreBranchList";
 import { useAppDispatch, useAppSelector } from "@renderer/state/hooks";
+import {
+  dispatchBranchListRefresh,
+  branchListRefreshRule,
+} from "@renderer/state/middlewares/branchListRefreshRules";
 import {
   lastLoadedRepositoryBranchesSelector,
   lastLoadedRepositoryHasNoCompletedBranchListSelector,
@@ -122,11 +125,10 @@ export const BranchSelectorConnected = ({
 
   useEffect(() => {
     if (repositoryId && repositoryPath) {
-      dispatch(
-        loreBranchList({
-          repositoryId,
-          path: repositoryPath,
-        })
+      dispatchBranchListRefresh(
+        dispatch,
+        { id: repositoryId, repositoryPath },
+        branchListRefreshRule("view")
       );
     }
   }, [dispatch, repositoryId, repositoryPath]);

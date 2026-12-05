@@ -6,7 +6,9 @@ import { viewRulesExcludeAnything } from "@renderer/utils/repositoryViewRules";
 import { STABLE_EMPTY_ARRAY } from "@renderer/utils/stableReferences";
 import { SCAN_AUTO_THRESHOLD } from "@shared/scan";
 
+import type { BranchListStatus } from "../slices/branchesSlice";
 import type { RootState } from "../store";
+import type { BranchListLocation } from "@renderer/utils/branchListScope";
 
 export const lastLoadedRepositorySelector = createSelector(
   [
@@ -137,6 +139,20 @@ export const lastLoadedRepositoryRemoteBranchesSelector = createSelector(
   [lastLoadedRepositoryBranchListSelector],
   (branchList) => branchList?.remote
 );
+
+const NEVER_LISTED: BranchListStatus = Object.freeze({
+  listing: false,
+  completedOnce: false,
+  error: null,
+  listedAt: null,
+});
+
+export const lastLoadedRepositoryBranchListStatusSelector = (
+  state: RootState,
+  location: BranchListLocation
+): BranchListStatus =>
+  lastLoadedRepositoryBranchListSelector(state)?.listStatus?.[location] ??
+  NEVER_LISTED;
 
 const lastLoadedRepositoryBranchListIsListingSelector = createSelector(
   [lastLoadedRepositoryBranchListSelector],

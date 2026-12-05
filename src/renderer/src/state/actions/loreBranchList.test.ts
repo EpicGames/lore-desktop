@@ -6,11 +6,26 @@
 // cosmetic: the metadata is what makes loreMiddleware fold the stream at all.
 
 import { configureStore } from "@reduxjs/toolkit";
-import { describe, expect, it, vi } from "vitest";
+import { hashRepositoryPath } from "@renderer/utils/hashRepositoryPath";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { loreBranchList } from "./loreBranchList";
 
+import type * as BranchListScope from "@renderer/utils/branchListScope";
+
 const invokeArgsSpy = vi.fn();
+const queueSpy = vi.fn();
+const splitFlag = vi.hoisted(() => ({ enabled: true }));
+
+vi.mock("@renderer/utils/branchListScope", async (importOriginal) => {
+  const actual = await importOriginal<typeof BranchListScope>();
+  return {
+    ...actual,
+    get BRANCH_LIST_SPLIT_ENABLED() {
+      return splitFlag.enabled;
+    },
+  };
+});
 
 vi.mock("@renderer/utils/awaitLoreInvoke", () => ({
   awaitLoreInvoke: (opts: { args: unknown; resolveOnComplete?: boolean }) => {
@@ -19,14 +34,46 @@ vi.mock("@renderer/utils/awaitLoreInvoke", () => ({
   },
 }));
 
-const makeStore = () => configureStore({ reducer: { noop: (s = {}) => s } });
+vi.mock("@renderer/utils/loreQueue", () => ({
+  enqueueLoreCall: (
+    key: string,
+    fn: () => Promise<unknown>,
+    options: Record<string, unknown>
+  ) => {
+    queueSpy(key, options);
+    return fn();
+  },
+}));
+
+const makeStore = (localOnlyPath?: string) =>
+  configureStore({
+    reducer: {
+      repositories: (
+        s = {
+          list: localOnlyPath
+            ? { [hashRepositoryPath(localOnlyPath)]: { isLocalOnly: true } }
+            : {},
+        }
+      ) => s,
+    },
+  });
 
 describe("loreBranchList", () => {
+  beforeEach(() => {
+    invokeArgsSpy.mockClear();
+    queueSpy.mockClear();
+    splitFlag.enabled = true;
+  });
+
   it("invokes branchList with the requestId as commandId and the repo metadata", async () => {
     const store = makeStore();
 
     const dispatched = store.dispatch(
-      loreBranchList({ repositoryId: "repo-1", path: "/repo" })
+      loreBranchList({
+        repositoryId: "repo-1",
+        path: "/repo",
+        location: "local",
+      })
     );
     await dispatched;
 
@@ -38,11 +85,87 @@ describe("loreBranchList", () => {
   });
 
   it("settles only after the stream's COMPLETE, so BRANCH_LIST_END has pruned first", async () => {
-    invokeArgsSpy.mockClear();
     await makeStore().dispatch(
-      loreBranchList({ repositoryId: "repo-2", path: "/repo" })
+      loreBranchList({
+        repositoryId: "repo-2",
+        path: "/repo",
+        location: "local",
+      })
     );
 
     expect(invokeArgsSpy.mock.calls[0][1]).toBe(true);
+  });
+
+  it("scopes the remote request, keys the queue by location and runs it in the foreground", async () => {
+    await makeStore().dispatch(
+      loreBranchList({ repositoryId: "r1", path: "/repo", location: "remote" })
+    );
+
+    const args = invokeArgsSpy.mock.calls[0][0] as Record<string, unknown>;
+    expect(args.loreGlobalArgs).toEqual({ local: false, remote: true });
+    expect(args.loreLibArgs).toEqual({});
+    expect(queueSpy).toHaveBeenCalledWith(
+      "branchList:remote:r1",
+      expect.objectContaining({ scope: "/repo", priority: "foreground" })
+    );
+  });
+
+  it("scopes the local request and runs it in the foreground", async () => {
+    await makeStore().dispatch(
+      loreBranchList({ repositoryId: "r1", path: "/repo", location: "local" })
+    );
+
+    const args = invokeArgsSpy.mock.calls[0][0] as Record<string, unknown>;
+    expect(args.loreGlobalArgs).toEqual({ local: true, remote: false });
+    expect(queueSpy).toHaveBeenCalledWith(
+      "branchList:local:r1",
+      expect.objectContaining({ priority: "foreground" })
+    );
+  });
+
+  it("remote listing on a local-only repo resolves without invoking lore", async () => {
+    const result = await makeStore("/repo").dispatch(
+      loreBranchList({ repositoryId: "r1", path: "/repo", location: "remote" })
+    );
+
+    expect(result.type).toBe(loreBranchList.fulfilled.type);
+    expect(invokeArgsSpy).not.toHaveBeenCalled();
+    expect(queueSpy).not.toHaveBeenCalled();
+  });
+
+  it("still lists local branches on a local-only repo", async () => {
+    await makeStore("/repo").dispatch(
+      loreBranchList({ repositoryId: "r1", path: "/repo", location: "local" })
+    );
+
+    expect(invokeArgsSpy).toHaveBeenCalledTimes(1);
+  });
+
+  describe("with the split disabled", () => {
+    beforeEach(() => {
+      splitFlag.enabled = false;
+    });
+
+    it("sends the local request with no scope", async () => {
+      await makeStore().dispatch(
+        loreBranchList({ repositoryId: "r1", path: "/repo", location: "local" })
+      );
+
+      const args = invokeArgsSpy.mock.calls[0][0] as Record<string, unknown>;
+      expect(args.loreGlobalArgs).toBeUndefined();
+    });
+
+    it("resolves the remote request without invoking lore", async () => {
+      const result = await makeStore().dispatch(
+        loreBranchList({
+          repositoryId: "r1",
+          path: "/repo",
+          location: "remote",
+        })
+      );
+
+      expect(result.type).toBe(loreBranchList.fulfilled.type);
+      expect(invokeArgsSpy).not.toHaveBeenCalled();
+    });
   });
 });

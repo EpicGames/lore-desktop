@@ -4,9 +4,12 @@
 import { Text, themeVars } from "@epicgames/eds-react";
 import { BranchListItem } from "@renderer/components/BranchListItem";
 import { BRANCH_GRID_COLUMNS } from "@renderer/components/BranchListItem/branchGridColumns";
-import { loreBranchList } from "@renderer/state/actions/loreBranchList";
 import { loreBranchSwitch } from "@renderer/state/actions/loreBranchSwitch";
 import { useAppDispatch, useAppSelector } from "@renderer/state/hooks";
+import {
+  dispatchBranchListRefresh,
+  branchListRefreshRule,
+} from "@renderer/state/middlewares/branchListRefreshRules";
 import { lastLoadedRepositoryCombinedBranchesSelector } from "@renderer/state/selectors/lastLoadedRepositoryCombinedBranches";
 import { lastLoadedRepositoryCurrentBranchHasStagedFilesSelector } from "@renderer/state/selectors/lastLoadedRepositoryCurrentBranchHasStagedFilesSelector";
 import { lastLoadedRepositoryHasConflictsSelector } from "@renderer/state/selectors/lastLoadedRepositoryHasConflictsSelector";
@@ -119,12 +122,11 @@ export const BranchesListConnected = ({
   useEffect(() => {
     if (!repositoryId || !repositoryPath) return;
 
-    dispatch(
-      loreBranchList({
-        repositoryId,
-        path: repositoryPath,
-        showProgress: true,
-      })
+    dispatchBranchListRefresh(
+      dispatch,
+      { id: repositoryId, repositoryPath },
+      branchListRefreshRule("view"),
+      { showProgress: true }
     );
   }, [dispatch, repositoryId, repositoryPath]);
 

@@ -14,12 +14,15 @@ import {
   Tooltip,
 } from "@epicgames/eds-react";
 import { Popover } from "@renderer/components/Popover";
-import { loreBranchList } from "@renderer/state/actions/loreBranchList";
 import { loreBranchSwitch } from "@renderer/state/actions/loreBranchSwitch";
 import { useAppDispatch, useAppSelector } from "@renderer/state/hooks";
 import {
+  dispatchBranchListRefresh,
+  branchListRefreshRule,
+} from "@renderer/state/middlewares/branchListRefreshRules";
+import {
   lastLoadedRepositoryBranchesSelector,
-  lastLoadedRepositoryBranchListIncompleteSelector,
+  lastLoadedRepositoryBranchListNeedsRefetchSelector,
   lastLoadedRepositoryHasNoCompletedBranchListSelector,
   lastLoadedRepositoryIsListingBranchesSelector,
   noBranches,
@@ -162,8 +165,8 @@ export const BranchSwitcherConnected = () => {
       ? lastLoadedRepositoryBranchesSelector(state, false, true)
       : noBranches
   );
-  const branchListIncomplete = useAppSelector(
-    lastLoadedRepositoryBranchListIncompleteSelector
+  const branchListNeedsRefetch = useAppSelector(
+    lastLoadedRepositoryBranchListNeedsRefetchSelector
   );
 
   const debouncedSearch = useMemo(
@@ -213,7 +216,7 @@ export const BranchSwitcherConnected = () => {
         setSearchValue("");
         return;
       }
-      if (!branchListIncomplete || !repositoryId || !repositoryPath) return;
+      if (!branchListNeedsRefetch || !repositoryId || !repositoryPath) return;
 
       // Opening is this dropdown's only refetch trigger: a first fetch that
       // failed or was cancelled would otherwise strand the list. Non-forced,
@@ -221,16 +224,15 @@ export const BranchSwitcherConnected = () => {
       //
       // showProgress also buys the middleware's FAILED toast and banner — a
       // silent failure here reads as a bug with no explanation.
-      dispatch(
-        loreBranchList({
-          repositoryId,
-          path: repositoryPath,
-          showProgress: true,
-        })
+      dispatchBranchListRefresh(
+        dispatch,
+        { id: repositoryId, repositoryPath },
+        branchListRefreshRule("view"),
+        { showProgress: true }
       );
     },
     [
-      branchListIncomplete,
+      branchListNeedsRefetch,
       debouncedSearch,
       dispatch,
       repositoryId,

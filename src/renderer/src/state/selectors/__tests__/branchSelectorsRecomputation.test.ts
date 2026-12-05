@@ -24,7 +24,7 @@ import { describe, expect, it } from "vitest";
 
 import { branchesIsListingSelector } from "../branchesIsListingSelector";
 import {
-  lastLoadedRepositoryBranchListIncompleteSelector,
+  lastLoadedRepositoryBranchListNeedsRefetchSelector,
   lastLoadedRepositoryBranchesSelector,
   lastLoadedRepositoryIsListingBranchesSelector,
   noBranchEntries,
@@ -197,7 +197,7 @@ const selectors = {
   selected: (s: RootState) => lastLoadedRepositorySelectedBranchSelector(s),
   isListing: (s: RootState) => lastLoadedRepositoryIsListingBranchesSelector(s),
   incomplete: (s: RootState) =>
-    lastLoadedRepositoryBranchListIncompleteSelector(s),
+    lastLoadedRepositoryBranchListNeedsRefetchSelector(s),
   pageIsListing: (s: RootState) => branchesIsListingSelector(s),
 };
 
@@ -207,7 +207,7 @@ const memoized = [
   lastLoadedRepositoryBranchesSelector,
   lastLoadedRepositorySelectedBranchSelector,
   lastLoadedRepositoryIsListingBranchesSelector,
-  lastLoadedRepositoryBranchListIncompleteSelector,
+  lastLoadedRepositoryBranchListNeedsRefetchSelector,
 ];
 
 const readAll = (state: RootState) => ({

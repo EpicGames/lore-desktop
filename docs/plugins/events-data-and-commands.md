@@ -60,6 +60,16 @@ Declared in the SDK's `HostDataContract`: the `repository.*` keys, `app.language
 | `app.language` | `{ language: string; locale: string }` | Host UI language and locale, served renderer-side from the host's i18next instance. It replays once on subscribe and does not change today, because the host has no language switcher. |
 | `workspace.view` | `{ kind: "whole" \| "named" \| "custom"; name: string \| null; rules: string[]; revision: string \| null }` | The repository's current view, read-only. Grant: `data:workspace.view`. Today `kind` is `"custom"` when the repository has an active view and `"whole"` otherwise; `name` is always `null` and `rules` is always empty. |
 
+#### Branch freshness
+
+`repository.branches` lists local and remote branches with two separate requests, so:
+
+- A branch present in both locations appears once per location (a local entry and a remote entry).
+- Remote entries are listed when the repository opens, after sync, and when the user reloads or a plugin calls `repository.refreshBranches`. Views that need them re-list at most once a minute. Commit, merge, create, archive and push do not re-list them, so a remote entry can be arbitrarily old.
+- `branches.updated` fires once for each location whose listing streamed, and only after `repository.branches` is readable, so a handler can read it. The payload `{ location: "local" | "remote" }` says which location. A full refresh fires it twice. A listing served from cache, or one that fails before it streams, fires no event of its own; a failed remote listing can still release the held local event.
+- `repository.refreshBranches` forces both locations to re-list.
+- The value stays `undefined` until the local list has loaded and the first remote listing has finished or failed. After a failed remote listing the last good remote entries are kept.
+
 ### Host events
 
 | Key | Payload | Notes |

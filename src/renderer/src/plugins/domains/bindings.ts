@@ -6,14 +6,31 @@
 // host events. Stateful bindings (repository lifecycle) thread context
 // across invocations via EventBindingContext.
 
+import { LoreBranchLocation } from "@lore-vcs/sdk/types/enums";
 import { filesTreeLoadFile } from "@renderer/state/actions/filesTreeLoadFile";
+import {
+  loreBranchList,
+  loreBranchListStarted,
+} from "@renderer/state/actions/loreBranchList";
 import { loreLoadRepository } from "@renderer/state/actions/loreLoadRepository";
+import { loreBranchListEnd } from "@renderer/state/slices/branchesSlice";
 import { filesTreeFileOpenedFromCache } from "@renderer/state/slices/filesTreeSlice";
 
 import type { UnknownAction } from "@reduxjs/toolkit";
+import type { RootState } from "@renderer/state/store";
+import type { BranchListLocation } from "@renderer/utils/branchListScope";
 
 export interface EventBindingContext {
   lastRepoPath: string | undefined;
+  // commandId -> locations its stream ended, moved to pendingBranchesUpdated on its settle.
+  endedBranchLists?: Record<string, BranchListLocation[]>;
+  // `${repositoryId}:${location}` -> commandId of the latest started listing.
+  branchListOwners?: Record<string, string>;
+  // Settled locations held until repository.branches is readable.
+  pendingBranchesUpdated?: {
+    repositoryId: string;
+    locations: BranchListLocation[];
+  };
 }
 
 // $type is a phantom so the SDK's InferEvents recovers the payload type.
@@ -22,7 +39,8 @@ export interface RendererEventBinding<P> {
   readonly $type: P;
   handle(
     action: UnknownAction,
-    ctx: EventBindingContext
+    ctx: EventBindingContext,
+    getState: () => RootState
   ): { payloads: P[]; nextContext?: Partial<EventBindingContext> };
 }
 
@@ -160,3 +178,130 @@ export const repositoryClosedBinding: RendererEventBinding<{
     return { payloads: [] };
   },
 };
+
+// Keyed `${repositoryId}:${location}` (repository ids are user-influenced).
+function ownerKey(repositoryId: string, location: BranchListLocation): string {
+  return `${repositoryId}:${location}`;
+}
+
+function toLocation(
+  location: LoreBranchLocation | undefined
+): BranchListLocation {
+  return location === LoreBranchLocation.LOCAL ? "local" : "remote";
+}
+
+const BOTH_LOCATIONS: readonly BranchListLocation[] = ["local", "remote"];
+
+function withLocations(
+  current: readonly BranchListLocation[] | undefined,
+  added: readonly BranchListLocation[]
+): BranchListLocation[] {
+  return BOTH_LOCATIONS.filter(
+    (loc) => current?.includes(loc) || added.includes(loc)
+  );
+}
+
+interface BranchesReadability {
+  activeRepositoryId(state: RootState): string | undefined;
+  isBranchesReadable(state: RootState): boolean;
+}
+
+// One event per location whose owned stream ended, emitted once that listing has
+// settled and repository.branches is readable, so a handler can read the list.
+export function createBranchesUpdatedBinding(
+  readability: BranchesReadability
+): RendererEventBinding<{ location: BranchListLocation }> {
+  return {
+    $kind: "binding",
+    $type: undefined as unknown as { location: BranchListLocation },
+    handle(action, ctx, getState) {
+      // Same start-order ownership as branchesSlice: forced refreshes overlap,
+      // and a superseded stream's END must not count.
+      if (loreBranchListStarted.match(action)) {
+        const { repositoryId, location, commandId } = action.payload;
+        const owners: Record<string, string> = Object.assign(
+          Object.create(null),
+          ctx.branchListOwners
+        );
+        for (const loc of location ? [location] : BOTH_LOCATIONS) {
+          owners[ownerKey(repositoryId, loc)] = commandId;
+        }
+        return { payloads: [], nextContext: { branchListOwners: owners } };
+      }
+
+      let ended = ctx.endedBranchLists;
+      let pending = ctx.pendingBranchesUpdated;
+
+      if (loreBranchListEnd.match(action)) {
+        const { commandId, metadata, event } = action.payload;
+        if (!event) return { payloads: [] };
+        const loc = toLocation(event.data.location);
+        const owner =
+          ctx.branchListOwners?.[ownerKey(metadata.repositoryId, loc)];
+        if (owner && owner !== commandId) return { payloads: [] };
+        const next: Record<string, BranchListLocation[]> = Object.assign(
+          Object.create(null),
+          ended
+        );
+        next[commandId] = withLocations(next[commandId], [loc]);
+        ended = next;
+      } else if (
+        loreBranchList.fulfilled.match(action as never) ||
+        loreBranchList.rejected.match(action as never)
+      ) {
+        const { requestId, arg } = (
+          action as unknown as {
+            meta: { requestId: string; arg: { repositoryId: string } };
+          }
+        ).meta;
+        const settled = ended?.[requestId];
+        if (settled) {
+          // Plugins only read the loaded repository, so only its settles queue events.
+          const isActive =
+            readability.activeRepositoryId(getState()) === arg.repositoryId;
+          const rest: Record<string, BranchListLocation[]> = Object.assign(
+            Object.create(null),
+            ended
+          );
+          delete rest[requestId];
+          ended = rest;
+          if (isActive) {
+            const kept =
+              pending?.repositoryId === arg.repositoryId
+                ? pending.locations
+                : undefined;
+            pending = {
+              repositoryId: arg.repositoryId,
+              locations: withLocations(kept, settled),
+            };
+          }
+        }
+        // A rejection with no END (a failed remote) records nothing, but can
+        // still be what makes the list readable, so it falls through to the flush.
+      } else if (!pending) {
+        return { payloads: [] };
+      }
+
+      let payloads: { location: BranchListLocation }[] = [];
+      if (pending) {
+        const state = getState();
+        // Belongs to a repository plugins no longer see.
+        if (readability.activeRepositoryId(state) !== pending.repositoryId) {
+          pending = undefined;
+        } else if (readability.isBranchesReadable(state)) {
+          payloads = pending.locations.map((location) => ({ location }));
+          pending = undefined;
+        }
+      }
+
+      const nextContext: Partial<EventBindingContext> = {};
+      if (ended !== ctx.endedBranchLists) nextContext.endedBranchLists = ended;
+      if (pending !== ctx.pendingBranchesUpdated) {
+        nextContext.pendingBranchesUpdated = pending;
+      }
+      return Object.keys(nextContext).length > 0
+        ? { payloads, nextContext }
+        : { payloads };
+    },
+  };
+}

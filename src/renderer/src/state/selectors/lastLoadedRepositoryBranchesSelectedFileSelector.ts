@@ -9,6 +9,7 @@ import {
   hasLastLoadedRepositorySelector,
   lastLoadedRepositoryBranchListLoadingGateSelector,
   lastLoadedRepositoryBranchListSelector,
+  lastLoadedRepositoryBranchListStatusSelector,
   lastLoadedRepositoryDefaultBranchIdSelector,
   lastLoadedRepositoryDefaultBranchNameSelector,
   lastLoadedRepositoryLocalBranchesSelector,
@@ -31,6 +32,9 @@ export const lastLoadedRepositoryIsListingBranchesSelector = createSelector(
   (branchList) => branchList?.isListingBranches ?? false
 );
 
+export const lastLoadedRepositoryIsListingLocalSelector = (state: RootState) =>
+  lastLoadedRepositoryBranchListStatusSelector(state, "local").listing;
+
 // No list for the repository has completed yet, so whatever entries exist are
 // partial — whether the first fetch is still streaming or was cancelled midway.
 // Pickers withhold them; once a list has completed, refreshes keep showing it.
@@ -40,17 +44,22 @@ export const lastLoadedRepositoryHasNoCompletedBranchListSelector =
     (branchList) => !branchList?.hasCompletedBranchList
   );
 
-// True while no completed list exists for the repository, or one is still
-// loading — the two states in which lastLoadedRepositoryBranchesSelector
-// answers noBranches.
-export const lastLoadedRepositoryBranchListIncompleteSelector = createSelector(
-  [hasLastLoadedRepositorySelector, lastLoadedRepositoryBranchListSelector],
-  (hasRepository, branchList) => {
-    if (!hasRepository) return false;
-    if (!branchList) return true;
-    return !branchList.hasCompletedBranchList || branchList.isListingBranches;
-  }
-);
+// Opening the switcher refetches when no list has completed, one is still loading,
+// or the last local or remote listing failed (failures aren't cached, so it retries).
+export const lastLoadedRepositoryBranchListNeedsRefetchSelector =
+  createSelector(
+    [hasLastLoadedRepositorySelector, lastLoadedRepositoryBranchListSelector],
+    (hasRepository, branchList) => {
+      if (!hasRepository) return false;
+      if (!branchList) return true;
+      return (
+        !branchList.hasCompletedBranchList ||
+        branchList.isListingBranches ||
+        !!branchList.listStatus?.local.error ||
+        !!branchList.listStatus?.remote.error
+      );
+    }
+  );
 
 // Shared empty result for the branch-array selectors. Typed mutable to keep
 // their output type unchanged; frozen so a stray mutation throws rather than

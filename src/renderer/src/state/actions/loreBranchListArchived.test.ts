@@ -12,14 +12,17 @@ import type { LoreEvent } from "@lore-vcs/sdk/types/events";
 // Capture invoke args and drive a synthetic stream to assert the probe carries
 // no metadata and returns only archived entries.
 const invokeArgsSpy = vi.fn();
+const resolveOnCompleteSpy = vi.fn();
 let holdInvoke: Promise<void> | null = null;
 
 vi.mock("@renderer/utils/awaitLoreInvoke", () => ({
   awaitLoreInvoke: (opts: {
     args: unknown;
     onEvent?: (event: LoreEvent) => void;
+    resolveOnComplete?: boolean;
   }) => {
     invokeArgsSpy(opts.args);
+    resolveOnCompleteSpy(opts.resolveOnComplete);
     if (holdInvoke) return holdInvoke.then(() => ({ status: 0 }));
     const emit = (data: unknown) =>
       opts.onEvent?.({
@@ -39,6 +42,7 @@ function makeStore() {
 describe("loreBranchListArchived", () => {
   afterEach(() => {
     invokeArgsSpy.mockClear();
+    resolveOnCompleteSpy.mockClear();
     holdInvoke = null;
   });
 
@@ -54,6 +58,32 @@ describe("loreBranchListArchived", () => {
     expect(args.repositoryPath).toBe("/repo");
     // No metadata → loreMiddleware skips folding → no slice churn / loop.
     expect("metadata" in args).toBe(false);
+  });
+
+  it("resolves on COMPLETE so streamed entries are not lost to the invoke reply race", async () => {
+    const store = makeStore();
+    await store.dispatch(
+      loreBranchListArchived({
+        repositoryId: "repo-1",
+        path: "/repo",
+        force: true,
+      })
+    );
+    expect(resolveOnCompleteSpy).toHaveBeenCalledWith(true);
+  });
+
+  it("archived listing uses local scope", async () => {
+    const store = makeStore();
+    await store.dispatch(
+      loreBranchListArchived({
+        repositoryId: "repo-1",
+        path: "/repo",
+        force: true,
+      })
+    );
+
+    const args = invokeArgsSpy.mock.calls[0][0] as Record<string, unknown>;
+    expect(args.loreGlobalArgs).toEqual({ local: true, remote: false });
   });
 
   it("returns only the archived (tombstone) entries from the stream", async () => {

@@ -1472,7 +1472,7 @@ export class RendererPluginRuntime {
   private bindingCtx: EventBindingContext = { lastRepoPath: undefined };
 
   eventBridgeMiddleware: Middleware =
-    (_storeApi) => (next) => (action: unknown) => {
+    (storeApi) => (next) => (action: unknown) => {
       const result = next(action);
 
       for (const domain of rendererDomains) {
@@ -1490,7 +1490,11 @@ export class RendererPluginRuntime {
             continue;
           }
           const b = binding as RendererEventBinding<unknown>;
-          const out = b.handle(action as never, this.bindingCtx);
+          const out = b.handle(
+            action as never,
+            this.bindingCtx,
+            storeApi.getState
+          );
           for (const payload of out.payloads) {
             emitHostEvent(key, payload);
           }

@@ -10,9 +10,13 @@ import { configureStore } from "@reduxjs/toolkit";
 import i18n from "@renderer/utils/i18n";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { loreBranchListStarted } from "../../state/actions/loreBranchList";
 import { loreLoadRepository } from "../../state/actions/loreLoadRepository";
 import archivedBranchesReducer from "../../state/slices/archivedBranchesSlice";
 import branchesReducer, {
+  initialState as branchesInitialState,
+  loreBranchListBegin,
+  loreBranchListEnd,
   loreBranchListEntries,
 } from "../../state/slices/branchesSlice";
 import repositoriesReducer from "../../state/slices/repositoriesSlice";
@@ -26,6 +30,7 @@ import {
 } from "../../utils/loreReadCancellation";
 import { resetUserInfoBatcher } from "../../utils/userInfoBatcher";
 
+import type { IInitialStateType as BranchesState } from "../../state/slices/branchesSlice";
 import type { RendererCommandHost } from "../domains/defineRendererDomain";
 import type { CommandInvocationContext } from "@lore-vcs/desktop-plugins-sdk";
 import type {
@@ -73,7 +78,12 @@ vi.mock("../../state/actions/loreBranchList", () => {
     },
     rejected: { match: matchType("loreBranchList/rejected") },
   });
-  return { loreBranchList: mock };
+  const startedType = "lore/branchList/started";
+  const loreBranchListStarted = Object.assign(
+    (payload: unknown) => ({ type: startedType, payload }),
+    { type: startedType, match: matchType(startedType) }
+  );
+  return { loreBranchList: mock, loreBranchListStarted };
 });
 
 const branchSwitchSpy = vi.fn();
@@ -217,8 +227,11 @@ const { repository } = await import("../domains/repository");
 const REPO_ID = "repo-1";
 const REPO_PATH = "/tmp/repo-1";
 
-function makeStore() {
+function makeStore(preloadedBranches?: BranchesState) {
   return configureStore({
+    preloadedState: preloadedBranches
+      ? ({ branches: preloadedBranches } as never)
+      : undefined,
     reducer: {
       repositories: repositoriesReducer,
       branches: branchesReducer,
@@ -319,11 +332,34 @@ function dispatchBranchEntry(
 
 // Settles the repo's branch list so repository.branches stops reporting
 // "not loaded yet".
-function dispatchBranchListComplete(store: Store): void {
+function dispatchBranchListComplete(
+  store: Store,
+  locations: ("local" | "remote")[] = ["local", "remote"]
+): void {
+  for (const location of locations) {
+    store.dispatch({
+      type: "loreBranchList/fulfilled",
+      payload: undefined,
+      meta: {
+        arg: { repositoryId: REPO_ID, location },
+        requestId: `req-branch-list-${location}`,
+      },
+    });
+  }
+}
+
+function dispatchBranchListSettle(
+  store: Store,
+  type: "pending" | "rejected",
+  location: "local" | "remote"
+): void {
   store.dispatch({
-    type: "loreBranchList/fulfilled",
-    payload: undefined,
-    meta: { arg: { repositoryId: REPO_ID }, requestId: "req-branch-list" },
+    type: `loreBranchList/${type}`,
+    meta: {
+      arg: { repositoryId: REPO_ID, location },
+      requestId: `req-${type}-${location}`,
+    },
+    error: { message: "offline" },
   });
 }
 
@@ -467,6 +503,397 @@ describe("repository domain — data selectors", () => {
 
     dispatchBranchListComplete(store);
     expect(select(store.getState())).toHaveLength(1);
+  });
+
+  it("branches stay undefined while the first remote listing is in flight", () => {
+    const store = makeStore();
+    seedRepository(store);
+    dispatchBranchEntry(store, "b1", "main", LoreBranchLocation.LOCAL);
+    dispatchBranchListSettle(store, "pending", "remote");
+    dispatchBranchListComplete(store, ["local"]);
+    const entry = repository.data["repository.branches"];
+    const select = (state: ReturnType<typeof store.getState>) =>
+      typeof entry === "function" ? entry(state) : entry.select(state);
+
+    expect(select(store.getState())).toBeUndefined();
+
+    dispatchBranchListComplete(store, ["remote"]);
+    expect(select(store.getState())).toHaveLength(1);
+  });
+
+  describe("branches.updated", () => {
+    type Location = "local" | "remote";
+    type Binding = {
+      handle(
+        action: unknown,
+        ctx: Record<string, unknown>,
+        getState: Store["getState"]
+      ): {
+        payloads: { location?: Location }[];
+        nextContext?: Record<string, unknown>;
+      };
+    };
+    const LOCATION = {
+      local: LoreBranchLocation.LOCAL,
+      remote: LoreBranchLocation.REMOTE,
+    };
+    const metadata = { repositoryId: REPO_ID };
+
+    const selectBranches = (store: Store) => {
+      const entry = repository.data["repository.branches"];
+      return typeof entry === "function"
+        ? entry(store.getState())
+        : entry.select(store.getState());
+    };
+
+    // Mirrors eventBridgeMiddleware: the binding sees each action after the
+    // reducer ran, and its context threads across calls. Each emit records
+    // what a handler reading repository.branches would get.
+    function bridge(store: Store) {
+      const binding = repository.events["branches.updated"] as Binding;
+      const ctx: Record<string, unknown> = { lastRepoPath: undefined };
+      const emits: { location?: Location; branches: unknown }[] = [];
+      const dispatch = (...actions: unknown[]) => {
+        for (const action of actions) {
+          store.dispatch(action as Parameters<Store["dispatch"]>[0]);
+          const out = binding.handle(action, ctx, store.getState);
+          if (out.nextContext) Object.assign(ctx, out.nextContext);
+          for (const payload of out.payloads) {
+            emits.push({
+              location: payload.location,
+              branches: selectBranches(store),
+            });
+          }
+        }
+      };
+      return { dispatch, emits };
+    }
+
+    const pending = (requestId: string, location?: Location) => ({
+      type: "loreBranchList/pending",
+      meta: { arg: { repositoryId: REPO_ID, location }, requestId },
+    });
+    const fulfilled = (requestId: string, location?: Location) => ({
+      type: "loreBranchList/fulfilled",
+      meta: { arg: { repositoryId: REPO_ID, location }, requestId },
+    });
+    const rejected = (requestId: string, location: Location) => ({
+      type: "loreBranchList/rejected",
+      meta: { arg: { repositoryId: REPO_ID, location }, requestId },
+      error: { message: "offline" },
+    });
+    const started = (commandId: string, location?: Location) =>
+      loreBranchListStarted({ repositoryId: REPO_ID, location, commandId });
+    const begin = (commandId: string, location: Location) =>
+      loreBranchListBegin({
+        commandId,
+        metadata,
+        event: { data: { location: LOCATION[location] } },
+      } as unknown as Parameters<typeof loreBranchListBegin>[0]);
+    const entry = (commandId: string, id: string, location: Location) =>
+      loreBranchListEntries({
+        commandId,
+        metadata,
+        events: [
+          {
+            data: { id, name: id, location: LOCATION[location] },
+          },
+        ],
+      } as unknown as Parameters<typeof loreBranchListEntries>[0]);
+    const end = (commandId: string, location: Location) =>
+      loreBranchListEnd({
+        commandId,
+        metadata,
+        event: { data: { location: LOCATION[location] } },
+      } as unknown as Parameters<typeof loreBranchListEnd>[0]);
+    // An owned listing from its start to its END, before the thunk settles.
+    const streamed = (commandId: string, location: Location, id: string) => [
+      started(commandId, location),
+      begin(commandId, location),
+      entry(commandId, id, location),
+      end(commandId, location),
+    ];
+
+    it("first load: waits for the remote listing, then fires once per location with branches readable", () => {
+      const store = makeStore();
+      seedRepository(store);
+      const { dispatch, emits } = bridge(store);
+
+      dispatch(pending("L", "local"), pending("R", "remote"));
+      dispatch(...streamed("L", "local", "main"), fulfilled("L", "local"));
+      expect(emits).toEqual([]);
+
+      dispatch(...streamed("R", "remote", "feat"), fulfilled("R", "remote"));
+      expect(emits.map((e) => e.location)).toEqual(["local", "remote"]);
+      for (const emit of emits) expect(emit.branches).toHaveLength(2);
+    });
+
+    it("first load with the remote listing rejected after its END still fires, readable", () => {
+      const store = makeStore();
+      seedRepository(store);
+      const { dispatch, emits } = bridge(store);
+
+      dispatch(pending("L", "local"), pending("R", "remote"));
+      dispatch(...streamed("L", "local", "main"), fulfilled("L", "local"));
+      expect(emits).toEqual([]);
+
+      dispatch(...streamed("R", "remote", "feat"), rejected("R", "remote"));
+      expect(emits.map((e) => e.location)).toEqual(["local", "remote"]);
+      for (const emit of emits) expect(emit.branches).toBeDefined();
+    });
+
+    // The review's repro: a failed remote request never streams END.
+    it("first load: local settles, then remote rejects with no END, fires once, readable", () => {
+      const store = makeStore();
+      seedRepository(store);
+      const { dispatch, emits } = bridge(store);
+
+      dispatch(pending("L", "local"), pending("R", "remote"));
+      dispatch(...streamed("L", "local", "main"), fulfilled("L", "local"));
+      expect(emits).toEqual([]);
+
+      dispatch(started("R", "remote"), rejected("R", "remote"));
+      expect(emits).toHaveLength(1);
+      expect(emits[0].location).toBe("local");
+      expect(emits[0].branches).toHaveLength(1);
+    });
+
+    it("remote failing first while local is listing fires nothing until local settles", () => {
+      const store = makeStore();
+      seedRepository(store);
+      const { dispatch, emits } = bridge(store);
+
+      dispatch(pending("L", "local"), pending("R", "remote"));
+      dispatch(started("L", "local"), begin("L", "local"));
+      dispatch(...streamed("R", "remote", "feat"), rejected("R", "remote"));
+      expect(emits).toEqual([]);
+
+      dispatch(
+        entry("L", "main", "local"),
+        end("L", "local"),
+        fulfilled("L", "local")
+      );
+      expect(emits.map((e) => e.location)).toEqual(["local", "remote"]);
+      for (const emit of emits) expect(emit.branches).toHaveLength(2);
+    });
+
+    it("another repository's settle does not drop the loaded one's pending event", () => {
+      const store = makeStore();
+      seedRepository(store);
+      const { dispatch, emits } = bridge(store);
+      const other = { repositoryId: "other-repo" };
+
+      dispatch(pending("L", "local"), pending("R", "remote"));
+      dispatch(...streamed("L", "local", "main"), fulfilled("L", "local"));
+      dispatch(
+        loreBranchListStarted({ ...other, location: "local", commandId: "O" }),
+        loreBranchListEnd({
+          commandId: "O",
+          metadata: other,
+          event: { data: { location: LoreBranchLocation.LOCAL } },
+        } as unknown as Parameters<typeof loreBranchListEnd>[0]),
+        {
+          type: "loreBranchList/fulfilled",
+          meta: { arg: { ...other, location: "local" }, requestId: "O" },
+        }
+      );
+      expect(emits).toEqual([]);
+
+      dispatch(...streamed("R", "remote", "feat"), fulfilled("R", "remote"));
+      expect(emits.map((e) => e.location)).toEqual(["local", "remote"]);
+    });
+
+    // A complete list saved before per-location status existed.
+    it("a refresh over old persisted state fires on each settle, readable throughout", () => {
+      const saved = (id: string, location: Location) =>
+        ({
+          id,
+          name: id,
+          location: LOCATION[location],
+        }) as unknown as LoreBranchListEntryEventData;
+      const store = makeStore({
+        ...branchesInitialState,
+        list: {
+          [REPO_ID]: {
+            local: { main: saved("main", "local") },
+            remote: { feat: saved("feat", "remote") },
+            isListingBranches: false,
+            hasCompletedBranchList: true,
+          },
+        },
+      });
+      seedRepository(store);
+      const { dispatch, emits } = bridge(store);
+      const readable: unknown[] = [];
+      const track = (...actions: unknown[]) => {
+        for (const action of actions) {
+          dispatch(action);
+          readable.push(selectBranches(store));
+        }
+      };
+
+      track(pending("L", "local"), pending("R", "remote"));
+      track(...streamed("L", "local", "main"), fulfilled("L", "local"));
+      expect(emits.map((e) => e.location)).toEqual(["local"]);
+
+      track(...streamed("R", "remote", "feat"), fulfilled("R", "remote"));
+      expect(emits.map((e) => e.location)).toEqual(["local", "remote"]);
+      for (const emit of emits) expect(emit.branches).toHaveLength(2);
+      expect(readable.every((branches) => branches !== undefined)).toBe(true);
+    });
+
+    it("a listing served from cache fires nothing", () => {
+      const store = makeStore();
+      seedRepository(store);
+      const { dispatch, emits } = bridge(store);
+      dispatch(pending("L", "local"), pending("R", "remote"));
+      dispatch(...streamed("L", "local", "main"), fulfilled("L", "local"));
+      dispatch(...streamed("R", "remote", "feat"), fulfilled("R", "remote"));
+      emits.length = 0;
+
+      dispatch(pending("cache", "local"), fulfilled("cache", "local"));
+      expect(emits).toEqual([]);
+    });
+
+    describe("overlapping same-location refreshes", () => {
+      // Remote already failed, so only local gates readability.
+      function readyStore() {
+        const store = makeStore();
+        seedRepository(store);
+        const bridged = bridge(store);
+        bridged.dispatch(pending("R", "remote"), rejected("R", "remote"));
+        bridged.dispatch(pending("A", "local"), pending("B", "local"));
+        return bridged;
+      }
+
+      it("fire once, on the owning stream's settle", () => {
+        const { dispatch, emits } = readyStore();
+
+        dispatch(started("A", "local"), begin("A", "local"));
+        dispatch(started("B", "local"), begin("B", "local"));
+        dispatch(end("A", "local"), end("B", "local"), fulfilled("A", "local"));
+        expect(emits).toEqual([]);
+
+        dispatch(fulfilled("B", "local"));
+        expect(emits.map((e) => e.location)).toEqual(["local"]);
+      });
+
+      it("ignore an older stream whose BEGIN and END land after the newer one's", () => {
+        const { dispatch, emits } = readyStore();
+
+        dispatch(started("A", "local"), started("B", "local"));
+        dispatch(begin("B", "local"), end("B", "local"));
+        dispatch(
+          begin("A", "local"),
+          end("A", "local"),
+          fulfilled("A", "local")
+        );
+        expect(emits).toEqual([]);
+
+        dispatch(fulfilled("B", "local"));
+        expect(emits.map((e) => e.location)).toEqual(["local"]);
+      });
+    });
+
+    it("drops held events when another repository is loaded", () => {
+      const store = makeStore();
+      seedRepository(store);
+      const { dispatch, emits } = bridge(store);
+      dispatch(pending("L", "local"), pending("R", "remote"));
+      dispatch(...streamed("L", "local", "main"), fulfilled("L", "local"));
+
+      dispatch(
+        loreLoadRepository.fulfilled(
+          {
+            id: "repo-2",
+            repositoryPath: "/tmp/repo-2",
+            repositoryName: "repo-2",
+            statusRevision: { branch: "", revision: "def" },
+            statusFiles: [],
+          } as unknown as Parameters<typeof loreLoadRepository.fulfilled>[0],
+          "req-2",
+          { path: "/tmp/repo-2" } as unknown as Parameters<
+            typeof loreLoadRepository.fulfilled
+          >[2]
+        )
+      );
+      dispatch(...streamed("R", "remote", "feat"), fulfilled("R", "remote"));
+
+      expect(emits).toEqual([]);
+    });
+
+    // With the split off, one unscoped stream lists both locations.
+    it("a combined stream fires for both locations once readable", () => {
+      const store = makeStore();
+      seedRepository(store);
+      const { dispatch, emits } = bridge(store);
+
+      dispatch(pending("A"), started("A"));
+      dispatch(begin("A", "local"), entry("A", "main", "local"));
+      dispatch(end("A", "local"), begin("A", "remote"), end("A", "remote"));
+      expect(emits).toEqual([]);
+
+      dispatch(fulfilled("A"));
+      expect(emits.map((e) => e.location)).toEqual(["local", "remote"]);
+      expect(emits[0].branches).toHaveLength(1);
+    });
+  });
+
+  it("cold start with a saved complete list resolves repository.branches without waiting for remote", () => {
+    const entry = (id: string, name: string, location: LoreBranchLocation) =>
+      ({ id, name, location }) as unknown as LoreBranchListEntryEventData;
+    const store = makeStore({
+      ...branchesInitialState,
+      list: {
+        [REPO_ID]: {
+          local: { b1: entry("b1", "main", LoreBranchLocation.LOCAL) },
+          remote: { b2: entry("b2", "feat", LoreBranchLocation.REMOTE) },
+          isListingBranches: false,
+          hasCompletedBranchList: true,
+        },
+      },
+    });
+    seedRepository(store);
+    const sel = repository.data["repository.branches"];
+    const select = (state: ReturnType<typeof store.getState>) =>
+      typeof sel === "function" ? sel(state) : sel.select(state);
+
+    expect(select(store.getState())).toHaveLength(2);
+
+    // The first-load refresh starts a remote listing; the saved list stays visible.
+    dispatchBranchListSettle(store, "pending", "local");
+    dispatchBranchListSettle(store, "pending", "remote");
+    expect(select(store.getState())).toHaveLength(2);
+  });
+
+  it("branches resolve with the last good remote list after a remote failure", () => {
+    const store = makeStore();
+    seedRepository(store);
+    dispatchBranchEntry(store, "b1", "main", LoreBranchLocation.LOCAL);
+    dispatchBranchEntry(store, "b2", "feat", LoreBranchLocation.REMOTE);
+    dispatchBranchListComplete(store, ["local"]);
+    dispatchBranchListSettle(store, "rejected", "remote");
+    const entry = repository.data["repository.branches"];
+    const branches =
+      typeof entry === "function"
+        ? entry(store.getState())
+        : entry.select(store.getState());
+
+    expect(branches?.map((b) => b.name).sort()).toEqual(["feat", "main"]);
+  });
+
+  it("local-only repo resolves after local completes", () => {
+    const store = makeStore();
+    seedLocalOnlyRepository(store);
+    dispatchBranchEntry(store, "b1", "main", LoreBranchLocation.LOCAL);
+    dispatchBranchListComplete(store, ["local"]);
+    const entry = repository.data["repository.branches"];
+    const branches =
+      typeof entry === "function"
+        ? entry(store.getState())
+        : entry.select(store.getState());
+
+    expect(branches).toHaveLength(1);
   });
 
   // branches.list is persisted, so on a cold start its isCurrent flags the
@@ -862,7 +1289,7 @@ describe("repository domain — data selectors", () => {
 // ---------------------------------------------------------------------------
 
 describe("repository domain — ensure hooks", () => {
-  it("branches ensure dispatches loreBranchList", () => {
+  it("branches ensure lists both locations throttled", () => {
     const store = makeStore();
     seedRepository(store);
     const host = makeHost(store);
@@ -871,12 +1298,16 @@ describe("repository domain — ensure hooks", () => {
     if (typeof entry !== "function" && entry.ensure) {
       entry.ensure(host);
     }
-    expect(branchListSpy).toHaveBeenCalledWith(
-      expect.objectContaining({
-        path: REPO_PATH,
-        repositoryId: REPO_ID,
-      })
-    );
+    for (const location of ["local", "remote"]) {
+      expect(branchListSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          path: REPO_PATH,
+          repositoryId: REPO_ID,
+          location,
+          force: false,
+        })
+      );
+    }
   });
 
   it("branchesWithAuthors ensure dispatches loreBranchList", () => {
@@ -1136,7 +1567,7 @@ describe("repository domain — mutation commands", () => {
     );
   });
 
-  it("repository.refreshBranches dispatches loreBranchList with force", async () => {
+  it("refreshBranches forces both", async () => {
     const store = makeStore();
     seedRepository(store);
     const host = makeHost(store);
@@ -1147,6 +1578,15 @@ describe("repository domain — mutation commands", () => {
       expect.objectContaining({
         path: REPO_PATH,
         repositoryId: REPO_ID,
+        location: "local",
+        force: true,
+      })
+    );
+    expect(branchListSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        path: REPO_PATH,
+        repositoryId: REPO_ID,
+        location: "remote",
         force: true,
       })
     );

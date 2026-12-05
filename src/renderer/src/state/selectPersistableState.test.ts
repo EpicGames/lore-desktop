@@ -150,6 +150,10 @@ describe("selectPersistableState", () => {
         branchListCommandIds: { local: "cmd-1" },
         activeBranchListCommandIds: { local: "cmd-1" },
         pendingBranchListCommandIds: { "cmd-1": true },
+        listStatus: { local: { listing: true }, remote: { listing: false } },
+        recentRemoteIds: { b1: 1 },
+        recentlyArchivedRemoteIds: { b1: 1 },
+        savedRemoteListIsBaseline: true,
       },
     } as unknown as RootState["branches"]["list"];
 
@@ -159,6 +163,10 @@ describe("selectPersistableState", () => {
     expect(repo).not.toHaveProperty("branchListCommandIds");
     expect(repo).not.toHaveProperty("activeBranchListCommandIds");
     expect(repo).not.toHaveProperty("pendingBranchListCommandIds");
+    expect(repo).not.toHaveProperty("listStatus");
+    expect(repo).not.toHaveProperty("recentRemoteIds");
+    expect(repo).not.toHaveProperty("recentlyArchivedRemoteIds");
+    expect(repo).not.toHaveProperty("savedRemoteListIsBaseline");
     expect(repo.lastFetchedBranchesIds).toEqual({ local: ["b1"], remote: [] });
   });
 

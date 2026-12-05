@@ -11,7 +11,8 @@ export interface RepositoryData {
   "repository.current": { path: string; name: string } | null;
   "repository.branchCount": number;
   "repository.branchNames": string[];
-  // undefined until the active repo's first branch list has completed.
+  // undefined until local has listed and remote has settled; one entry per location.
+  // Remote entries refresh on open, sync, reload, refreshBranches, or once a minute.
   "repository.branches": Branch[] | undefined;
   "repository.branchesWithAuthors": Branch[];
   "repository.currentRevision": string | null;
@@ -34,7 +35,7 @@ export interface RepositoryEvents {
   "repository.closed": { path: string };
   "repository.changed": { path: string };
   "file.opened": { path: string; name: string };
-  "branches.updated": Record<string, never>;
+  "branches.updated": { location: "local" | "remote" };
   "branch.switched": { branch: string };
 }
 

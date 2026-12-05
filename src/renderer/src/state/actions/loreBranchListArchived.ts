@@ -4,6 +4,10 @@
 import { LoreEventTag } from "@lore-vcs/sdk/types/enums";
 import { createAsyncThunk } from "@reduxjs/toolkit";
 import { awaitLoreInvoke } from "@renderer/utils/awaitLoreInvoke";
+import {
+  BRANCH_LIST_SPLIT_ENABLED,
+  branchListGlobalArgs,
+} from "@renderer/utils/branchListScope";
 import { enqueueLoreCall } from "@renderer/utils/loreQueue";
 import { ulid } from "ulid";
 
@@ -26,8 +30,8 @@ export const loreBranchListArchived = createAsyncThunk<
   LoreBranchListEntryEventData[],
   BranchListArchivedArgs
 >("lore/branchListArchived", ({ repositoryId, path, force = false }) =>
-  // Each call streams the whole branch list (archived: true returns live
-  // entries too), so every call counts against the repository's concurrency
+  // Each call streams the whole local branch list (archived: true returns
+  // live entries too), so every call counts against the repository's concurrency
   // cap and unforced calls share one run. Forced calls always run their own.
   enqueueLoreCall(
     `branchListArchived:${repositoryId}`,
@@ -37,9 +41,16 @@ export const loreBranchListArchived = createAsyncThunk<
         args: {
           commandId: ulid(),
           loreLibCall: "branchList",
+          // Tombstones are local; skipping the remote stream avoids megabytes
+          // of live remote entries per call on large repositories.
+          loreGlobalArgs: BRANCH_LIST_SPLIT_ENABLED
+            ? branchListGlobalArgs("local")
+            : undefined,
           loreLibArgs: { archived: true },
           repositoryPath: path,
         },
+        // The invoke reply can beat the streamed entries; wait for COMPLETE.
+        resolveOnComplete: true,
         onEvent: (event) => {
           if (
             event.tag === LoreEventTag.BRANCH_LIST_ENTRY &&

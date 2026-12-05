@@ -9,11 +9,15 @@ import {
   original,
   prepareAutoBatched,
 } from "@reduxjs/toolkit";
+import { BRANCH_LIST_SPLIT_ENABLED } from "@renderer/utils/branchListScope";
 import { isEqual } from "radash";
 
 import { loreBranchArchive } from "../actions/loreBranchArchive";
 import { loreBranchCreate } from "../actions/loreBranchCreate";
-import { loreBranchList } from "../actions/loreBranchList";
+import {
+  loreBranchList,
+  loreBranchListStarted,
+} from "../actions/loreBranchList";
 import { loreBranchMerge } from "../actions/loreBranchMerge";
 import { loreBranchMergeAbort } from "../actions/loreBranchMergeAbort";
 import { loreBranchPush } from "../actions/loreBranchPush";
@@ -29,7 +33,19 @@ import type {
   LoreEventTagLoreEventMap,
 } from "@lore-vcs/sdk/types/events";
 import type { PayloadAction } from "@reduxjs/toolkit";
+import type { BranchListLocation } from "@renderer/utils/branchListScope";
 import type { CorrelatedEvent, CorrelatedEvents } from "@shared/invoke";
+
+// The remote list lags the server: for this long a pushed branch survives listings
+// that omit it, and an archived one is ignored by listings that still return it.
+export const REMOTE_GRACE_MS = 120_000;
+
+export interface BranchListStatus {
+  listing: boolean;
+  completedOnce: boolean;
+  error: { message: string; at: number } | null;
+  listedAt: number | null;
+}
 
 export interface IInitialStateType {
   path: string | null;
@@ -49,8 +65,9 @@ export interface IInitialStateType {
       // overlap (branchListMiddleware refetches with force:true, bypassing
       // in-flight dedup); correlated by repositoryId alone, the older stream's
       // END would prune against the newer one's part-filled
-      // lastFetchedBranchesIds and delete branches not yet re-sent. Latest
-      // BEGIN takes ownership; events from any other stream are dropped.
+      // lastFetchedBranchesIds and delete branches not yet re-sent. The latest
+      // started request takes ownership (loreBranchListStarted), not the latest
+      // BEGIN, which an older stream can deliver late; other streams are dropped.
       branchListCommandIds?: { local?: string; remote?: string };
       // commandId of the stream still delivering each location — set on BEGIN,
       // cleared on its END or its own settlement. The list is never settled
@@ -60,7 +77,19 @@ export interface IInitialStateType {
       // A stream's events can land after its thunk settled (a graceful cancel
       // keeps streaming; the invoke reply can beat BEGIN), so events from any
       // other command are dropped. Session-only (see selectPersistableState).
-      pendingBranchListCommandIds?: Record<string, true>;
+      pendingBranchListCommandIds?: Record<string, BranchListLocation>;
+      // Per-location listing progress. Session-only: a rehydrated repo has none
+      // and counts as never listed (see selectPersistableState).
+      listStatus?: Record<BranchListLocation, BranchListStatus>;
+      // Branch id -> when the app added it to `remote` itself (push).
+      // Session-only; see REMOTE_GRACE_MS.
+      recentRemoteIds?: Record<string, number>;
+      // Branch id -> when the app archived it; archiving deletes it on the server,
+      // so lagging remote listings that still return it are ignored. Session-only.
+      recentlyArchivedRemoteIds?: Record<string, number>;
+      // A complete list was saved from an earlier session, so its remote half is the
+      // last good one and consumers needn't wait for a fresh listing. Session-only.
+      savedRemoteListIsBaseline?: boolean;
     };
   };
   selectedBranchId: string | null;
@@ -127,10 +156,55 @@ type BranchListRepoState = IInitialStateType["list"][string];
 // preloaded or rehydrated state), so there is nothing to judge the event by.
 function isFromPendingBranchList(
   repo: BranchListRepoState | undefined,
-  commandId: string
+  commandId: string,
+  eventLocation: BranchListLocation
 ): boolean {
   const pending = repo?.pendingBranchListCommandIds;
-  return !pending || pending[commandId] === true;
+  if (!pending) return true;
+  if (!Object.hasOwn(pending, commandId)) return false;
+  // A request scoped to one location must not fold the other's events; an
+  // unscoped one (split off, or a pending entry without a location) takes both.
+  const scope = pending[commandId];
+  return !BRANCH_LIST_SPLIT_ENABLED || !scope || scope === eventLocation;
+}
+
+function newBranchListStatus(): BranchListStatus {
+  return { listing: false, completedOnce: false, error: null, listedAt: null };
+}
+
+function statusOf(
+  repo: BranchListRepoState,
+  loc: BranchListLocation
+): BranchListStatus {
+  if (!repo.listStatus && repo.hasCompletedBranchList) {
+    repo.savedRemoteListIsBaseline = true;
+  }
+  repo.listStatus ??= {
+    local: newBranchListStatus(),
+    remote: newBranchListStatus(),
+  };
+  return repo.listStatus[loc];
+}
+
+function markRecentRemote(repo: BranchListRepoState, id: string) {
+  repo.recentRemoteIds ??= Object.create(null) as Record<string, number>;
+  repo.recentRemoteIds[id] = Date.now();
+}
+
+function copyToRemote(
+  repo: BranchListRepoState,
+  entry: LoreBranchListEntryEventData
+) {
+  repo.remote[entry.id] = { ...entry, location: LoreBranchLocation.REMOTE };
+  markRecentRemote(repo, entry.id);
+  // A re-push after archive + restore must not stay hidden by the archive.
+  delete repo.recentlyArchivedRemoteIds?.[entry.id];
+}
+
+function toBranchListLocation(
+  location: LoreBranchLocation
+): BranchListLocation {
+  return location === LoreBranchLocation.LOCAL ? "local" : "remote";
 }
 
 function hasBranchNamed(
@@ -188,11 +262,20 @@ const branchesSlice = createSlice({
     ) => {
       const { commandId, event, metadata } = action.payload;
       if (!event) return;
+      const loc = toBranchListLocation(event.data.location);
       if (
-        !isFromPendingBranchList(state.list[metadata.repositoryId], commandId)
+        !isFromPendingBranchList(
+          state.list[metadata.repositoryId],
+          commandId,
+          loc
+        )
       ) {
         return;
       }
+
+      const owner =
+        state.list[metadata.repositoryId]?.branchListCommandIds?.[loc];
+      if (owner && owner !== commandId) return;
 
       const repo =
         state.list[metadata.repositoryId] ??
@@ -202,16 +285,7 @@ const branchesSlice = createSlice({
           isListingBranches: false,
         });
 
-      const loc =
-        event.data.location === LoreBranchLocation.LOCAL ? "local" : "remote";
-
-      // Latest BEGIN owns this location, so an older overlapping stream stops
-      // contributing to the accumulator this one is about to fill. Out-of-order
-      // BEGINs leave the older stream owning; safe because END prunes only its
-      // own stream's accumulator. The residual is an owner cancelled before its
-      // END (closing or switching repository cancels branchList) — the other
-      // stream's entries and END are dropped and the list stays unrefreshed
-      // until the next trigger.
+      // Normally claimed by loreBranchListStarted; this covers streams it never saw.
       repo.branchListCommandIds ??= {};
       repo.branchListCommandIds[loc] = commandId;
 
@@ -219,7 +293,8 @@ const branchesSlice = createSlice({
       repo.activeBranchListCommandIds[loc] = commandId;
       // A cache-served settlement can land between a forced dispatch's pending
       // and this BEGIN, finding nothing active and opening the gate.
-      repo.isListingBranches = true;
+      statusOf(repo, loc).listing = true;
+      if (loc === "local") repo.isListingBranches = true;
 
       repo.lastFetchedBranchesIds ??= { local: [], remote: [] };
       repo.lastFetchedBranchesIds[loc] = [];
@@ -244,16 +319,13 @@ const branchesSlice = createSlice({
         >
       ) => {
         const { commandId, events, metadata } = action.payload;
+        const now = Date.now();
         // Tombstones surface only via repository.archivedBranches(), never the
         // live slice or the visualizer shim. Filtered before the repo entry is
         // materialized so an all-archived batch leaves the slice untouched.
         const live = events?.filter((event) => !event.data.archived) ?? [];
         if (live.length === 0) return;
-        if (
-          !isFromPendingBranchList(state.list[metadata.repositoryId], commandId)
-        ) {
-          return;
-        }
+        const pendingRepo = state.list[metadata.repositoryId];
 
         const branchesList =
           state.list[metadata.repositoryId] ??
@@ -275,19 +347,27 @@ const branchesSlice = createSlice({
         }
 
         for (const event of live) {
-          const loc =
-            event.data.location === LoreBranchLocation.LOCAL
-              ? "local"
-              : "remote";
+          const loc = toBranchListLocation(event.data.location);
+          if (!isFromPendingBranchList(pendingRepo, commandId, loc)) continue;
 
           // Checked per event, not per batch: a stream can carry both locations
           // and may own one of them while a newer stream owns the other. An
-          // unset owner means no BEGIN was seen for this location, so accept
+          // unset owner means no stream started or began here, so accept
           // rather than silently dropping the only stream there is.
           const owner = branchesList.branchListCommandIds?.[loc];
           if (owner && owner !== commandId) continue;
 
           const branchId = event.data.id;
+
+          const archivedAt =
+            loc === "remote"
+              ? branchesList.recentlyArchivedRemoteIds?.[branchId]
+              : undefined;
+          const isArchivedStale =
+            archivedAt !== undefined && now - archivedAt < REMOTE_GRACE_MS;
+          if (archivedAt !== undefined && !isArchivedStale) {
+            delete branchesList.recentlyArchivedRemoteIds?.[branchId];
+          }
 
           // Keep an unchanged entry's object: assigning an equal copy would
           // give the location map a new identity, and every branch selector
@@ -297,7 +377,10 @@ const branchesSlice = createSlice({
           const previous = (
             isDraft(locationMap) ? original(locationMap) : locationMap
           )?.[branchId];
-          if (!previous || !isEqual(previous, event.data)) {
+          if (
+            !isArchivedStale &&
+            (!previous || !isEqual(previous, event.data))
+          ) {
             branchesList[loc][branchId] = event.data;
           }
           const seenKey = `${loc}:${branchId}`;
@@ -308,52 +391,93 @@ const branchesSlice = createSlice({
         }
       },
     },
-    loreBranchListEnd: (
-      state,
-      action: PayloadAction<
-        CorrelatedEvent<
+    loreBranchListEnd: {
+      // `now` rides in meta so the grace-window prune is testable.
+      prepare: (
+        payload: CorrelatedEvent<
           LoreEventTagLoreEventMap[LoreEventTag.BRANCH_LIST_END],
           BranchListMetadata
+        >,
+        now: number = Date.now()
+      ) => ({ payload, meta: { now } }),
+      reducer: (
+        state,
+        action: PayloadAction<
+          CorrelatedEvent<
+            LoreEventTagLoreEventMap[LoreEventTag.BRANCH_LIST_END],
+            BranchListMetadata
+          >,
+          string,
+          { now: number }
         >
-      >
-    ) => {
-      const { commandId, event, metadata } = action.payload;
-      if (!event) return;
+      ) => {
+        const { commandId, event, metadata } = action.payload;
+        if (!event) return;
 
-      const branchesList = state.list[metadata.repositoryId];
-      if (!branchesList || !branchesList.lastFetchedBranchesIds) {
-        return;
-      }
-      if (!isFromPendingBranchList(branchesList, commandId)) return;
-
-      const loc =
-        event.data.location === LoreBranchLocation.LOCAL ? "local" : "remote";
-
-      // The destructive step: pruning against another stream's part-filled
-      // accumulator is what deletes branches wholesale. A superseded stream's
-      // END is dropped; the owner's own END still prunes.
-      const owner = branchesList.branchListCommandIds?.[loc];
-      if (owner && owner !== commandId) return;
-
-      if (branchesList.activeBranchListCommandIds?.[loc] === commandId) {
-        delete branchesList.activeBranchListCommandIds[loc];
-      }
-
-      // Indexed once, not scanned per branch — the same quadratic as the entry
-      // reducer, over every known branch.
-      const fetched: Record<string, true> = Object.create(null);
-      for (const id of branchesList.lastFetchedBranchesIds[loc] || []) {
-        fetched[id] = true;
-      }
-
-      // Remove branches not fetched this round
-      Object.keys(branchesList[loc]).forEach((id) => {
-        if (!fetched[id]) {
-          delete branchesList[loc][id];
+        const branchesList = state.list[metadata.repositoryId];
+        if (!branchesList || !branchesList.lastFetchedBranchesIds) {
+          return;
         }
-      });
+        const loc = toBranchListLocation(event.data.location);
+        if (!isFromPendingBranchList(branchesList, commandId, loc)) return;
 
-      return state;
+        // Only the owner's END prunes: pruning against another stream's part-filled
+        // accumulator would delete branches wholesale.
+        const owner = branchesList.branchListCommandIds?.[loc];
+        if (owner && owner !== commandId) return;
+
+        if (branchesList.activeBranchListCommandIds?.[loc] === commandId) {
+          delete branchesList.activeBranchListCommandIds[loc];
+        }
+
+        const status = statusOf(branchesList, loc);
+        status.completedOnce = true;
+        status.listedAt = action.meta.now;
+        status.error = null;
+
+        // Indexed once, not scanned per branch — the same quadratic as the entry
+        // reducer, over every known branch.
+        const fetched: Record<string, true> = Object.create(null);
+        for (const id of branchesList.lastFetchedBranchesIds[loc] || []) {
+          fetched[id] = true;
+        }
+
+        const recent =
+          loc === "remote" ? branchesList.recentRemoteIds : undefined;
+        if (recent) {
+          for (const id of Object.keys(recent)) {
+            if (fetched[id]) delete recent[id];
+          }
+        }
+
+        const archived =
+          loc === "remote" ? branchesList.recentlyArchivedRemoteIds : undefined;
+        if (archived) {
+          for (const id of Object.keys(archived)) {
+            if (
+              !fetched[id] ||
+              action.meta.now - archived[id] >= REMOTE_GRACE_MS
+            )
+              delete archived[id];
+          }
+        }
+
+        // Remove branches not fetched this round
+        Object.keys(branchesList[loc]).forEach((id) => {
+          if (fetched[id]) return;
+          const addedAt = recent?.[id];
+          if (
+            addedAt !== undefined &&
+            action.meta.now - addedAt < REMOTE_GRACE_MS
+          ) {
+            return;
+          }
+          if (recent) delete recent[id];
+          delete branchesList[loc][id];
+        });
+
+        return state;
+      },
     },
     setSwitchingBranch: (state, action: PayloadAction<boolean>) => {
       state.isSwitchingBranch = action.payload;
@@ -380,18 +504,35 @@ const branchesSlice = createSlice({
       delete state.list[action.payload.repositoryId];
       delete state.archivingBranches?.[action.payload.repositoryId];
     });
+    builder.addCase(loreBranchListStarted, (state, action) => {
+      const { repositoryId, location, commandId } = action.payload;
+      const repo = state.list[repositoryId];
+      if (!repo) return;
+      repo.branchListCommandIds ??= {};
+      repo.activeBranchListCommandIds ??= {};
+      // Also marked active, so a superseded stream's settle can't open the gate
+      // before this one's BEGIN.
+      for (const loc of location
+        ? [location]
+        : (["local", "remote"] as const)) {
+        repo.branchListCommandIds[loc] = commandId;
+        repo.activeBranchListCommandIds[loc] = commandId;
+      }
+    });
     builder.addMatcher(loreBranchList.pending.match, (state, action) => {
       const { repositoryId } = action.meta.arg;
+      const loc = action.meta.arg.location ?? "local";
       state.list[repositoryId] ??= {
         local: {},
         remote: {},
-        isListingBranches: true,
+        isListingBranches: false,
       };
-      state.list[repositoryId].isListingBranches = true;
-      state.list[repositoryId].pendingBranchListCommandIds ??= {};
-      state.list[repositoryId].pendingBranchListCommandIds[
-        action.meta.requestId
-      ] = true;
+      const repo = state.list[repositoryId];
+      statusOf(repo, loc).listing = true;
+      if (loc === "local") repo.isListingBranches = true;
+      repo.pendingBranchListCommandIds ??= {};
+      repo.pendingBranchListCommandIds[action.meta.requestId] =
+        action.meta.arg.location;
 
       // Any list started after the archive succeeded reads the post-archive
       // set; the first one claims the hidden entry and releases it on settle.
@@ -427,16 +568,26 @@ const branchesSlice = createSlice({
         // the only retirement path for an AbortError, which never emits END.
         const active = branchesList.activeBranchListCommandIds;
         if (active) {
-          for (const loc of ["local", "remote"] as const) {
-            if (active[loc] === action.meta.requestId) delete active[loc];
+          for (const owned of ["local", "remote"] as const) {
+            if (active[owned] !== action.meta.requestId) continue;
+            delete active[owned];
+            // A combined stream (split off) owns both locations, so its
+            // settlement must clear the sibling's flag too.
+            statusOf(branchesList, owned).listing = false;
+            if (owned === "local") branchesList.isListingBranches = false;
           }
         }
 
-        // Gate invariant: settled only when nothing is streaming into the
-        // list; a joiner or cache hit ran no stream of its own.
-        if (active?.local || active?.remote) return;
-
-        branchesList.isListingBranches = false;
+        // Judged per location, so a remote request settling before the local
+        // stream's BEGIN can't open the local gate.
+        const loc = action.meta.arg.location ?? "local";
+        const status = statusOf(branchesList, loc);
+        if (active?.[loc]) return;
+        status.listing = false;
+        if (loc === "local") branchesList.isListingBranches = false;
+        // The remote request returns at once with the split off; the combined
+        // local stream's END is what records remote data.
+        if (!BRANCH_LIST_SPLIT_ENABLED && loc === "remote") return;
         // A cancelled stream's list is partial; opening the gate on it is the
         // same bad baseline. The next trigger refetches.
         if (
@@ -445,9 +596,18 @@ const branchesSlice = createSlice({
         ) {
           return;
         }
+        status.completedOnce = true;
+        // Only a rejection sets the error; only the owning stream's END clears it, since
+        // a cache hit or joined run streamed nothing and can't vouch for a recovery.
+        if (loreBranchList.rejected.match(action)) {
+          status.error = {
+            message: action.error?.message ?? "",
+            at: Date.now(),
+          };
+        }
         // A genuine failure still releases waiters rather than leaving
         // consumers gated on "not loaded yet" forever.
-        branchesList.hasCompletedBranchList = true;
+        if (loc === "local") branchesList.hasCompletedBranchList = true;
       }
     );
     builder.addMatcher(
@@ -571,11 +731,16 @@ const branchesSlice = createSlice({
       state.selectedBranchId = state._previousSelectedBranchId;
       state.pendingSwitch = null;
     });
-    builder.addMatcher(loreBranchCreate.fulfilled.match, (state) => {
+    builder.addMatcher(loreBranchCreate.fulfilled.match, (state, action) => {
       // Creating off a base branch switches to the base first, arming the pin;
       // the create then checks out the new branch, so the next read reports a
       // branch the pin can't know about. Retire it rather than drop that read.
       state.pendingSwitch = null;
+      // A create with an explicit id is a restore: the archive no longer applies.
+      const { repositoryId, id } = action.meta.arg;
+      if (id) {
+        delete state.list[repositoryId]?.recentlyArchivedRemoteIds?.[id];
+      }
     });
     builder.addMatcher(loreBranchMerge.pending.match, (state, action) => {
       // Store the source branch name for conflict resolution display
@@ -608,12 +773,7 @@ const branchesSlice = createSlice({
         ? Object.values(repo.local).find((b) => b.name === branchName)
         : repo.local[state.selectedBranchId ?? ""];
 
-      if (localBranch) {
-        repo.remote[localBranch.id] = {
-          ...localBranch,
-          location: LoreBranchLocation.REMOTE,
-        };
-      }
+      if (localBranch) copyToRemote(repo, localBranch);
     });
     builder.addMatcher(loreBranchPush.rejected.match, (state) => {
       state.isPushingBranch = false;
@@ -630,6 +790,18 @@ const branchesSlice = createSlice({
     });
     builder.addMatcher(loreBranchArchive.fulfilled.match, (state, action) => {
       const { repositoryId, branch } = action.meta.arg;
+      const repo = state.list[repositoryId];
+      const remoteEntry =
+        repo && Object.values(repo.remote).find((b) => b.name === branch);
+      if (repo && remoteEntry) {
+        delete repo.remote[remoteEntry.id];
+        repo.recentlyArchivedRemoteIds ??= Object.create(null) as Record<
+          string,
+          number
+        >;
+        repo.recentlyArchivedRemoteIds[remoteEntry.id] = Date.now();
+      }
+
       const entry = state.archivingBranches?.[repositoryId]?.[branch];
       if (entry?.requestId !== action.meta.requestId) return;
       entry.status = "archived";

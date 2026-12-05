@@ -89,13 +89,14 @@ const makeStore = () => {
       }).concat(recorder, backgroundProcessesMiddleware),
   });
 
-  // The invoke runs under the first dispatch's commandId; a coalesced second
-  // dispatch settles off that same call.
-  const branchListRequestId = () =>
-    dispatched.find((action) => action.type === "lore/branchList/pending")?.meta
-      ?.requestId ?? "";
+  // Each location runs its own invoke under its own commandId; a coalesced
+  // second dispatch settles off the first one's call.
+  const branchListRequestIds = () =>
+    dispatched
+      .filter((action) => action.type === "lore/branchList/pending")
+      .map((action) => action.meta?.requestId ?? "");
 
-  return { store, branchListRequestId };
+  return { store, branchListRequestIds };
 };
 
 // Holds the invoke open until the test settles it, so "in flight" is a state
@@ -128,7 +129,7 @@ const complete = (status: number): LoreEvent =>
 // The branch list settles on its stream's COMPLETE, not on the invoke reply.
 const settleFetch = async (
   api: ReturnType<typeof mockLoreInvoke>,
-  commandId: string
+  commandIds: string[]
 ) => {
   // loreQueue starts the invoke in a microtask, and only then does it subscribe
   // to its commandId — events delivered before that reach nobody.
@@ -137,7 +138,9 @@ const settleFetch = async (
   });
 
   await act(async () => {
-    api.deliver({ commandId, events: [complete(0)] });
+    for (const commandId of commandIds) {
+      api.deliver({ commandId, events: [complete(0)] });
+    }
     api.settle({ status: 0 });
   });
 };
@@ -168,7 +171,7 @@ afterEach(() => {
 describe("BranchSwitcherConnected loading indicator", () => {
   it("shows the fetching-branches process while the branch list loads, like the Branches tab", async () => {
     const api = mockLoreInvoke();
-    const { store, branchListRequestId } = makeStore();
+    const { store, branchListRequestIds } = makeStore();
     act(() => {
       store.dispatch(statusRead("repo-branch-switcher"));
     });
@@ -184,7 +187,7 @@ describe("BranchSwitcherConnected loading indicator", () => {
       fetchingProcesses(store.getState().backgroundProcesses.processes)
     ).toHaveLength(1);
 
-    await settleFetch(api, branchListRequestId());
+    await settleFetch(api, branchListRequestIds());
 
     expect(store.getState().backgroundProcesses.processes).toEqual([]);
   });
@@ -195,7 +198,7 @@ describe("BranchSwitcherConnected loading indicator", () => {
   // collapse the toast rendered two identical rows for the length of the fetch.
   it("shows one row when the Branches tab fetches the same list in the same tick", async () => {
     const api = mockLoreInvoke();
-    const { store, branchListRequestId } = makeStore();
+    const { store, branchListRequestIds } = makeStore();
     const repositoryId = "repo-branch-switcher-duplicate";
     act(() => {
       store.dispatch(statusRead(repositoryId));
@@ -212,6 +215,15 @@ describe("BranchSwitcherConnected loading indicator", () => {
         loreBranchList({
           repositoryId,
           path: REPO_PATH,
+          location: "local",
+          showProgress: true,
+        })
+      );
+      store.dispatch(
+        loreBranchList({
+          repositoryId,
+          path: REPO_PATH,
+          location: "remote",
           showProgress: true,
         })
       );
@@ -223,7 +235,7 @@ describe("BranchSwitcherConnected loading indicator", () => {
 
     // Both dispatches settle off the one coalesced call, and the shared row
     // goes away once the last of them has released it.
-    await settleFetch(api, branchListRequestId());
+    await settleFetch(api, branchListRequestIds());
 
     expect(store.getState().backgroundProcesses.processes).toEqual([]);
   });

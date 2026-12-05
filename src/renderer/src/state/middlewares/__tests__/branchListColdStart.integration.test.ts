@@ -33,6 +33,7 @@ import type { RootState } from "../../store";
 vi.mock("../../actions/loreBranchList", async (importOriginal) => {
   const actual = await importOriginal<typeof LoreBranchListModule>();
   return {
+    ...actual,
     loreBranchList: Object.assign(
       vi.fn((arg) => ({ type: "lore/branchList/mock", arg })),
       actual.loreBranchList
@@ -148,6 +149,13 @@ describe("branch list cold start (wired)", () => {
       path: REPO_PATH,
       force: true,
       background: true,
+      location: "local",
+    });
+    expect(loreBranchList).toHaveBeenCalledWith({
+      repositoryId: REPO_ID,
+      path: REPO_PATH,
+      force: false,
+      location: "remote",
     });
   });
 

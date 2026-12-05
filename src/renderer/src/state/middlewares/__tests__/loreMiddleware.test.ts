@@ -167,6 +167,8 @@ describe("loreMiddleware batched fold", () => {
       tagged(LoreEventTag.COMPLETE, { status: 0 }),
     ];
 
+    // END stamps listedAt with the wall clock; pin it so runs compare equal.
+    vi.spyOn(Date, "now").mockReturnValue(1_700_000_000_000);
     const reduceThrough = (deliver: (emitOne: typeof emit) => void) => {
       const store = configureStore({
         reducer: { branches: branchesReducer, revisions: revisionsReducer },
@@ -186,6 +188,7 @@ describe("loreMiddleware batched fold", () => {
       for (const event of stream) emitOne([event]);
     });
 
+    vi.mocked(Date.now).mockRestore();
     expect(batched).toEqual(singly);
     expect(
       Object.keys(

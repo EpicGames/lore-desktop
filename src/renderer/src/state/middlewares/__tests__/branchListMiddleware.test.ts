@@ -41,6 +41,7 @@ import type { MiddlewareAPI } from "@reduxjs/toolkit";
 vi.mock("../../actions/loreBranchList", async (importOriginal) => {
   const actual = await importOriginal<typeof LoreBranchListModule>();
   return {
+    ...actual,
     loreBranchList: Object.assign(
       vi.fn((arg) => ({ type: "lore/branchList/mock", arg })),
       actual.loreBranchList
@@ -91,6 +92,7 @@ function makeStoreApi(openRepos: SliceRepository[]) {
       () =>
         ({
           repositories: { list: listOf(...openRepos) },
+          branches: { list: {} },
         }) as unknown as RootState
     ),
     dispatch,
@@ -175,6 +177,13 @@ describe("branchListMiddleware", () => {
       path: "/repo",
       force: true,
       background: true,
+      location: "local",
+    });
+    expect(loreBranchList).toHaveBeenCalledWith({
+      repositoryId: "repo-1",
+      path: "/repo",
+      force: false,
+      location: "remote",
     });
   });
 
@@ -212,6 +221,13 @@ describe("branchListMiddleware", () => {
       path: "/repo",
       force: true,
       background: true,
+      location: "local",
+    });
+    expect(loreBranchList).toHaveBeenCalledWith({
+      repositoryId: "repo-1",
+      path: "/repo",
+      force: false,
+      location: "remote",
     });
   });
 
@@ -239,6 +255,13 @@ describe("branchListMiddleware", () => {
       path: "/other-repo",
       force: true,
       background: true,
+      location: "local",
+    });
+    expect(loreBranchList).toHaveBeenCalledWith({
+      repositoryId: "repo-2",
+      path: "/other-repo",
+      force: false,
+      location: "remote",
     });
   });
 
@@ -269,6 +292,13 @@ describe("branchListMiddleware", () => {
       path: "/repo",
       force: true,
       background: true,
+      location: "local",
+    });
+    expect(loreBranchList).toHaveBeenCalledWith({
+      repositoryId: "repo-1",
+      path: "/repo",
+      force: false,
+      location: "remote",
     });
   });
 
@@ -311,7 +341,72 @@ describe("branchListMiddleware", () => {
       path: "/other-repo",
       force: true,
       background: true,
+      location: "local",
     });
+    expect(loreBranchList).toHaveBeenCalledWith({
+      repositoryId: "repo-2",
+      path: "/other-repo",
+      force: false,
+      location: "remote",
+    });
+  });
+
+  it("sync forces both", () => {
+    const { storeApi } = makeStoreApi([repoOne]);
+    vi.mocked(lastLoadedRepositorySelector).mockReturnValue(
+      repoOne as unknown as ReturnType<typeof lastLoadedRepositorySelector>
+    );
+
+    branchListMiddleware(storeApi)(vi.fn())(
+      loreRevisionSync.fulfilled(undefined as never, "req-s", {
+        path: "/repo",
+      } as never)
+    );
+
+    expect(loreBranchList).toHaveBeenCalledWith(
+      expect.objectContaining({ location: "local", force: true })
+    );
+    expect(loreBranchList).toHaveBeenCalledWith(
+      expect.objectContaining({ location: "remote", force: true })
+    );
+  });
+
+  it("first load lists remote throttled", () => {
+    const { storeApi } = makeStoreApi([repoOne]);
+    vi.mocked(lastLoadedRepositorySelector).mockReturnValue(
+      repoOne as unknown as ReturnType<typeof lastLoadedRepositorySelector>
+    );
+
+    branchListMiddleware(storeApi)(vi.fn())(
+      loadRepositoryFulfilled(repoOne, "req-first")
+    );
+
+    expect(loreBranchList).toHaveBeenCalledWith(
+      expect.objectContaining({ location: "local", force: true })
+    );
+    expect(loreBranchList).toHaveBeenCalledWith(
+      expect.objectContaining({ location: "remote", force: false })
+    );
+  });
+
+  it("commit refreshes local only", () => {
+    const { storeApi } = makeStoreApi([repoOne]);
+    vi.mocked(lastLoadedRepositorySelector).mockReturnValue(
+      repoOne as unknown as ReturnType<typeof lastLoadedRepositorySelector>
+    );
+
+    branchListMiddleware(storeApi)(vi.fn())(
+      loreRevisionCommit.fulfilled(undefined as never, "req-c", {
+        repositoryId: "repo-1",
+      } as never)
+    );
+
+    expect(loreBranchList).toHaveBeenCalledWith(
+      expect.objectContaining({ location: "local", force: true })
+    );
+    expect(loreBranchList).not.toHaveBeenCalledWith(
+      expect.objectContaining({ location: "remote" })
+    );
   });
 
   it("refreshes the branch list after a sync", () => {
@@ -332,6 +427,13 @@ describe("branchListMiddleware", () => {
       path: "/repo",
       force: true,
       background: true,
+      location: "local",
+    });
+    expect(loreBranchList).toHaveBeenCalledWith({
+      repositoryId: "repo-1",
+      path: "/repo",
+      force: true,
+      location: "remote",
     });
   });
 
@@ -356,7 +458,11 @@ describe("branchListMiddleware", () => {
       path: "/repo",
       force: true,
       background: true,
+      location: "local",
     });
+    expect(loreBranchList).not.toHaveBeenCalledWith(
+      expect.objectContaining({ location: "remote" })
+    );
   });
 
   // Scan order would hit the stale Missing entry listed first; main refuses
@@ -386,7 +492,11 @@ describe("branchListMiddleware", () => {
       path: "/repo",
       force: true,
       background: true,
+      location: "local",
     });
+    expect(loreBranchList).not.toHaveBeenCalledWith(
+      expect.objectContaining({ location: "remote" })
+    );
   });
 
   it("does not refresh after a failed commit", () => {
@@ -415,7 +525,7 @@ describe("branchListMiddleware", () => {
     );
 
     branchListMiddleware(storeApi)(next)(
-      loreBranchCreate.fulfilled(undefined as never, "req-4", {
+      loreBranchCreate.fulfilled(undefined, "req-4", {
         path: "/repo",
       } as never)
     );
@@ -425,7 +535,11 @@ describe("branchListMiddleware", () => {
       path: "/repo",
       force: true,
       background: true,
+      location: "local",
     });
+    expect(loreBranchList).not.toHaveBeenCalledWith(
+      expect.objectContaining({ location: "remote" })
+    );
   });
 
   it("refreshes the branch list on a rejected branch create", () => {
@@ -447,7 +561,11 @@ describe("branchListMiddleware", () => {
       path: "/repo",
       force: true,
       background: true,
+      location: "local",
     });
+    expect(loreBranchList).not.toHaveBeenCalledWith(
+      expect.objectContaining({ location: "remote" })
+    );
   });
 
   // An in-flight create outlives a repo switch, so the refresh has to follow
@@ -456,7 +574,7 @@ describe("branchListMiddleware", () => {
     [
       "fulfilled",
       () =>
-        loreBranchCreate.fulfilled(undefined as never, "req-6", {
+        loreBranchCreate.fulfilled(undefined, "req-6", {
           repositoryId: "repo-1",
           repositoryPath: "/repo",
         } as never),
@@ -486,7 +604,11 @@ describe("branchListMiddleware", () => {
         path: "/repo",
         force: true,
         background: true,
+        location: "local",
       });
+      expect(loreBranchList).not.toHaveBeenCalledWith(
+        expect.objectContaining({ location: "remote" })
+      );
     }
   );
 
@@ -514,9 +636,45 @@ describe("branchListMiddleware", () => {
       path: "/repo",
       force: true,
       background: true,
+      location: "local",
     });
+    expect(loreBranchList).not.toHaveBeenCalledWith(
+      expect.objectContaining({ location: "remote" })
+    );
     // The old direct dispatch is gone; archived refresh comes from shrinkage.
     expect(loreBranchListArchived).not.toHaveBeenCalled();
+  });
+
+  it("reloads the archived list after archiving a branch that is only on the server", () => {
+    const { storeApi } = makeStoreApi([repoOne]);
+    vi.mocked(storeApi.getState).mockReturnValue({
+      repositories: { list: listOf(repoOne) },
+      branches: {
+        list: {
+          "repo-1": {
+            local: { "b-main": { name: "main" } },
+            remote: { "b-srv": { name: "server-only" } },
+          },
+        },
+      },
+    } as unknown as RootState);
+    vi.mocked(lastLoadedRepositorySelector).mockReturnValue(
+      repoOne as unknown as ReturnType<typeof lastLoadedRepositorySelector>
+    );
+
+    branchListMiddleware(storeApi)(vi.fn())(
+      loreBranchArchive.fulfilled(undefined as never, "req-archive", {
+        repositoryPath: "/repo",
+        branch: "server-only",
+        repositoryId: "repo-1",
+      })
+    );
+
+    expect(loreBranchListArchived).toHaveBeenCalledWith({
+      repositoryId: "repo-1",
+      path: "/repo",
+      force: true,
+    });
   });
 
   describe("archived branch shrinkage detection", () => {
@@ -642,6 +800,83 @@ describe("branchListMiddleware", () => {
         path: "/repo",
         force: true,
       });
+    });
+
+    it("shrink check compares only the location whose END arrived", () => {
+      const base = {
+        path: null,
+        selectedBranchId: null,
+        _previousSelectedBranchId: null,
+      } as unknown as IInitialStateType;
+      const before = {
+        ...base,
+        list: {
+          "repo-1": {
+            local: { "b-local-only": {} as never },
+            remote: { "b-remote": {} as never },
+            isListingBranches: false,
+            lastFetchedBranchesIds: { local: [], remote: ["b-remote"] },
+          },
+        },
+      } as IInitialStateType;
+      const after = {
+        ...base,
+        list: {
+          "repo-1": {
+            local: { "b-local-only": {} as never },
+            remote: {},
+            isListingBranches: false,
+            lastFetchedBranchesIds: { local: [], remote: ["b-remote"] },
+          },
+        },
+      } as IInitialStateType;
+      const { storeApi, next } = makeStoreApiWithBranchDiff(
+        [repoOne],
+        before,
+        after
+      );
+      vi.mocked(lastLoadedRepositorySelector).mockReturnValue(
+        repoOne as unknown as ReturnType<typeof lastLoadedRepositorySelector>
+      );
+
+      branchListMiddleware(storeApi)(next)(
+        makeBranchListEndAction("repo-1", LoreBranchLocation.LOCAL)
+      );
+
+      expect(loreBranchListArchived).not.toHaveBeenCalled();
+    });
+
+    it("a remote END that dropped a remote branch refreshes tombstones", () => {
+      const base = {
+        path: null,
+        selectedBranchId: null,
+        _previousSelectedBranchId: null,
+      } as unknown as IInitialStateType;
+      const repoState = (remote: Record<string, never>) => ({
+        ...base,
+        list: {
+          "repo-1": {
+            local: { "b-local": {} as never },
+            remote,
+            isListingBranches: false,
+            lastFetchedBranchesIds: { local: ["b-local"], remote: [] },
+          },
+        },
+      });
+      const { storeApi, next } = makeStoreApiWithBranchDiff(
+        [repoOne],
+        repoState({ "b-remote": {} as never }) as IInitialStateType,
+        repoState({}) as IInitialStateType
+      );
+      vi.mocked(lastLoadedRepositorySelector).mockReturnValue(
+        repoOne as unknown as ReturnType<typeof lastLoadedRepositorySelector>
+      );
+
+      branchListMiddleware(storeApi)(next)(
+        makeBranchListEndAction("repo-1", LoreBranchLocation.REMOTE)
+      );
+
+      expect(loreBranchListArchived).toHaveBeenCalledTimes(1);
     });
 
     it("does not dispatch loreBranchListArchived when the live set stays the same or grows", () => {

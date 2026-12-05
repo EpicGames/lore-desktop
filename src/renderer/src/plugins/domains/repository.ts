@@ -4,10 +4,13 @@
 import { LoreBranchLocation, LoreEventTag } from "@lore-vcs/sdk/types/enums";
 import { createSelector } from "@reduxjs/toolkit";
 import { loreBranchCreate } from "@renderer/state/actions/loreBranchCreate";
-import { loreBranchList } from "@renderer/state/actions/loreBranchList";
 import { loreBranchRestore } from "@renderer/state/actions/loreBranchRestore";
 import { loreBranchSwitch } from "@renderer/state/actions/loreBranchSwitch";
 import { loreRevisionHistory } from "@renderer/state/actions/loreRevisionHistory";
+import {
+  branchListRefreshRule,
+  dispatchBranchListRefresh,
+} from "@renderer/state/middlewares/branchListRefreshRules";
 import { archivedBranchesSelector } from "@renderer/state/selectors/archivedBranchesSelector";
 import { currentRevisionSelector } from "@renderer/state/selectors/currentRevisionSelector";
 import { deriveRevisionTitle } from "@renderer/state/selectors/deriveRevisionTitle";
@@ -18,6 +21,8 @@ import {
 import { selectRevisionsForBranch } from "@renderer/state/selectors/lastLoadedRepositoryRevisionsSelector";
 import {
   lastLoadedRepositoryBranchListSelector,
+  lastLoadedRepositoryBranchListStatusSelector,
+  lastLoadedRepositoryIsLocalOnlySelector,
   lastLoadedRepositoryLocalBranchesSelector,
   lastLoadedRepositoryRemoteBranchesSelector,
   lastLoadedRepositorySelector,
@@ -36,6 +41,7 @@ import { ulid } from "ulid";
 
 import { mapBranch } from "../repositoryProjection";
 import {
+  createBranchesUpdatedBinding,
   fileOpenedBinding,
   from,
   repositoryChangedBinding,
@@ -148,6 +154,23 @@ const selectHasCompletedBranchList = createSelector(
   (branchList) => branchList?.hasCompletedBranchList ?? false
 );
 
+// Remote counts as settled after a listing or failure, for local-only repos, or with a
+// saved complete list (the last good one); waiting longer could block the first paint.
+const selectRemoteBranchListSettled = createSelector(
+  [
+    (state: RootState) =>
+      lastLoadedRepositoryBranchListStatusSelector(state, "remote"),
+    (state: RootState) => lastLoadedRepositoryIsLocalOnlySelector(state),
+    lastLoadedRepositoryBranchListSelector,
+  ],
+  (remote, isLocalOnly, branchList) =>
+    Boolean(isLocalOnly) ||
+    remote.completedOnce ||
+    remote.error !== null ||
+    Boolean(branchList?.savedRemoteListIsBaseline) ||
+    Boolean(branchList?.hasCompletedBranchList && !branchList.listStatus)
+);
+
 const selectBranches = createSelector(
   [
     lastLoadedRepositoryBaseBranchesSelector,
@@ -155,6 +178,7 @@ const selectBranches = createSelector(
     lastLoadedRepositoryLocalBranchesSelector,
     lastLoadedRepositoryRemoteBranchesSelector,
     selectHasCompletedBranchList,
+    selectRemoteBranchListSettled,
     (state: RootState) => state.branches.selectedBranchId,
     selectRevisionBranchName,
   ],
@@ -164,13 +188,16 @@ const selectBranches = createSelector(
     local,
     remote,
     hasCompletedBranchList,
+    remoteSettled,
     selectedBranchId,
     revisionBranchName
   ): Branch[] | undefined => {
     // undefined = not loaded yet. A cold cache would otherwise read as an
     // empty repo, and consumers would treat the arriving list as all-new.
     if (!repoId) return undefined;
-    if (!hasCompletedBranchList || !local || !remote) return undefined;
+    if (!hasCompletedBranchList || !remoteSettled || !local || !remote) {
+      return undefined;
+    }
 
     const isCurrentBranch = makeIsCurrentBranch(
       baseBranches,
@@ -423,11 +450,10 @@ export const repository = defineRendererDomain({
         const state = host.getState();
         const repo = getActiveRepo(state);
         if (!repo) return;
-        host.dispatch(
-          loreBranchList({
-            path: repo.repositoryPath,
-            repositoryId: repo.id,
-          })
+        dispatchBranchListRefresh(
+          host.dispatch,
+          repo,
+          branchListRefreshRule("view")
         );
       },
     },
@@ -437,11 +463,10 @@ export const repository = defineRendererDomain({
         const state = host.getState();
         const repo = getActiveRepo(state);
         if (!repo) return;
-        host.dispatch(
-          loreBranchList({
-            path: repo.repositoryPath,
-            repositoryId: repo.id,
-          })
+        dispatchBranchListRefresh(
+          host.dispatch,
+          repo,
+          branchListRefreshRule("view")
         );
       },
     },
@@ -497,10 +522,11 @@ export const repository = defineRendererDomain({
     "repository.opened": repositoryOpenedBinding,
     "repository.changed": repositoryChangedBinding,
     "file.opened": fileOpenedBinding,
-    "branches.updated": from(
-      loreBranchList.fulfilled,
-      () => ({}) as Record<string, never>
-    ),
+    // Streamed listings only (cache hits stay silent), once the data is readable.
+    "branches.updated": createBranchesUpdatedBinding({
+      activeRepositoryId: activeRepoId,
+      isBranchesReadable: (state) => selectBranches(state) !== undefined,
+    }),
     "branch.switched": from(loreBranchSwitch.fulfilled, (a) => ({
       branch: a.meta.arg.branch,
     })),
@@ -653,12 +679,10 @@ export const repository = defineRendererDomain({
     "repository.refreshBranches": async (host: RendererCommandHost) => {
       const repo = getActiveRepo(host.getState());
       if (!repo) return;
-      await host.dispatch(
-        loreBranchList({
-          path: repo.repositoryPath,
-          repositoryId: repo.id,
-          force: true,
-        })
+      await dispatchBranchListRefresh(
+        host.dispatch,
+        repo,
+        branchListRefreshRule("manual")
       );
     },
 

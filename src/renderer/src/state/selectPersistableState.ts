@@ -17,17 +17,18 @@ export const selectPersistableState = (state: RootState) => ({
   },
   auth: state.auth,
   branches: {
-    // The command-id maps point at this session's streams, like scanCommandId
-    // below. A restored owner would defeat the fold's accept-when-unclaimed
-    // fallback; a restored active id would be a stream nothing can retire,
-    // leaving isListingBranches stuck; a restored pending map would drop every
-    // event until the next dispatch.
+    // Session-only: restored stream ids would drop events or leave isListingBranches
+    // stuck, and restored listStatus would claim listings that never ran.
     list: Object.fromEntries(
       Object.entries(state.branches.list).map(([id, repo]) => {
         const {
           branchListCommandIds: _cmd,
           activeBranchListCommandIds: _active,
           pendingBranchListCommandIds: _pending,
+          listStatus: _status,
+          recentRemoteIds: _recent,
+          recentlyArchivedRemoteIds: _archived,
+          savedRemoteListIsBaseline: _baseline,
           ...coreRepo
         } = repo;
         return [id, coreRepo];

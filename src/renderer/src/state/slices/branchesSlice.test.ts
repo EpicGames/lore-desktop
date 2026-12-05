@@ -15,7 +15,10 @@ import reducer, {
 } from "./branchesSlice";
 import { loreBranchArchive } from "../actions/loreBranchArchive";
 import { loreBranchCreate } from "../actions/loreBranchCreate";
-import { loreBranchList } from "../actions/loreBranchList";
+import {
+  loreBranchList,
+  loreBranchListStarted,
+} from "../actions/loreBranchList";
 import { loreBranchMerge } from "../actions/loreBranchMerge";
 import { loreBranchPush } from "../actions/loreBranchPush";
 import { loreBranchSwitch } from "../actions/loreBranchSwitch";
@@ -32,6 +35,10 @@ const repoId = "repo-1";
 const metadata: BranchListMetadata = {
   repositoryId: repoId,
 };
+
+// The queue ran the listing; the latest started one owns the location.
+const started = (commandId: string, location: "local" | "remote" = "local") =>
+  loreBranchListStarted({ repositoryId: repoId, location, commandId });
 
 const branchEntryDefaults = {
   location: LoreBranchLocation.LOCAL,
@@ -243,6 +250,7 @@ describe("branchesSlice", () => {
         type: loreBranchList.pending.type,
         meta: { arg: { repositoryId: repoId }, requestId: commandId },
       });
+      next = reducer(next, started(commandId));
       next = reducer(
         next,
         loreBranchListBegin({
@@ -319,7 +327,10 @@ describe("branchesSlice", () => {
   it("loreBranchList.pending initializes repo entry and sets isListingBranches=true", () => {
     const pendingAction = {
       type: loreBranchList.pending.type,
-      meta: { arg: { repositoryId: repoId }, requestId: "req-1" },
+      meta: {
+        arg: { repositoryId: repoId, location: "local" },
+        requestId: "req-1",
+      },
     };
 
     test(initialState, pendingAction, {
@@ -329,7 +340,21 @@ describe("branchesSlice", () => {
           local: {},
           remote: {},
           isListingBranches: true,
-          pendingBranchListCommandIds: { "req-1": true },
+          pendingBranchListCommandIds: { "req-1": "local" },
+          listStatus: {
+            local: {
+              listing: true,
+              completedOnce: false,
+              error: null,
+              listedAt: null,
+            },
+            remote: {
+              listing: false,
+              completedOnce: false,
+              error: null,
+              listedAt: null,
+            },
+          },
         },
       },
     });
@@ -366,7 +391,7 @@ describe("branchesSlice", () => {
     });
 
     // The gate opens on the settlement that leaves no active stream (the latest
-    // BEGIN per location); hasCompletedBranchList follows it, except after a
+    // started per location); hasCompletedBranchList follows it, except after a
     // cancelled stream whose list is partial.
     describe("stream ownership", () => {
       const beginLocal = (commandId: string) =>
@@ -402,7 +427,9 @@ describe("branchesSlice", () => {
       const contendedState = [
         pendingFor("A"),
         pendingFor("B"),
+        started("A"),
         beginLocal("A"),
+        started("B"),
         beginLocal("B"),
       ].reduce(
         (state, action) =>
@@ -574,6 +601,7 @@ describe("branchesSlice", () => {
       it("a cache hit after a completed stream does not strand isListingBranches", () => {
         const afterOwner = run([
           pending("A"),
+          started("A"),
           begin("A"),
           end("A"),
           fulfilled("A"),
@@ -591,6 +619,7 @@ describe("branchesSlice", () => {
       it("releases the flag when the joiner settles after its owner", () => {
         const settled = run([
           pending("A"),
+          started("A"),
           begin("A"),
           pending("J"),
           end("A"),
@@ -605,6 +634,7 @@ describe("branchesSlice", () => {
       it("releases the flag when the joiner settles before its owner", () => {
         const afterJoiner = run([
           pending("A"),
+          started("A"),
           begin("A"),
           pending("J"),
           end("A"),
@@ -620,10 +650,12 @@ describe("branchesSlice", () => {
       it("keeps the gate closed when a forced stream is still delivering", () => {
         const whileForcedStreams = run([
           pending("A"),
+          started("A"),
           begin("A"),
           pending("J"),
           pending("B"),
           end("A"),
+          started("B"),
           begin("B"),
           fulfilled("A"),
           fulfilled("J"),
@@ -644,6 +676,7 @@ describe("branchesSlice", () => {
       it("closes the gate again when a forced stream begins after a cache hit settled", () => {
         const afterFirstList = run([
           pending("A"),
+          started("A"),
           begin("A"),
           end("A"),
           fulfilled("A"),
@@ -655,7 +688,10 @@ describe("branchesSlice", () => {
         );
         expect(afterCacheHit.list[repoId].isListingBranches).toBe(false);
 
-        const whileForcedStreams = reducer(afterCacheHit, begin("B"));
+        const whileForcedStreams = reducer(
+          reducer(afterCacheHit, started("B")),
+          begin("B")
+        );
         expect(whileForcedStreams.list[repoId].isListingBranches).toBe(true);
 
         const settled = reducer(
@@ -671,6 +707,7 @@ describe("branchesSlice", () => {
       it("a failure before BEGIN releases the flag despite a stale recorded owner", () => {
         const afterFirstList = run([
           pending("A"),
+          started("A"),
           begin("A"),
           end("A"),
           fulfilled("A"),
@@ -840,6 +877,93 @@ describe("branchesSlice", () => {
       expect(state.list[repoId].local.one).toBeTruthy();
     });
 
+    describe("location-scoped requests", () => {
+      const scopedPending = (requestId: string, location: string) => ({
+        type: loreBranchList.pending.type,
+        meta: { arg: { repositoryId: repoId, location }, requestId },
+      });
+
+      it("entries for the other location are dropped", () => {
+        const remoteEntry = loreBranchListEntries({
+          commandId: "A",
+          metadata,
+          events: [
+            event(LoreEventTag.BRANCH_LIST_ENTRY, {
+              id: "r1",
+              name: "r1",
+              isCurrent: false,
+              ...branchEntryDefaults,
+              location: LoreBranchLocation.REMOTE,
+            }),
+          ],
+        });
+        const before = run([
+          scopedPending("A", "local"),
+          begin("A", LoreBranchLocation.LOCAL),
+        ]);
+
+        const state = run(
+          [
+            begin("A", LoreBranchLocation.REMOTE),
+            remoteEntry,
+            end("A", LoreBranchLocation.REMOTE),
+          ],
+          before
+        );
+
+        expect(state.list[repoId].remote).toEqual({});
+        expect(state.list[repoId].activeBranchListCommandIds?.remote).toBe(
+          undefined
+        );
+        expect(state.list[repoId].branchListCommandIds?.remote).toBe(undefined);
+        expect(state.list[repoId].lastFetchedBranchesIds?.remote).toEqual([]);
+      });
+
+      it("a remote request folds remote events and drops local ones", () => {
+        const state = run([
+          scopedPending("B", "remote"),
+          begin("B", LoreBranchLocation.LOCAL),
+          begin("B", LoreBranchLocation.REMOTE),
+        ]);
+
+        expect(state.list[repoId].activeBranchListCommandIds).toEqual({
+          remote: "B",
+        });
+      });
+
+      it("a local request still folds its own location", () => {
+        const state = run([
+          scopedPending("A", "local"),
+          begin("A", LoreBranchLocation.LOCAL),
+          entry("A", "one"),
+          end("A", LoreBranchLocation.LOCAL),
+        ]);
+
+        expect(state.list[repoId].local.one).toBeTruthy();
+      });
+
+      it("a remote request that ran no stream still settles the list", () => {
+        const state = run([
+          scopedPending("R", "remote"),
+          {
+            type: loreBranchList.fulfilled.type,
+            meta: {
+              arg: { repositoryId: repoId, location: "remote" },
+              requestId: "R",
+            },
+          },
+        ]);
+
+        expect(state.list[repoId].listStatus?.remote).toMatchObject({
+          listing: false,
+          completedOnce: true,
+          error: null,
+        });
+        expect(state.list[repoId].listStatus?.local.listing).toBe(false);
+        expect(state.list[repoId].pendingBranchListCommandIds).toEqual({});
+      });
+    });
+
     it("still folds a command that is pending", () => {
       const state = run([
         pending("A"),
@@ -961,16 +1085,18 @@ describe("branchesSlice", () => {
         } as LoreEventTagLoreEventMap[LoreEventTag.BRANCH_LIST_END],
       });
 
-    const fold = (actions: ReturnType<typeof begin>[]) =>
+    const fold = (actions: { type: string }[]) =>
       actions.reduce((state, action) => reducer(state, action), initialState);
 
     it("does not let the superseded stream's END delete what the new one has not re-sent", () => {
       // A finishes mid-flight after B restarted the fold and delivered one of
       // its two branches. Uncorrelated, A's END prunes to just that one.
       const state = fold([
+        started("A"),
         begin("A"),
         entry("A", "one"),
         entry("A", "two"),
+        started("B"),
         begin("B"),
         entry("B", "one"),
         end("A"),
@@ -981,15 +1107,23 @@ describe("branchesSlice", () => {
     });
 
     it("ignores entries from a stream that no longer owns the fold", () => {
-      const state = fold([begin("A"), begin("B"), entry("A", "stale")]);
+      const state = fold([
+        started("A"),
+        begin("A"),
+        started("B"),
+        begin("B"),
+        entry("A", "stale"),
+      ]);
 
       expect(state.list[repoId].local.stale).toBeUndefined();
     });
 
     it("still prunes on the owning stream's own END", () => {
       const state = fold([
+        started("A"),
         begin("A"),
         entry("A", "gone"),
+        started("B"),
         begin("B"),
         entry("B", "kept"),
         end("B"),
@@ -1003,6 +1137,46 @@ describe("branchesSlice", () => {
       const state = fold([entry("A", "only")]);
 
       expect(state.list[repoId].local.only).toBeTruthy();
+    });
+
+    const pendingFor = (requestId: string) => ({
+      type: loreBranchList.pending.type,
+      meta: { arg: { repositoryId: repoId, location: "local" }, requestId },
+    });
+
+    // Forced refreshes (sync, then Reload) both run; the older one's events
+    // can land after the newer one began.
+    it("an older stream's late BEGIN, entries and END do not replace the newer list", () => {
+      const state = fold([
+        pendingFor("A"),
+        pendingFor("B"),
+        started("A"),
+        started("B"),
+        begin("B"),
+        entry("B", "fresh"),
+        begin("A"),
+        entry("A", "stale"),
+        end("A"),
+        end("B"),
+      ]);
+
+      expect(Object.keys(state.list[repoId].local)).toEqual(["fresh"]);
+      expect(state.list[repoId].branchListCommandIds?.local).toBe("B");
+    });
+
+    it("a dispatch the queue never ran does not take ownership", () => {
+      const state = fold([
+        pendingFor("B"),
+        started("B"),
+        begin("B"),
+        pendingFor("C"),
+        { type: loreBranchList.fulfilled.type, meta: pendingFor("C").meta },
+        entry("B", "kept"),
+        end("B"),
+      ]);
+
+      expect(state.list[repoId].local.kept).toBeTruthy();
+      expect(state.list[repoId].branchListCommandIds?.local).toBe("B");
     });
   });
 
@@ -1342,6 +1516,7 @@ describe("branchesSlice", () => {
     it("loreBranchCreate.fulfilled retires a pin left by the base-branch switch", () => {
       const afterCreate = reducer(switchedToBranchA(), {
         type: loreBranchCreate.fulfilled.type,
+        payload: undefined,
         meta: { requestId: "req-2", arg: { repositoryId: repoId } },
       });
       expect(afterCreate.pendingSwitch).toBeNull();

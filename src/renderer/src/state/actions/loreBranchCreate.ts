@@ -35,7 +35,7 @@ export const loreBranchCreate = createAsyncThunk<
     { repositoryPath, branch, baseBranch, id, repositoryId },
     { dispatch, getState }
   ) => {
-    // branchCreate creates the remote branch too; skip it offline for local-only repos.
+    // Local-only repos have no server to reach; run offline.
     const isLocalOnly = repositoryIsLocalOnlySelector(
       getState(),
       repositoryPath

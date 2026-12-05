@@ -1,13 +1,18 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
+import { LoreBranchLocation } from "@lore-vcs/sdk/types/enums";
 import {
-  isAnyOf,
   type Middleware,
   type MiddlewareAPI,
   type UnknownAction,
 } from "@reduxjs/toolkit";
 
+import {
+  branchListRefreshRule,
+  dispatchBranchListRefresh,
+  type BranchListTrigger,
+} from "./branchListRefreshRules";
 import { loreBranchArchive } from "../actions/loreBranchArchive";
 import { loreBranchCreate } from "../actions/loreBranchCreate";
 import { loreBranchList } from "../actions/loreBranchList";
@@ -28,20 +33,30 @@ import {
 } from "../slices/repositoriesSlice";
 
 import type { AppDispatch, RootState } from "../store";
+import type { BranchListLocation } from "@renderer/utils/branchListScope";
 
-// Collect the set of live branch ids (local + remote) for a repository.
-// Returns null when the repository or its lastFetchedBranchesIds is absent,
-// which signals an initial load where no prior baseline exists.
+function isServerOnlyBranch(
+  state: RootState,
+  repositoryId: string,
+  name: string
+): boolean {
+  const repo = state.branches.list[repositoryId];
+  if (!repo) return false;
+  const named = (entries: Record<string, { name: string }>) =>
+    Object.values(entries).some((b) => b.name === name);
+  return named(repo.remote) && !named(repo.local);
+}
+
+// Null when there is no lastFetchedBranchesIds yet: an initial load has no
+// baseline to diff against.
 function liveBranchIds(
   state: RootState,
-  repositoryId: string
+  repositoryId: string,
+  location: BranchListLocation
 ): Set<string> | null {
   const repo = state.branches.list[repositoryId];
   if (!repo || !repo.lastFetchedBranchesIds) return null;
-  const ids = new Set<string>();
-  for (const id of Object.keys(repo.local)) ids.add(id);
-  for (const id of Object.keys(repo.remote)) ids.add(id);
-  return ids;
+  return new Set(Object.keys(repo[location]));
 }
 
 function repositoryById(
@@ -55,6 +70,24 @@ function repositoryById(
   for (const repo of Object.values(state.repositories.list)) {
     if (repo && repo.id === repositoryId) return repo;
   }
+  return null;
+}
+
+function refreshTrigger(
+  action: UnknownAction,
+  ctx: {
+    isFirstLoadThisSession: boolean;
+    isCommit: boolean;
+    createdRepositoryId: string | null;
+  }
+): BranchListTrigger | null {
+  if (ctx.isFirstLoadThisSession) return "firstLoad";
+  if (ctx.createdRepositoryId !== null) return "create";
+  if (ctx.isCommit) return "commit";
+  if (loreBranchArchive.fulfilled.match(action)) return "archive";
+  if (loreBranchMerge.fulfilled.match(action)) return "merge";
+  if (loreBranchPush.fulfilled.match(action)) return "push";
+  if (loreRevisionSync.fulfilled.match(action)) return "sync";
   return null;
 }
 
@@ -84,12 +117,49 @@ export const branchListMiddleware: Middleware = (
     // has no prior baseline (initial load) — no diff is possible or wanted.
     let prevIds: Set<string> | null = null;
     let branchListEndRepoId: string | null = null;
+    // Only the location whose END arrived is compared: the other one was not
+    // re-listed, so its ids can't have shrunk.
+    let endLocation: BranchListLocation = "local";
     if (loreBranchListEnd.match(action)) {
       branchListEndRepoId = action.payload.metadata.repositoryId;
-      prevIds = liveBranchIds(storeApi.getState(), branchListEndRepoId);
+      endLocation =
+        action.payload.event?.data.location === LoreBranchLocation.LOCAL
+          ? "local"
+          : "remote";
+      prevIds = liveBranchIds(
+        storeApi.getState(),
+        branchListEndRepoId,
+        endLocation
+      );
     }
 
+    // A server-only branch leaves no live listing (the archive drops it from remote
+    // at once), so the shrink check below never sees it; reload its tombstone here.
+    const serverOnlyArchive =
+      loreBranchArchive.fulfilled.match(action) &&
+      isServerOnlyBranch(
+        storeApi.getState(),
+        action.meta.arg.repositoryId,
+        action.meta.arg.branch
+      )
+        ? action.meta.arg
+        : null;
+
     next(action);
+
+    if (
+      serverOnlyArchive &&
+      serverOnlyArchive.repositoryId ===
+        lastLoadedRepositoryIdSelector(storeApi.getState())
+    ) {
+      storeApi.dispatch(
+        loreBranchListArchived({
+          repositoryId: serverOnlyArchive.repositoryId,
+          path: serverOnlyArchive.repositoryPath,
+          force: true,
+        })
+      );
+    }
 
     // An aborted refresh (repo switch/close) gives the repo's turn back, or it
     // stays unreconciled all session. Genuine failures keep the marker to
@@ -119,7 +189,11 @@ export const branchListMiddleware: Middleware = (
       branchListEndRepoId ===
         lastLoadedRepositoryIdSelector(storeApi.getState())
     ) {
-      const nextIds = liveBranchIds(storeApi.getState(), branchListEndRepoId);
+      const nextIds = liveBranchIds(
+        storeApi.getState(),
+        branchListEndRepoId,
+        endLocation
+      );
       if (nextIds) {
         let shrank = false;
         for (const id of prevIds) {
@@ -168,17 +242,13 @@ export const branchListMiddleware: Middleware = (
       ? action.meta.arg.repositoryId
       : createdRepositoryId;
 
-    if (
-      isFirstLoadThisSession ||
-      createdRepositoryId !== null ||
-      isCommit ||
-      isAnyOf(
-        loreBranchArchive.fulfilled.match,
-        loreBranchMerge.fulfilled.match,
-        loreBranchPush.fulfilled.match,
-        loreRevisionSync.fulfilled.match
-      )(action)
-    ) {
+    const trigger = refreshTrigger(action, {
+      isFirstLoadThisSession,
+      isCommit,
+      createdRepositoryId,
+    });
+
+    if (trigger) {
       const repository = targetRepositoryId
         ? repositoryById(storeApi.getState(), targetRepositoryId)
         : lastLoadedRepositorySelector(storeApi.getState());
@@ -186,13 +256,11 @@ export const branchListMiddleware: Middleware = (
         // Set before dispatch so a load landing mid-stream cannot start a
         // second overlapping `force` refresh.
         refreshedRepositoryKeys[getRepositoryEntryKey(repository)] = true;
-        storeApi.dispatch(
-          loreBranchList({
-            repositoryId: repository.id,
-            path: repository.repositoryPath,
-            force: true,
-            background: true,
-          })
+        dispatchBranchListRefresh(
+          storeApi.dispatch,
+          repository,
+          branchListRefreshRule(trigger),
+          { background: true }
         );
       }
     }
