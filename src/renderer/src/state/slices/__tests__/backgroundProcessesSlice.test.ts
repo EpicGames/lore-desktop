@@ -78,6 +78,23 @@ describe("backgroundProcessesSlice", () => {
     expect(state.processes).toHaveLength(2);
   });
 
+  it("keeps the same operation with a different message in its own row", () => {
+    const state = add(
+      initialState,
+      { ...running("local"), messageKey: "branches.toast.fetching" },
+      {
+        ...running("remote"),
+        messageKey: "branches.toast.fetchingRemote",
+        isDeferred: true,
+      }
+    );
+
+    expect(state.processes.map((p) => p.requestIds)).toEqual([
+      ["local"],
+      ["remote"],
+    ]);
+  });
+
   it("ignores a repeated requestId", () => {
     const state = add(initialState, running("req-1"), running("req-1"));
 

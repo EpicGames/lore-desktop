@@ -15,6 +15,7 @@ import {
   Text,
   TextField,
   themeVars,
+  Toggle,
 } from "@epicgames/eds-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
@@ -24,6 +25,8 @@ import type { PluginCommandsNamespace } from "@lore-vcs/desktop-plugins-sdk";
 import type { CSSProperties, JSX, KeyboardEvent } from "react";
 
 const BRANCH_NAME_LIMIT = 255;
+
+const remoteToggleStyle: CSSProperties = { marginTop: 8 };
 
 const contentRowStyle: CSSProperties = {
   display: "flex",
@@ -115,6 +118,9 @@ export interface NewBranchModalProps {
   // working tree onto the new branch (branchCreate auto-switches); the
   // caller re-issues branchList so the sidebar picks up the new entry.
   readonly onCreated: () => void;
+  // Omitted for repositories with no server, which hides the Remote toggle.
+  readonly remoteEnabled?: boolean;
+  readonly onSetRemoteEnabled?: (enabled: boolean) => void;
 }
 
 export function NewBranchModal({
@@ -123,6 +129,8 @@ export function NewBranchModal({
   commands,
   branches,
   onCreated,
+  remoteEnabled,
+  onSetRemoteEnabled,
 }: NewBranchModalProps): JSX.Element {
   const { t } = useBranchExplorerTranslation();
   const currentBranch = useMemo(
@@ -324,6 +332,16 @@ export function NewBranchModal({
               style={fieldStyle}
             />
           </div>
+          {remoteEnabled !== undefined && onSetRemoteEnabled ? (
+            <Toggle
+              size="sm"
+              style={remoteToggleStyle}
+              label={t("sidebar.remoteBranches")}
+              selected={remoteEnabled}
+              onChange={onSetRemoteEnabled}
+              disabled={creating}
+            />
+          ) : null}
           {error ? (
             <Text variant="paragraphMD" style={errorTextStyle}>
               {error}

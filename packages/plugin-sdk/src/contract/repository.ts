@@ -8,9 +8,17 @@
 import type { Branch, Revision } from "../repository";
 
 export interface RepositoryData {
-  "repository.current": { path: string; name: string } | null;
+  // `localOnly`: the repository has no server, so there is no remote to list.
+  "repository.current": {
+    path: string;
+    name: string;
+    localOnly: boolean;
+  } | null;
   "repository.branchCount": number;
   "repository.branchNames": string[];
+  // False while the user's Remote filter is off or the repository is local-only;
+  // `repository.branches` then holds local entries only.
+  "repository.remoteBranchesEnabled": boolean;
   // undefined until local has listed and remote has settled; one entry per location.
   // Remote entries refresh on open, sync, reload, refreshBranches, or once a minute.
   "repository.branches": Branch[] | undefined;
@@ -87,6 +95,12 @@ export interface RepositoryCommands {
   };
   "repository.refreshBranches": {
     args: Record<string, never>;
+    result: void;
+  };
+  // Sets the user's saved Remote branch filter; the host lists remote
+  // branches when it turns on.
+  "repository.setRemoteBranchesEnabled": {
+    args: { enabled: boolean };
     result: void;
   };
   "repository.users": {

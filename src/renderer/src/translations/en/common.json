@@ -216,6 +216,11 @@
   "revisions.descriptionImage": "Image",
   "revisions.dialog.button.sync": "Sync",
 
+  "branches.filter.ariaLabel": "Show branches",
+  "branches.archived": "Archived",
+  "branches.remoteStale": "Couldn't refresh remote branches.",
+  "branches.retry": "Retry",
+  "branches.restore": "Restore",
   "branches.header.branch": "Branch",
   "branches.header.user": "Created by",
   "branches.header.type": "Type",
@@ -241,7 +246,7 @@
   "branches.dialog.merge.title": "Merge into",
   "branches.dialog.merge.confirmText": "Merge <strong>{{ branch }}</strong> into <strong>{{ currentBranch }}</strong>?",
   "branches.dialog.archive.primaryText": "Are you sure you want to archive <strong>{{ branchName }}</strong>?",
-  "branches.dialog.archive.restoreHint": "You can restore it later from Branch Explorer.",
+  "branches.dialog.archive.restoreHint": "You can restore it later from Branch Explorer or the Branches page.",
   "branches.dialog.merge.checkingMergeability": "Checking mergeability ...",
   "branches.dialog.merge.noConflicts": "No conflicts",
   "branches.dialog.merge.nothingToMerge": "Nothing to merge",
@@ -270,6 +275,7 @@
   "branches.toast.restoring": "Restoring branch",
   "branches.toast.switching": "Switching branch",
   "branches.toast.fetching": "Fetching branches",
+  "branches.toast.fetchingRemote": "Fetching remote branches",
   "branches.reloadButtonTooltip": "Reload branches",
 
   "commit.changes": "Commit Changes",

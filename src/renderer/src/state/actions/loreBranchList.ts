@@ -18,6 +18,10 @@ import type { RootState } from "../store";
 import type { LoreBranchListArgs } from "@lore-vcs/sdk/types/args";
 import type { BranchListLocation } from "@renderer/utils/branchListScope";
 
+// Remote only: with the server unreachable the SDK has hung for 5-9 minutes
+// with no error, keeping the toast up and the banner away.
+export const REMOTE_BRANCH_LIST_TIMEOUT_MS = 60_000;
+
 export interface BranchListMetadata {
   repositoryId: string;
 }
@@ -27,6 +31,7 @@ type BranchListArgs = {
   location: BranchListLocation;
   force?: boolean;
   showProgress?: boolean;
+  showDeferredProgress?: boolean;
   // See loreLoadRepository's `background`.
   background?: boolean;
 } & BranchListMetadata;
@@ -39,6 +44,32 @@ export const loreBranchListStarted = createAction<{
   location?: BranchListLocation;
   commandId: string;
 }>("lore/branchList/started");
+
+// Aborts the invoke on timeout but rejects with a plain Error: an AbortError
+// would read as a deliberate cancel, so no banner would explain the failure.
+async function failOnTimeout<T>(
+  invoke: Promise<T>,
+  controller: AbortController,
+  timeoutMs: number
+): Promise<T> {
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+  try {
+    return await invoke;
+  } catch (err) {
+    if (timedOut) {
+      throw new Error(
+        `Listing remote branches timed out after ${timeoutMs / 1000} s`
+      );
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 export const loreBranchList = createAsyncThunk<
   void,
@@ -80,6 +111,7 @@ export const loreBranchList = createAsyncThunk<
     const unregister = registerCancellableRead("branchList", {
       abort: () => controller.abort(),
       repositoryPath: path,
+      queueKey: key,
     });
 
     try {
@@ -93,7 +125,7 @@ export const loreBranchList = createAsyncThunk<
               commandId: requestId,
             })
           );
-          return awaitLoreInvoke<LoreBranchListArgs>({
+          const invoke = awaitLoreInvoke<LoreBranchListArgs>({
             signal: controller.signal,
             // Settling retires the stream in branchesSlice and may open the
             // list gate, so it must follow BRANCH_LIST_END's prune.
@@ -111,6 +143,9 @@ export const loreBranchList = createAsyncThunk<
               },
             },
           });
+          return location === "remote"
+            ? failOnTimeout(invoke, controller, REMOTE_BRANCH_LIST_TIMEOUT_MS)
+            : invoke;
         },
         {
           minIntervalMs: 60_000,

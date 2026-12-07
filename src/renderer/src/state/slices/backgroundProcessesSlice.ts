@@ -90,7 +90,7 @@ const BackgroundProcessesSlice = createSlice({
       // tab and the header's branch switcher both fetch the branch list on
       // mount — and rows are keyed per requestId, so the toast would stack two
       // identical rows for the whole fetch. Collapse them into one row per
-      // (operation, status, error); distinct errors still get their own row.
+      // (operation, message, status, error); distinct errors still get their own row.
       const collapseInto = state.processes.find(
         (process) =>
           // Collapsing assumes the duplicates are interchangeable. A row that
@@ -105,6 +105,7 @@ const BackgroundProcessesSlice = createSlice({
           !messageParams &&
           !process.messageParams &&
           process.baseType === baseType &&
+          process.messageKey === action.payload.messageKey &&
           process.status === status &&
           process.errorMessage === errorMessage
       );

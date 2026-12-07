@@ -12,8 +12,10 @@ import {
   dispatchBranchListRefresh,
 } from "@renderer/state/middlewares/branchListRefreshRules";
 import { archivedBranchesSelector } from "@renderer/state/selectors/archivedBranchesSelector";
+import { isRemoteBranchListingEnabledSelector } from "@renderer/state/selectors/branchFilterSelector";
 import { currentRevisionSelector } from "@renderer/state/selectors/currentRevisionSelector";
 import { deriveRevisionTitle } from "@renderer/state/selectors/deriveRevisionTitle";
+import { lastLoadedRepositoryEnabledRemoteBranchesSelector } from "@renderer/state/selectors/lastLoadedRepositoryBranchesSelectedFileSelector";
 import {
   lastLoadedRepositoryBaseBranchesSelector,
   lastLoadedRepositoryCombinedBranchesSelector,
@@ -24,9 +26,9 @@ import {
   lastLoadedRepositoryBranchListStatusSelector,
   lastLoadedRepositoryIsLocalOnlySelector,
   lastLoadedRepositoryLocalBranchesSelector,
-  lastLoadedRepositoryRemoteBranchesSelector,
   lastLoadedRepositorySelector,
 } from "@renderer/state/selectors/lastLoadedRepositorySelector";
+import { setBranchFilter } from "@renderer/state/slices/globalSlice";
 import { awaitLoreInvoke } from "@renderer/utils/awaitLoreInvoke";
 import { branchCreateErrorMessage } from "@renderer/utils/branchCreateErrorMessage";
 import { validateBranchName } from "@renderer/utils/branchNameValidation";
@@ -87,9 +89,13 @@ function activeRepoId(state: RootState): string | undefined {
 
 const selectCurrentRepository = createSelector(
   [lastLoadedRepositorySelector],
-  (repo): { path: string; name: string } | null => {
+  (repo): { path: string; name: string; localOnly: boolean } | null => {
     if (!repo?.repositoryPath) return null;
-    return { path: repo.repositoryPath, name: repo.repositoryName ?? "" };
+    return {
+      path: repo.repositoryPath,
+      name: repo.repositoryName ?? "",
+      localOnly: Boolean(repo.isLocalOnly),
+    };
   }
 );
 
@@ -154,16 +160,18 @@ const selectHasCompletedBranchList = createSelector(
   (branchList) => branchList?.hasCompletedBranchList ?? false
 );
 
-// Remote counts as settled after a listing or failure, for local-only repos, or with a
-// saved complete list (the last good one); waiting longer could block the first paint.
+// Settled: Remote off, local-only, listed or failed, or a saved complete list
+// (the last good one). Waiting longer could block the first paint.
 const selectRemoteBranchListSettled = createSelector(
   [
     (state: RootState) =>
       lastLoadedRepositoryBranchListStatusSelector(state, "remote"),
     (state: RootState) => lastLoadedRepositoryIsLocalOnlySelector(state),
     lastLoadedRepositoryBranchListSelector,
+    isRemoteBranchListingEnabledSelector,
   ],
-  (remote, isLocalOnly, branchList) =>
+  (remote, isLocalOnly, branchList, remoteEnabled) =>
+    !remoteEnabled ||
     Boolean(isLocalOnly) ||
     remote.completedOnce ||
     remote.error !== null ||
@@ -176,7 +184,7 @@ const selectBranches = createSelector(
     lastLoadedRepositoryBaseBranchesSelector,
     (state: RootState) => activeRepoId(state),
     lastLoadedRepositoryLocalBranchesSelector,
-    lastLoadedRepositoryRemoteBranchesSelector,
+    lastLoadedRepositoryEnabledRemoteBranchesSelector,
     selectHasCompletedBranchList,
     selectRemoteBranchListSettled,
     (state: RootState) => state.branches.selectedBranchId,
@@ -232,7 +240,7 @@ const selectBranchesWithAuthors = createSelector(
     lastLoadedRepositoryCombinedBranchesSelector,
     (state: RootState) => activeRepoId(state),
     lastLoadedRepositoryLocalBranchesSelector,
-    lastLoadedRepositoryRemoteBranchesSelector,
+    lastLoadedRepositoryEnabledRemoteBranchesSelector,
     (state: RootState) => state.branches.selectedBranchId,
     selectRevisionBranchName,
   ],
@@ -444,6 +452,7 @@ export const repository = defineRendererDomain({
     "repository.current": selectCurrentRepository,
     "repository.branchCount": selectBranchCount,
     "repository.branchNames": selectBranchNames,
+    "repository.remoteBranchesEnabled": isRemoteBranchListingEnabledSelector,
     "repository.branches": {
       select: selectBranches,
       ensure: (host: RendererCommandHost) => {
@@ -684,6 +693,16 @@ export const repository = defineRendererDomain({
         repo,
         branchListRefreshRule("manual")
       );
+    },
+
+    "repository.setRemoteBranchesEnabled": async (
+      host: RendererCommandHost,
+      args: { enabled: boolean }
+    ) => {
+      const repo = getActiveRepo(host.getState());
+      if (!repo) throw new Error("no repository loaded");
+      if (repo.isLocalOnly) throw new Error("repository has no server");
+      host.dispatch(setBranchFilter({ remote: args.enabled === true }));
     },
 
     "repository.users": async (

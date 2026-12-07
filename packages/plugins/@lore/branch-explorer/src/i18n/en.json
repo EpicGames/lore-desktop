@@ -7,6 +7,7 @@
   "page.resizeBranchListAriaLabel": "Resize branch list",
   "page.reloadingAriaLabel": "Reloading",
 
+  "sidebar.remoteBranches": "Remote",
   "sidebar.noBranches": "No branches",
   "sidebar.expand": "Expand {{label}}",
   "sidebar.collapse": "Collapse {{label}}",

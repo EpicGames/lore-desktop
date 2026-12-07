@@ -14,8 +14,8 @@ Two layers, and the split matters:
   batching, the by-hash index, platform-event synthesis, the tip-confirm poll, and
   the hidden-view defer/replay that fixes ref 20920.
 - **`src/pages/branchExplorerPage.tsx`** — the shell: toolbar (Reload, New Branch),
-  branch sidebar with archived-parent grouping, revision-details popover, and the
-  visualizer pane.
+  branch sidebar with archived-parent grouping and a Remote toggle (hidden for
+  repositories with no server), revision-details popover, and the visualizer pane.
 
 Mutations split by owner. Create, switch, and merge call `bridge.repository`
 directly from the shell. Archive (`uefnArchiveBranch`) and sync-to-revision
@@ -62,7 +62,9 @@ capability gate.
 
 The plugin declares verb-prefixed grants in `package.json` (`plugin.access`):
 
+- `data:repository.current`
 - `data:repository.branches`
+- `data:repository.remoteBranchesEnabled`
 - `data:repository.archivedBranches`
 - `data:repository.currentRevision`
 - `data:repository.currentUser`
@@ -70,6 +72,7 @@ The plugin declares verb-prefixed grants in `package.json` (`plugin.access`):
 - `call:repository.create`
 - `call:repository.users`
 - `call:repository.refreshBranches`
+- `call:repository.setRemoteBranchesEnabled`
 - `call:repository.switch`
 - `call:repository.archive`
 - `call:repository.merge`

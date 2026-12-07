@@ -12,6 +12,9 @@ import branchesReducer, {
   loreBranchListBegin,
   loreBranchListEntries,
 } from "@renderer/state/slices/branchesSlice";
+import globalReducer, {
+  initialState as globalInitialState,
+} from "@renderer/state/slices/globalSlice";
 import repositoriesReducer from "@renderer/state/slices/repositoriesSlice";
 import i18n from "@renderer/utils/i18n";
 import { resetLoreEventDispatcher } from "@renderer/utils/loreEventDispatcher";
@@ -117,11 +120,16 @@ const makeStore = (list: IInitialStateType["list"] = {}) => {
 
   const store = configureStore({
     reducer: {
+      global: globalReducer,
       repositories: repositoriesReducer,
       branches: branchesReducer,
       router: () => ({ location: { pathname: "/" } }),
     },
     preloadedState: {
+      global: {
+        ...globalInitialState,
+        branchFilter: { local: true, remote: true, archived: false },
+      },
       branches: { ...branchesInitialState, list },
     },
     middleware: (getDefaultMiddleware) =>
@@ -419,8 +427,9 @@ describe("BranchSwitcherConnected branch-list refetch", () => {
     expect(screen.queryByText(loadingLabel)).toBeNull();
     expect(screen.getByText(i18n.t("noResults"))).toBeTruthy();
 
+    // The open popover adds the filter chips as more buttons.
     act(() => {
-      screen.getByRole("button").click();
+      screen.getAllByRole("button")[0].click();
     });
     openPopover();
 

@@ -11,6 +11,7 @@
 
 import { configureStore, createAsyncThunk } from "@reduxjs/toolkit";
 import branchesReducer from "@renderer/state/slices/branchesSlice";
+import globalReducer from "@renderer/state/slices/globalSlice";
 import repositoriesReducer from "@renderer/state/slices/repositoriesSlice";
 import revisionsReducer from "@renderer/state/slices/revisionsSlice";
 import usersReducer from "@renderer/state/slices/usersSlice";
@@ -52,6 +53,7 @@ const { RevisionsHistoryConnected } =
 const makeStore = () =>
   configureStore({
     reducer: {
+      global: globalReducer,
       repositories: repositoriesReducer,
       branches: branchesReducer,
       revisions: revisionsReducer,

@@ -14,11 +14,14 @@ import branchesReducer, {
   initialState as branchesInitialState,
   loreBranchListEntries,
 } from "@renderer/state/slices/branchesSlice";
+import globalReducer, {
+  initialState as globalInitialState,
+} from "@renderer/state/slices/globalSlice";
 import repositoriesReducer from "@renderer/state/slices/repositoriesSlice";
 import usersReducer, {
   loreUserInfoEntry,
 } from "@renderer/state/slices/usersSlice";
-import { render } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { act } from "react";
 import { Provider } from "react-redux";
 import { MemoryRouter } from "react-router-dom";
@@ -89,14 +92,23 @@ const entries = (branches: LoreBranchListEntryEventData[]) =>
     ),
   });
 
-const setup = () => {
+const setup = (opts: { remoteEnabled?: boolean } = {}) => {
   const store = configureStore({
     reducer: {
+      global: globalReducer,
       repositories: repositoriesReducer,
       branches: branchesReducer,
       users: usersReducer,
     },
     preloadedState: {
+      global: {
+        ...globalInitialState,
+        branchFilter: {
+          local: true,
+          remote: opts.remoteEnabled ?? false,
+          archived: false,
+        },
+      },
       branches: {
         ...branchesInitialState,
         list: {
@@ -105,7 +117,9 @@ const setup = () => {
               "branch-main": branch("branch-main", "main"),
               "branch-dev": branch("branch-dev", "dev"),
             },
-            remote: {},
+            remote: {
+              "branch-remote": branch("branch-remote", "remote-only"),
+            },
             isListingBranches: false,
             hasCompletedBranchList: true,
           },
@@ -196,6 +210,22 @@ describe("NewBranchFormConnected branch-list subscription", () => {
     expect(comboBox.renders).toBe(rendersAfterMount);
   });
 
+  it("parent list hides remote-only branches when remote is off", () => {
+    setup();
+
+    const names = comboBox.options.map((option) => option.value);
+    expect(names).toContain("dev");
+    expect(names).not.toContain("remote-only");
+  });
+
+  it("parent list offers remote-only branches when remote is on", () => {
+    setup({ remoteEnabled: true });
+
+    expect(comboBox.options.map((option) => option.value)).toContain(
+      "remote-only"
+    );
+  });
+
   it("offers a branch as soon as a batch brings a new name", async () => {
     const store = setup();
 
@@ -207,5 +237,23 @@ describe("NewBranchFormConnected branch-list subscription", () => {
     expect(comboBox.options.map((option) => option.value)).toContain(
       "feature/new"
     );
+  });
+
+  it("its Remote toggle adds remote branches to the parent list, and removes them again", async () => {
+    const store = setup();
+    const toggle = screen.getByRole("button", { name: "branches.remote" });
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    expect(comboBox.options.map((o) => o.label)).not.toContain("remote-only");
+
+    await act(async () => {
+      fireEvent.click(toggle);
+    });
+    expect(store.getState().global.branchFilter.remote).toBe(true);
+    expect(comboBox.options.map((o) => o.label)).toContain("remote-only");
+
+    await act(async () => {
+      fireEvent.click(toggle);
+    });
+    expect(store.getState().global.branchFilter.remote).toBe(false);
   });
 });

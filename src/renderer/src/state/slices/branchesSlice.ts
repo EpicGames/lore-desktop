@@ -12,8 +12,10 @@ import {
 import { BRANCH_LIST_SPLIT_ENABLED } from "@renderer/utils/branchListScope";
 import { isEqual } from "radash";
 
+import { setBranchFilter } from "./globalSlice";
 import { loreBranchArchive } from "../actions/loreBranchArchive";
 import { loreBranchCreate } from "../actions/loreBranchCreate";
+import { loreBranchInfoLookup } from "../actions/loreBranchInfoLookup";
 import {
   loreBranchList,
   loreBranchListStarted,
@@ -29,6 +31,7 @@ import { repositoryStateRemoved } from "../actions/repositoryState";
 import type { BranchListMetadata } from "../actions/loreBranchList";
 import type { LoreEventTag } from "@lore-vcs/sdk/types/enums";
 import type {
+  LoreBranchInfoEventData,
   LoreBranchListEntryEventData,
   LoreEventTagLoreEventMap,
 } from "@lore-vcs/sdk/types/events";
@@ -123,6 +126,12 @@ export interface IInitialStateType {
   archivingBranches?: {
     [repositoryId: string]: Record<string, ArchivingBranch>;
   };
+  // Session-only `branch info` results for ids neither listing holds; null = not found.
+  lookedUp?: {
+    [repositoryId: string]: Record<string, LoreBranchInfoEventData | null>;
+  };
+  // When a lookup last failed (offline, not found); the next attempt waits.
+  lookupFailedAt?: { [repositoryId: string]: Record<string, number> };
 }
 
 export interface ArchivingBranch {
@@ -148,6 +157,7 @@ export const initialState: IInitialStateType = {
   mergingFromBranchName: null,
   mergeReleaseCandidates: null,
   archivingBranches: {},
+  lookedUp: {},
 };
 
 type BranchListRepoState = IInitialStateType["list"][string];
@@ -503,6 +513,46 @@ const branchesSlice = createSlice({
     builder.addCase(repositoryStateRemoved, (state, action) => {
       delete state.list[action.payload.repositoryId];
       delete state.archivingBranches?.[action.payload.repositoryId];
+      delete state.lookedUp?.[action.payload.repositoryId];
+      delete state.lookupFailedAt?.[action.payload.repositoryId];
+    });
+    builder.addCase(setBranchFilter, (state, action) => {
+      if (!action.payload.remote) return;
+      // A remote half saved while Remote was off was never listed; it must not
+      // pass for a settled baseline until a remote listing runs this session.
+      for (const repo of Object.values(state.list)) {
+        if (repo.listStatus?.remote.completedOnce) continue;
+        repo.savedRemoteListIsBaseline = false;
+        repo.listStatus ??= {
+          local: newBranchListStatus(),
+          remote: newBranchListStatus(),
+        };
+      }
+    });
+    builder.addCase(loreBranchInfoLookup.rejected, (state, action) => {
+      // A not-found also rejects, so every failure keeps the miss marker and
+      // is retried only after LOOKUP_RETRY_MS.
+      if (action.meta.condition) return;
+      const { repositoryId, branch } = action.meta.arg;
+      state.lookupFailedAt ??= {};
+      (state.lookupFailedAt[repositoryId] ??= Object.create(null))[branch] =
+        Date.now();
+    });
+    builder.addCase(loreBranchInfoLookup.pending, (state, action) => {
+      const { repositoryId, branch } = action.meta.arg;
+      state.lookedUp ??= {};
+      const lookedUp = (state.lookedUp[repositoryId] ??= Object.create(null));
+      if (!Object.hasOwn(lookedUp, branch)) lookedUp[branch] = null;
+      delete state.lookupFailedAt?.[repositoryId]?.[branch];
+    });
+    builder.addCase(loreBranchInfoLookup.fulfilled, (state, action) => {
+      const info = action.payload;
+      if (!info) return;
+      const lookedUp = state.lookedUp?.[action.meta.arg.repositoryId];
+      if (!lookedUp) return;
+      lookedUp[action.meta.arg.branch] = info;
+      lookedUp[info.id] = info;
+      lookedUp[info.name] = info;
     });
     builder.addCase(loreBranchListStarted, (state, action) => {
       const { repositoryId, location, commandId } = action.payload;

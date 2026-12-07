@@ -170,6 +170,19 @@ describe("selectPersistableState", () => {
     expect(repo.lastFetchedBranchesIds).toEqual({ local: ["b1"], remote: [] });
   });
 
+  it("never persists looked-up branches", () => {
+    const state = stateWithRepo({
+      repositoryPath: "/repo",
+      statusFiles: [],
+      ignoredPaths: [],
+    });
+    state.branches.lookedUp = { "repo-1": { b1: null } };
+
+    expect(selectPersistableState(state).branches).not.toHaveProperty(
+      "lookedUp"
+    );
+  });
+
   // The plugins screen refetches from main on every open, so a restored
   // snapshot could only ever render stale rows.
   it("never persists the plugins screen slice", () => {

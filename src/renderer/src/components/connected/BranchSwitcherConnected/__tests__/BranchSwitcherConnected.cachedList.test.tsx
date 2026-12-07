@@ -9,6 +9,7 @@ import { loreLoadRepository } from "@renderer/state/actions/loreLoadRepository";
 import branchesReducer, {
   initialState as branchesInitialState,
 } from "@renderer/state/slices/branchesSlice";
+import globalReducer from "@renderer/state/slices/globalSlice";
 import repositoriesReducer from "@renderer/state/slices/repositoriesSlice";
 import i18n from "@renderer/utils/i18n";
 import { fireEvent, render, screen } from "@testing-library/react";
@@ -102,6 +103,7 @@ const setup = (
 
   const store = configureStore({
     reducer: {
+      global: globalReducer,
       repositories: repositoriesReducer,
       branches: branchesReducer,
       router: () => ({ location: { pathname: "/" } }),

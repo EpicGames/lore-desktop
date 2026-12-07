@@ -19,6 +19,7 @@ import {
   loreRevisionHistory,
 } from "@renderer/state/actions/loreRevisionHistory";
 import { selectRevisionsForBranch } from "@renderer/state/selectors/lastLoadedRepositoryRevisionsSelector";
+import { MAX_BACKGROUND_PER_SCOPE } from "@renderer/utils/loreQueue";
 import { isReadScopeOpen } from "@renderer/utils/loreReadCancellation";
 import { getErrorMessage } from "@shared/loreErrors";
 
@@ -219,135 +220,166 @@ export function createRevisionsCohortBatcher(
       return;
     }
 
-    const preState = deps.getState();
-
-    // Scope closed as the page deactivated, so a walk would be refused anyway.
-    const graphHidden = !isReadScopeOpen("branchExplorer");
-
     // Resolution is per-branch, not per-cohort: a branch's requests settle as
     // soon as its own fetch does, so the visualizer renders branches as they
-    // arrive instead of waiting for the cohort's slowest walk.
-    await Promise.all(
-      uniqueBranchIds.map(async (branchId) => {
-        // An explicit `revision` wins over the tip; otherwise legacy-parity:
-        // anchor at the branch's tip hash when known. branch:-anchored SDK
-        // walks silently return empty for most remote branches;
-        // hash-anchored walks return real data.
-        const anchor =
-          cohortOpts.revision ??
-          readBranchLatestHash(preState, repo.id, branchId);
-        const thunkArgs = {
-          path: repo.repositoryPath,
-          repositoryId: repo.id,
-          ...(anchor ? { fromRevision: anchor } : { branch: branchId }),
-          branchKey: branchId,
-          ...(cohortOpts.length !== undefined
-            ? { length: cohortOpts.length }
-            : {}),
-          ...(cohortOpts.onlyBranch !== undefined
-            ? { onlyBranch: cohortOpts.onlyBranch }
-            : {}),
-          force:
-            cohortOpts.date !== undefined || cohortOpts.revision !== undefined,
-          ...(cohortOpts.date !== undefined ? { date: cohortOpts.date } : {}),
-          fromRevisionIsCursor: cohortOpts.revision !== undefined,
-          // Branch Explorer is this command's only consumer; the tag is what
-          // lets pluginPageActivationMiddleware cancel these on nav-away.
-          surface: "branchExplorer" as const,
-        };
-        const branchReqs = reqsByBranch[branchId];
-        const thunkPromise = graphHidden
-          ? undefined
-          : deps.dispatch(loreRevisionHistory(thunkArgs));
+    // arrive instead of waiting for the cohort's slowest walk. State is read at
+    // start, not per cohort: the pool below can start a branch much later.
+    const runBranch = async (branchId: string): Promise<void> => {
+      // Scope closed as the page deactivated, so a walk would be refused anyway.
+      const graphHidden = !isReadScopeOpen("branchExplorer");
+      // An explicit `revision` wins over the tip; otherwise legacy-parity:
+      // anchor at the branch's tip hash when known. branch:-anchored SDK
+      // walks silently return empty for most remote branches;
+      // hash-anchored walks return real data.
+      const anchor =
+        cohortOpts.revision ??
+        readBranchLatestHash(deps.getState(), repo.id, branchId);
+      const thunkArgs = {
+        path: repo.repositoryPath,
+        repositoryId: repo.id,
+        ...(anchor ? { fromRevision: anchor } : { branch: branchId }),
+        branchKey: branchId,
+        ...(cohortOpts.length !== undefined
+          ? { length: cohortOpts.length }
+          : {}),
+        ...(cohortOpts.onlyBranch !== undefined
+          ? { onlyBranch: cohortOpts.onlyBranch }
+          : {}),
+        force:
+          cohortOpts.date !== undefined || cohortOpts.revision !== undefined,
+        ...(cohortOpts.date !== undefined ? { date: cohortOpts.date } : {}),
+        fromRevisionIsCursor: cohortOpts.revision !== undefined,
+        // Branch Explorer is this command's only consumer; the tag is what
+        // lets pluginPageActivationMiddleware cancel these on nav-away.
+        surface: "branchExplorer" as const,
+      };
+      const branchReqs = reqsByBranch[branchId];
+      const thunkPromise = graphHidden
+        ? undefined
+        : deps.dispatch(loreRevisionHistory(thunkArgs));
 
-        // Forward cancellation into the thunk: aborting it trips
-        // thunkAPI.signal, which cancels the Lore IPC stream and stops host
-        // ingestion. Only when EVERY request for this branch has aborted —
-        // the fetch is shared, so one joiner leaving must not cancel it.
-        let cancelled = false;
-        const detachers: Array<() => void> = [];
-        const detachAbortListeners = (): void => {
-          for (const detach of detachers) detach();
-          detachers.length = 0;
+      // Forward cancellation into the thunk: aborting it trips
+      // thunkAPI.signal, which cancels the Lore IPC stream and stops host
+      // ingestion. Only when EVERY request for this branch has aborted —
+      // the fetch is shared, so one joiner leaving must not cancel it.
+      let cancelled = false;
+      const detachers: Array<() => void> = [];
+      const detachAbortListeners = (): void => {
+        for (const detach of detachers) detach();
+        detachers.length = 0;
+      };
+      for (const req of branchReqs) {
+        const signal = req.signal;
+        if (!signal) continue;
+        const onAbort = (): void => {
+          if (cancelled) return;
+          // A request without a signal can never abort, so it keeps the
+          // fetch alive — intended, it still needs the result.
+          if (branchReqs.some((r) => !r.signal?.aborted)) return;
+          cancelled = true;
+          thunkPromise?.abort();
         };
+        signal.addEventListener("abort", onAbort, { once: true });
+        detachers.push(() => signal.removeEventListener("abort", onAbort));
+      }
+
+      let fetchResult: { error?: unknown } = {};
+      try {
+        // .unwrap() is required: dispatching a thunk resolves with the
+        // rejected ACTION, it never rejects, so without unwrap a failed
+        // walk would look like a success and skip the fail-soft warn.
+        await thunkPromise?.unwrap();
+      } catch (err) {
+        fetchResult = { error: err };
+      } finally {
+        detachAbortListeners();
+      }
+
+      // Cancellation is not a failed fetch: skip the fail-soft slice
+      // resolution and its warn, and reject outright. A scope close aborts
+      // the thunk without any request signal firing, so check the error too.
+      // .unwrap() throws a plain SerializedError, hence the structural check.
+      const abortedByScope =
+        (fetchResult.error as { name?: string } | undefined)?.name ===
+        "AbortError";
+      if (cancelled || abortedByScope) {
         for (const req of branchReqs) {
-          const signal = req.signal;
-          if (!signal) continue;
-          const onAbort = (): void => {
-            if (cancelled) return;
-            // A request without a signal can never abort, so it keeps the
-            // fetch alive — intended, it still needs the result.
-            if (branchReqs.some((r) => !r.signal?.aborted)) return;
-            cancelled = true;
-            thunkPromise?.abort();
-          };
-          signal.addEventListener("abort", onAbort, { once: true });
-          detachers.push(() => signal.removeEventListener("abort", onAbort));
+          req.reject(new DOMException("Aborted", "AbortError"));
         }
+        return;
+      }
 
-        let fetchResult: { error?: unknown } = {};
-        try {
-          // .unwrap() is required: dispatching a thunk resolves with the
-          // rejected ACTION, it never rejects, so without unwrap a failed
-          // walk would look like a success and skip the fail-soft warn.
-          await thunkPromise?.unwrap();
-        } catch (err) {
-          fetchResult = { error: err };
-        } finally {
-          detachAbortListeners();
+      const afterState = deps.getState();
+
+      // Fail-soft: a rejected per-branch fetch does NOT reject the
+      // request. Partial entries streamed before the failure are already
+      // in the Redux slice (loreMiddleware ingests REVISION_HISTORY_ENTRY
+      // events as they arrive, independent of thunk resolution), so
+      // resolve with whatever the slice has.
+      if (fetchResult.error) {
+        // .unwrap() throws a SerializedError (plain { name, message }), so
+        // read `.message` structurally — `instanceof Error` misses it.
+        const msg =
+          getErrorMessage(fetchResult.error) ?? String(fetchResult.error);
+        deps.log.warn(
+          `[revisionsCohortBatcher] branch ${branchId} fetch failed (resolving from slice): ${msg}`
+        );
+      }
+
+      // When `cohortOpts.length` is omitted the thunk applies its own default
+      // page size (`DEFAULT_REVISIONS_LIST`); the result window must
+      // measure against that same effective limit.
+      const effectiveLimit = cohortOpts.length ?? DEFAULT_REVISIONS_LIST;
+
+      const sorted = selectRevisionsForBranch(afterState, repo.id, branchId);
+      const revisions: Revision[] = windowRevisions(
+        sorted,
+        cohortOpts,
+        effectiveLimit
+      ).map(deps.projectRevision);
+
+      for (const req of reqsByBranch[branchId]) {
+        if (req.signal?.aborted) {
+          req.reject(new DOMException("Aborted", "AbortError"));
+          continue;
         }
+        req.resolve({ branchId, revisions });
+      }
+    };
 
-        // Cancellation is not a failed fetch: skip the fail-soft slice
-        // resolution and its warn, and reject outright. A scope close aborts
-        // the thunk without any request signal firing, so check the error too.
-        // .unwrap() throws a plain SerializedError, hence the structural check.
-        const abortedByScope =
-          (fetchResult.error as { name?: string } | undefined)?.name ===
-          "AbortError";
-        if (cancelled || abortedByScope) {
+    // A pool at a time: Branch Explorer asks for every branch at once, and each
+    // thunk left waiting in loreQueue costs two actions when the graph cancels.
+    const selectedBranchId = deps.getState().branches.selectedBranchId;
+    const order = selectedBranchId
+      ? [
+          ...uniqueBranchIds.filter((id) => id === selectedBranchId),
+          ...uniqueBranchIds.filter((id) => id !== selectedBranchId),
+        ]
+      : uniqueBranchIds;
+    let next = 0;
+    const worker = async (): Promise<void> => {
+      while (next < order.length) {
+        const branchId = order[next++];
+        const branchReqs = reqsByBranch[branchId];
+        if (branchReqs.every((r) => r.signal?.aborted)) {
           for (const req of branchReqs) {
             req.reject(new DOMException("Aborted", "AbortError"));
           }
-          return;
+          continue;
         }
-
-        const afterState = deps.getState();
-
-        // Fail-soft: a rejected per-branch fetch does NOT reject the
-        // request. Partial entries streamed before the failure are already
-        // in the Redux slice (loreMiddleware ingests REVISION_HISTORY_ENTRY
-        // events as they arrive, independent of thunk resolution), so
-        // resolve with whatever the slice has.
-        if (fetchResult.error) {
-          // .unwrap() throws a SerializedError (plain { name, message }), so
-          // read `.message` structurally — `instanceof Error` misses it.
-          const msg =
-            getErrorMessage(fetchResult.error) ?? String(fetchResult.error);
-          deps.log.warn(
-            `[revisionsCohortBatcher] branch ${branchId} fetch failed (resolving from slice): ${msg}`
-          );
+        try {
+          await runBranch(branchId);
+        } catch (err) {
+          // A throw must not stop the worker, or every branch behind it hangs.
+          for (const req of branchReqs) req.reject(err);
         }
-
-        // When `cohortOpts.length` is omitted the thunk applies its own default
-        // page size (`DEFAULT_REVISIONS_LIST`); the result window must
-        // measure against that same effective limit.
-        const effectiveLimit = cohortOpts.length ?? DEFAULT_REVISIONS_LIST;
-
-        const sorted = selectRevisionsForBranch(afterState, repo.id, branchId);
-        const revisions: Revision[] = windowRevisions(
-          sorted,
-          cohortOpts,
-          effectiveLimit
-        ).map(deps.projectRevision);
-
-        for (const req of reqsByBranch[branchId]) {
-          if (req.signal?.aborted) {
-            req.reject(new DOMException("Aborted", "AbortError"));
-            continue;
-          }
-          req.resolve({ branchId, revisions });
-        }
-      })
+      }
+    };
+    await Promise.all(
+      Array.from(
+        { length: Math.min(MAX_BACKGROUND_PER_SCOPE, order.length) },
+        worker
+      )
     );
   }
 

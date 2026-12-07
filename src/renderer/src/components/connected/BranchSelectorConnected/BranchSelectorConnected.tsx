@@ -2,13 +2,14 @@
 // SPDX-License-Identifier: MIT
 
 import { ClassNames } from "@emotion/react";
-import { ComboBox, Divider, themeVars } from "@epicgames/eds-react";
+import { ComboBox, Divider, Toggle, themeVars } from "@epicgames/eds-react";
 import { LoreBranchLocation } from "@lore-vcs/sdk/types/enums";
 import { useAppDispatch, useAppSelector } from "@renderer/state/hooks";
 import {
   dispatchBranchListRefresh,
   branchListRefreshRule,
 } from "@renderer/state/middlewares/branchListRefreshRules";
+import { branchFilterSelector } from "@renderer/state/selectors/branchFilterSelector";
 import {
   lastLoadedRepositoryBranchesSelector,
   lastLoadedRepositoryHasNoCompletedBranchListSelector,
@@ -16,8 +17,11 @@ import {
 } from "@renderer/state/selectors/lastLoadedRepositoryBranchesSelectedFileSelector";
 import {
   lastLoadedRepositoryIdSelector,
+  lastLoadedRepositoryIsLocalOnlySelector,
   lastLoadedRepositoryRepositoryPathSelector,
 } from "@renderer/state/selectors/lastLoadedRepositorySelector";
+import { setBranchFilter } from "@renderer/state/slices/globalSlice";
+import { spacing } from "@renderer/theme/spacing";
 import {
   useCallback,
   useEffect,
@@ -71,6 +75,16 @@ const dividerStyle: CssProps = {
   top: "50%",
 };
 
+const selectorRowStyle: CssProps = {
+  display: "flex",
+  alignItems: "flex-end",
+  gap: spacing(2),
+};
+
+// The row aligns to the field's bottom (its label sits above); this centres the
+// shorter toggle on the field.
+const remoteToggleStyle: CssProps = { marginBottom: spacing(0.5) };
+
 const rowHeight = themeVars.selection.area.child.lg;
 const menuBorderAndPadding = "4px";
 
@@ -102,6 +116,17 @@ export const BranchSelectorConnected = ({
     hasNoCompletedList
       ? noBranches
       : lastLoadedRepositoryBranchesSelector(state, false, true)
+  );
+  const isRemoteOn = useAppSelector(
+    (state) => branchFilterSelector(state).remote
+  );
+  const isLocalOnly = useAppSelector(lastLoadedRepositoryIsLocalOnlySelector);
+  const offersRemote = !!repositoryId && !isLocalOnly;
+  const onToggleRemote = useCallback(
+    (remote: boolean) => {
+      dispatch(setBranchFilter({ remote }));
+    },
+    [dispatch]
   );
   const currentBranch = useMemo(() => {
     if (!selectedBranchId || !branches) {
@@ -216,31 +241,42 @@ export const BranchSelectorConnected = ({
   const portalContainer = document.getElementById("root");
 
   return (
-    <ClassNames>
-      {({ css }) => (
-        <ComboBox
-          ref={comboBoxRef}
-          css={branchSelectorStyle}
-          portalContainer={portalContainer}
+    <div css={selectorRowStyle}>
+      <ClassNames>
+        {({ css }) => (
+          <ComboBox
+            ref={comboBoxRef}
+            css={branchSelectorStyle}
+            portalContainer={portalContainer}
+            size="sm"
+            label={t("branch")}
+            options={options}
+            value={value}
+            clearable={false}
+            placeholder="-"
+            onChange={onChange}
+            onInputChange={setInputValue}
+            onKeyDownCapture={stopWrapToLastRow}
+            menuProps={{
+              ref: syncInputValue,
+              className: css(menuStyle),
+              style: { overflowX: "hidden", height: menuHeight },
+            }}
+            virtualized
+            virtualizationConfig={virtualizationConfig}
+            renderListItem={renderListItem}
+          />
+        )}
+      </ClassNames>
+      {offersRemote && (
+        <Toggle
           size="sm"
-          label={t("branch")}
-          options={options}
-          value={value}
-          clearable={false}
-          placeholder="-"
-          onChange={onChange}
-          onInputChange={setInputValue}
-          onKeyDownCapture={stopWrapToLastRow}
-          menuProps={{
-            ref: syncInputValue,
-            className: css(menuStyle),
-            style: { overflowX: "hidden", height: menuHeight },
-          }}
-          virtualized
-          virtualizationConfig={virtualizationConfig}
-          renderListItem={renderListItem}
+          css={remoteToggleStyle}
+          label={t("branches.remote")}
+          selected={isRemoteOn}
+          onChange={onToggleRemote}
         />
       )}
-    </ClassNames>
+    </div>
   );
 };

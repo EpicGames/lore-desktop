@@ -13,6 +13,7 @@ import { useBridge } from "./_internal";
 export interface RepositoryInfo {
   readonly path: string;
   readonly name: string;
+  readonly localOnly: boolean;
 }
 
 export function useCurrentRepository(): RepositoryInfo | null {

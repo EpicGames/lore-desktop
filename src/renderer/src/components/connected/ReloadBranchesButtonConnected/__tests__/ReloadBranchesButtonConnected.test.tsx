@@ -9,6 +9,9 @@ import { loreLoadRepository } from "@renderer/state/actions/loreLoadRepository";
 import branchesReducer, {
   initialState as branchesInitialState,
 } from "@renderer/state/slices/branchesSlice";
+import globalReducer, {
+  initialState as globalInitialState,
+} from "@renderer/state/slices/globalSlice";
 import repositoriesReducer from "@renderer/state/slices/repositoriesSlice";
 import i18n from "@renderer/utils/i18n";
 import { fireEvent, render, screen } from "@testing-library/react";
@@ -35,10 +38,15 @@ const renderButton = (listing: { local: boolean; remote?: boolean }) => {
   const pendings: { location?: string; force?: boolean }[] = [];
   const store = configureStore({
     reducer: {
+      global: globalReducer,
       repositories: repositoriesReducer,
       branches: branchesReducer,
     },
     preloadedState: {
+      global: {
+        ...globalInitialState,
+        branchFilter: { local: true, remote: true, archived: false },
+      },
       branches: {
         ...branchesInitialState,
         list: {

@@ -32,6 +32,7 @@ import { orgPluginLifecycleMiddleware } from "./middlewares/orgPluginLifecycleMi
 import { pluginsScreenMiddleware } from "./middlewares/pluginsScreenMiddleware";
 import { refreshRepositoryStatusMiddleware } from "./middlewares/refreshRepositoryStatusMiddleware";
 import { refreshRevisionsMiddleware } from "./middlewares/refreshRevisionsMiddleware";
+import { remoteBranchesAlertMiddleware } from "./middlewares/remoteBranchesAlertMiddleware";
 import { repoLastUpdatedMiddleware } from "./middlewares/repoLastUpdatedMiddleware";
 import { repositoryCreatorResolverMiddleware } from "./middlewares/repositoryCreatorResolverMiddleware";
 import { repositoryFsMiddleware } from "./middlewares/repositoryFsMiddleware";
@@ -232,6 +233,7 @@ export const store = configureStore({
         backgroundProcessesMiddleware,
         backgroundFailureMiddleware,
         signedOutAlertMiddleware,
+        remoteBranchesAlertMiddleware,
         repositoryLockAlertMiddleware,
         repositoryMetadataMissingAlertMiddleware,
         conflictAlertMiddleware,

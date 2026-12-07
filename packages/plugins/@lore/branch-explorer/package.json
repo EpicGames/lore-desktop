@@ -27,7 +27,9 @@
     "renderer": "dist/renderer.js",
     "access": [
       "data:app.language",
+      "data:repository.current",
       "data:repository.branches",
+      "data:repository.remoteBranchesEnabled",
       "data:repository.archivedBranches",
       "data:repository.currentRevision",
       "data:repository.currentUser",
@@ -35,6 +37,7 @@
       "call:repository.create",
       "call:repository.users",
       "call:repository.refreshBranches",
+      "call:repository.setRemoteBranchesEnabled",
       "call:repository.switch",
       "call:repository.archive",
       "call:repository.restore",

@@ -57,7 +57,14 @@ interface Slices {
 }
 
 const buildState = ({ repositories, branches, users }: Slices): RootState =>
-  ({ repositories, branches, users }) as unknown as RootState;
+  ({
+    repositories,
+    branches,
+    users,
+    global: {
+      branchFilter: { local: true, remote: true, archived: false },
+    },
+  }) as unknown as RootState;
 
 const makeStatusFile = (
   path: string,

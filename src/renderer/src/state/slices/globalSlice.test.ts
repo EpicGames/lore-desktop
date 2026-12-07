@@ -7,6 +7,7 @@ import reducer, {
   initialState,
   initStore,
   setLastUsedRepositoryLocation,
+  setBranchFilter,
   setMigrationVersion,
   setShowOrgAndPersonalSections,
 } from "./globalSlice";
@@ -44,5 +45,62 @@ describe("globalSlice", () => {
       ...initialState,
       showOrgAndPersonalSections: true,
     });
+  });
+});
+
+describe("branchFilter", () => {
+  const test = sliceTester(reducer);
+
+  it("setBranchFilter merges a partial update", () => {
+    test(initialState, setBranchFilter({ remote: true }), {
+      ...initialState,
+      branchFilter: { local: true, remote: true, archived: false },
+    });
+  });
+
+  it("merges over the sanitized filter, not an all-off saved one", () => {
+    test(
+      {
+        ...initialState,
+        branchFilter: { local: false, remote: false, archived: false },
+      },
+      setBranchFilter({ remote: true }),
+      {
+        ...initialState,
+        branchFilter: { local: true, remote: true, archived: false },
+      }
+    );
+  });
+
+  it("turning remote off with local off falls back to local", () => {
+    test(
+      {
+        ...initialState,
+        branchFilter: { local: false, remote: true, archived: false },
+      },
+      setBranchFilter({ remote: false }),
+      {
+        ...initialState,
+        branchFilter: { local: true, remote: false, archived: false },
+      }
+    );
+  });
+
+  it("local cannot be turned off while remote and archived are off", () => {
+    test(initialState, setBranchFilter({ local: false }), initialState);
+  });
+
+  it("local can be turned off once another location is on", () => {
+    test(
+      {
+        ...initialState,
+        branchFilter: { local: true, remote: true, archived: false },
+      },
+      setBranchFilter({ local: false }),
+      {
+        ...initialState,
+        branchFilter: { local: false, remote: true, archived: false },
+      }
+    );
   });
 });

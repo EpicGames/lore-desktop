@@ -51,6 +51,9 @@ export interface BranchSetSync {
   // Re-runs tip confirmations that gave up. While hidden the read gates answer
   // from a stale slice, so a fresh tip cannot confirm; called on show.
   replayUnconfirmed(): void;
+  // Forgets the previous branch set, so the next complete list becomes the new
+  // baseline and emits nothing.
+  resetBaseline(): void;
   dispose(): void;
 }
 
@@ -231,11 +234,22 @@ export function createBranchSetSync(deps: BranchSetSyncDeps): BranchSetSync {
     }
   };
 
+  // Called when the host list changes scope (Remote toggled): diffing across
+  // that change would report every remote-only branch as created or deleted.
+  const resetBaseline = (): void => {
+    knownBranchIds = null;
+    lastCurrentBranchId = null;
+    knownTips = Object.create(null);
+    for (const branchId of Object.keys(unconfirmedTips)) {
+      delete unconfirmedTips[branchId];
+    }
+  };
+
   const dispose = (): void => {
     disposed = true;
     for (const timer of pollTimers) clearTimeout(timer);
     pollTimers.clear();
   };
 
-  return { sync, replayUnconfirmed, dispose };
+  return { sync, replayUnconfirmed, resetBaseline, dispose };
 }

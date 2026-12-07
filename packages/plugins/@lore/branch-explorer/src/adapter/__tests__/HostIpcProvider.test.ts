@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { MAX_ATTEMPTS, TIP_CONFIRM_INTERVAL_MS } from "../branchSetSync";
 import { HostIpcProvider } from "../HostIpcProvider";
@@ -368,8 +368,13 @@ describe("HostIpcProvider", () => {
     ): IpcCallbackPayload[] =>
       received.filter((p) => parsePlatform(p).tagName !== "filter");
 
+    beforeEach(() => {
+      vi.stubGlobal("queueMicrotask", (cb: () => void) => cb());
+    });
+
     afterEach(() => {
       vi.useRealTimers();
+      vi.unstubAllGlobals();
     });
 
     it("establishes a baseline on the first branch change with no emit", () => {
@@ -382,6 +387,76 @@ describe("HostIpcProvider", () => {
       fire([B({ id: "a" }), B({ id: "b" })]);
 
       expect(diffEvents(received)).toHaveLength(0);
+    });
+
+    describe("Remote flag and branch list delivered in one host flush", () => {
+      beforeEach(() => {
+        vi.unstubAllGlobals();
+      });
+
+      const setup = () => {
+        const handlers: Record<string, (value: never) => void> =
+          Object.create(null);
+        const deps = {
+          log: vi.fn(),
+          data: {
+            get: vi.fn(async () => []),
+            on: vi.fn((key: string, cb: unknown): Disposable => {
+              handlers[key] = cb as (value: never) => void;
+              return { dispose: vi.fn() };
+            }),
+          },
+          commands: {
+            call: vi.fn(async () => undefined),
+            stream: vi.fn(() => ({ cancel: vi.fn(), then: vi.fn() })),
+          },
+        } as unknown as HostIpcProviderDeps;
+        const provider = new HostIpcProvider(deps);
+        const received: IpcCallbackPayload[] = [];
+        provider.on((p) => received.push(p));
+        provider.init();
+        const synthesized = () =>
+          received.filter((p) => parsePlatform(p).tagName !== "filter");
+        const flush = () => Promise.resolve();
+        return { handlers, provider, synthesized, flush };
+      };
+      const local = [B({ id: "a", latest: "0000000" })];
+      const both = [
+        ...local,
+        B({ id: "r", latest: "0000000", location: "remote" }),
+      ];
+
+      it("emits no branchDeleted or branchCreated when the list is delivered before the flag", async () => {
+        const { handlers, synthesized, flush } = setup();
+        handlers["repository.remoteBranchesEnabled"](true as never);
+        handlers["repository.branches"](both as never);
+        await flush();
+
+        handlers["repository.branches"](local as never);
+        handlers["repository.remoteBranchesEnabled"](false as never);
+        await flush();
+
+        handlers["repository.branches"](both as never);
+        handlers["repository.remoteBranchesEnabled"](true as never);
+        await flush();
+
+        expect(synthesized()).toHaveLength(0);
+      });
+
+      it("buffers nothing for a hidden page when the list is delivered before the flag", async () => {
+        const { handlers, provider, synthesized, flush } = setup();
+        handlers["repository.remoteBranchesEnabled"](true as never);
+        handlers["repository.branches"](both as never);
+        await flush();
+        provider.setVisible(false);
+
+        handlers["repository.branches"](local as never);
+        handlers["repository.remoteBranchesEnabled"](false as never);
+        await flush();
+        provider.setVisible(true);
+
+        expect(synthesized()).toHaveLength(0);
+      });
     });
 
     it("emits branchCreated for an added branch after the baseline", () => {
@@ -851,6 +926,14 @@ describe("HostIpcProvider", () => {
   });
 
   describe("dispose stops in-flight work", () => {
+    beforeEach(() => {
+      vi.stubGlobal("queueMicrotask", (cb: () => void) => cb());
+    });
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
     const B = (over: Partial<Branch>): Branch =>
       ({
         id: "b1",

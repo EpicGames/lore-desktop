@@ -114,7 +114,9 @@ function makeBridge(
     language: "en",
     locale: "en",
   },
-  currentUser: { id: string; name: string } | null = null
+  currentUser: { id: string; name: string } | null = null,
+  initialRemoteEnabled = true,
+  localOnly = false
 ) {
   const disposer = { dispose: vi.fn() };
 
@@ -131,6 +133,9 @@ function makeBridge(
   let lastPublishedBranches: readonly Branch[] = [];
   let lastPublishedArchived: readonly Branch[] = [];
   let lastPublishedCurrentRevision: string | null = null;
+  // data.on("repository.remoteBranchesEnabled") subscribers — replay-1.
+  const remoteEnabledSubscribers: Array<(enabled: boolean) => void> = [];
+  let lastPublishedRemoteEnabled = initialRemoteEnabled;
 
   // data.get("repository.archivedBranches"): park resolvers; publishArchived
   // drives delivery so the trailing-refetch test can control resolution timing.
@@ -208,6 +213,23 @@ function makeBridge(
       archivedBranchesSubscribers.push(cb as (list: readonly Branch[]) => void);
       queueMicrotask(() =>
         (cb as (list: readonly Branch[]) => void)(lastPublishedArchived)
+      );
+      return disposer;
+    }
+    if (key === "repository.remoteBranchesEnabled") {
+      remoteEnabledSubscribers.push(cb as (enabled: boolean) => void);
+      queueMicrotask(() =>
+        (cb as (enabled: boolean) => void)(lastPublishedRemoteEnabled)
+      );
+      return disposer;
+    }
+    if (key === "repository.current") {
+      queueMicrotask(() =>
+        (cb as (repo: unknown) => void)({
+          path: "/repo",
+          name: "repo",
+          localOnly,
+        })
       );
       return disposer;
     }
@@ -360,6 +382,11 @@ function makeBridge(
       for (const sub of branchesSubscribers) sub(list);
       await flush();
     },
+    publishRemoteEnabled: async (enabled: boolean) => {
+      lastPublishedRemoteEnabled = enabled;
+      for (const sub of remoteEnabledSubscribers) sub(enabled);
+      await flush();
+    },
     publishCurrentRevision: async (revision: string | null) => {
       lastPublishedCurrentRevision = revision;
       for (const sub of currentRevisionSubscribers) sub(revision);
@@ -484,6 +511,246 @@ describe("BranchExplorerPage", () => {
     ).toBe(true);
   });
 
+  describe("remote branches control", () => {
+    const setRemoteCalls = (h: ReturnType<typeof makeBridge>) =>
+      h.commandsCallSpy.mock.calls.filter(
+        ([key]: [string]) => key === "repository.setRemoteBranchesEnabled"
+      );
+
+    const remoteToggle = () => screen.getByRole("button", { name: "Remote" });
+
+    it("shows the Remote toggle off while Remote is off, and pressing it asks the host to turn it on", async () => {
+      const h = makeBridge({}, undefined, null, false);
+      await act(async () => {
+        renderWithBridge(<BranchExplorerPage />, h.bridge);
+      });
+
+      expect(remoteToggle().getAttribute("aria-pressed")).toBe("false");
+      fireEvent.click(remoteToggle());
+
+      expect(setRemoteCalls(h)).toEqual([
+        ["repository.setRemoteBranchesEnabled", { enabled: true }],
+      ]);
+    });
+
+    it("shows the toggle on once Remote is on, and pressing it turns Remote off", async () => {
+      const h = makeBridge({}, undefined, null, false);
+      await act(async () => {
+        renderWithBridge(<BranchExplorerPage />, h.bridge);
+      });
+      await act(async () => {
+        await h.publishRemoteEnabled(true);
+      });
+
+      expect(remoteToggle().getAttribute("aria-pressed")).toBe("true");
+      fireEvent.click(remoteToggle());
+
+      expect(setRemoteCalls(h)).toEqual([
+        ["repository.setRemoteBranchesEnabled", { enabled: false }],
+      ]);
+    });
+
+    it("shows no control for a local-only repository", async () => {
+      const h = makeBridge({}, undefined, null, false, true);
+      await act(async () => {
+        renderWithBridge(<BranchExplorerPage />, h.bridge);
+      });
+
+      expect(screen.queryByRole("button", { name: /^remote$/i })).toBe(null);
+    });
+  });
+
+  describe("remote branches mode", () => {
+    const branchListArgs = (spy: ReturnType<typeof vi.spyOn>) =>
+      spy.mock.calls
+        .filter(([, name]: [string, string]) => name === "lore_branch_list")
+        .map(([, , args]: [string, string, Record<string, boolean>]) => args);
+
+    const currentMain = makeBranch({
+      id: "b1",
+      name: "main",
+      location: "local",
+      latest: "r1",
+      isCurrent: true,
+    });
+
+    // Parks every history load the graph starts, returning their cancel spies.
+    const parkRevisionLoads = (h: ReturnType<typeof makeBridge>) => {
+      const stream = vi.mocked(h.bridge.commands.stream);
+      const deliverNow = stream.getMockImplementation()!;
+      const cancels: Array<ReturnType<typeof vi.fn>> = [];
+      stream.mockImplementation(((key: string, args: unknown, cbs: unknown) => {
+        if (key !== "repository.fetchRevisions" || !cbs) {
+          return deliverNow(key as never, args as never, cbs as never);
+        }
+        const cancel = vi.fn();
+        cancels.push(cancel);
+        return { then: () => undefined, cancel };
+      }) as typeof deliverNow);
+      return cancels;
+    };
+
+    it("visualizer remounts with remoteBranchesEnabled false", async () => {
+      const sendSpy = vi.spyOn(HostIpcProvider.prototype, "send");
+      const h = makeBridge({}, undefined, null, false);
+
+      await act(async () => {
+        renderWithBridge(<BranchExplorerPage />, h.bridge);
+      });
+
+      expect(branchListArgs(sendSpy)).toEqual([{ Local: true }]);
+
+      sendSpy.mockClear();
+      await act(async () => {
+        await h.publishRemoteEnabled(true);
+      });
+
+      expect(branchListArgs(sendSpy)).toEqual([
+        { Local: true },
+        { Remote: true },
+      ]);
+
+      sendSpy.mockClear();
+      await act(async () => {
+        await h.publishRemoteEnabled(false);
+      });
+
+      expect(branchListArgs(sendSpy)).toEqual([{ Local: true }]);
+    });
+
+    it("holds a Remote flip made while hidden until the page shows", async () => {
+      const sendSpy = vi.spyOn(HostIpcProvider.prototype, "send");
+      const disposeSpy = vi.spyOn(HostIpcProvider.prototype, "dispose");
+      const h = makeBridge({}, undefined, null, false);
+      await act(async () => {
+        renderWithBridge(<BranchExplorerPage />, h.bridge);
+      });
+
+      sendSpy.mockClear();
+      act(() => {
+        setPageActive(false);
+      });
+      try {
+        await act(async () => {
+          await h.publishRemoteEnabled(true);
+        });
+
+        expect(branchListArgs(sendSpy)).toEqual([]);
+        expect(disposeSpy).not.toHaveBeenCalled();
+        expect(
+          screen
+            .getByRole("button", { name: "Remote" })
+            .getAttribute("aria-pressed")
+        ).toBe("true");
+      } finally {
+        await act(async () => {
+          setPageActive(true);
+        });
+      }
+
+      expect(disposeSpy).toHaveBeenCalledTimes(1);
+      expect(branchListArgs(sendSpy)).toEqual([
+        { Local: true },
+        { Remote: true },
+      ]);
+    });
+
+    it("cancels the old graph's in-flight history loads when Remote flips", async () => {
+      const h = makeBridge({}, undefined, null, false);
+      const stream = vi.mocked(h.bridge.commands.stream);
+      const deliverNow = stream.getMockImplementation()!;
+      const cancels: Array<ReturnType<typeof vi.fn>> = [];
+      stream.mockImplementation(((key: string, args: unknown, cbs: unknown) => {
+        if (key !== "repository.fetchRevisions" || !cbs) {
+          return deliverNow(key as never, args as never, cbs as never);
+        }
+        const cancel = vi.fn();
+        cancels.push(cancel);
+        return { then: () => undefined, cancel };
+      }) as typeof deliverNow);
+      await h.publishBranches([
+        makeBranch({
+          id: "b1",
+          name: "main",
+          location: "local",
+          latest: "r1",
+          isCurrent: true,
+        }),
+      ]);
+      await act(async () => {
+        renderWithBridge(<BranchExplorerPage />, h.bridge);
+      });
+      expect(cancels.length).toBeGreaterThan(0);
+      const oldGraphLoads = [...cancels];
+
+      await act(async () => {
+        await h.publishRemoteEnabled(true);
+      });
+
+      for (const cancel of oldGraphLoads) expect(cancel).toHaveBeenCalled();
+      expect(cancels.length).toBeGreaterThan(oldGraphLoads.length);
+      for (const cancel of cancels.slice(oldGraphLoads.length)) {
+        expect(cancel).not.toHaveBeenCalled();
+      }
+    });
+
+    // A renderer busy with the old graph delays the remount's commit by
+    // seconds; its loads must stop when the flag arrives, not at the commit.
+    it("cancels the old graph's loads when the flag arrives, before React re-renders", async () => {
+      const h = makeBridge({}, undefined, null, false);
+      const cancels = parkRevisionLoads(h);
+      await h.publishBranches([currentMain]);
+      await act(async () => {
+        renderWithBridge(<BranchExplorerPage />, h.bridge);
+      });
+      expect(cancels.length).toBeGreaterThan(0);
+      const oldGraphLoads = [...cancels];
+
+      let published: Promise<void> = Promise.resolve();
+      await act(async () => {
+        published = h.publishRemoteEnabled(true);
+        for (const cancel of oldGraphLoads) expect(cancel).toHaveBeenCalled();
+        await published;
+      });
+    });
+
+    it("keeps a live graph when Remote flips back before the remount renders", async () => {
+      const sendSpy = vi.spyOn(HostIpcProvider.prototype, "send");
+      const h = makeBridge({}, undefined, null, false);
+      const cancels = parkRevisionLoads(h);
+      await h.publishBranches([currentMain]);
+      await act(async () => {
+        renderWithBridge(<BranchExplorerPage />, h.bridge);
+      });
+
+      sendSpy.mockClear();
+      const before = cancels.length;
+      await act(async () => {
+        void h.publishRemoteEnabled(true);
+        await h.publishRemoteEnabled(false);
+      });
+
+      expect(branchListArgs(sendSpy)).toEqual([{ Local: true }]);
+      const liveLoads = cancels.slice(before);
+      expect(liveLoads.length).toBeGreaterThan(0);
+      for (const cancel of liveLoads) expect(cancel).not.toHaveBeenCalled();
+    });
+
+    it("does not remount when the first value arrives", async () => {
+      const sendSpy = vi.spyOn(HostIpcProvider.prototype, "send");
+      const h = makeBridge();
+
+      await act(async () => {
+        renderWithBridge(<BranchExplorerPage />, h.bridge);
+      });
+
+      expect(branchListArgs(sendSpy)).toEqual([
+        { Local: true },
+        { Remote: true },
+      ]);
+    });
+  });
+
   it("renders the shell: toolbar (Reload + New Branch), branch sidebar, and the in-process visualizer", async () => {
     const { bridge } = makeBridge();
 
@@ -507,9 +774,10 @@ describe("BranchExplorerPage", () => {
 
     const pane = screen.getByTestId("branch-explorer-viz-pane");
     expect(pane.style.isolation).toBe("isolate");
-    expect(pane.contains(screen.getByTestId("no-revisions-message"))).toBe(
-      true
-    );
+    // The graph waits one tick for the host's Remote setting before listing.
+    expect(
+      pane.contains(await screen.findByTestId("no-revisions-message"))
+    ).toBe(true);
   });
 
   it("switches the plugin's own i18next instance from data.on('app.language')", async () => {

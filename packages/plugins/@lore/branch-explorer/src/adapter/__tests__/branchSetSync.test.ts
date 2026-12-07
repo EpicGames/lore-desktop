@@ -80,6 +80,32 @@ describe("branchSetSync", () => {
     expect(parse(emitted[0]).data.branchId).toBe("c");
   });
 
+  it("toggling remote off resets the baseline without deletions", () => {
+    const { emitted, sync } = setup();
+    sync.sync([
+      B({ id: "main", location: "local", isCurrent: true }),
+      B({ id: "remote-only", location: "remote" }),
+    ]);
+
+    sync.resetBaseline();
+    sync.sync([B({ id: "main", location: "local", isCurrent: true })]);
+
+    expect(emitted).toEqual([]);
+  });
+
+  it("diffs against the new baseline after a reset", () => {
+    const { emitted, sync } = setup();
+    sync.sync([B({ id: "main", isCurrent: true })]);
+    sync.resetBaseline();
+    sync.sync([
+      B({ id: "main", isCurrent: true }),
+      B({ id: "extra", latest: "" }),
+    ]);
+    sync.sync([B({ id: "main", isCurrent: true })]);
+
+    expect(tagsOf(emitted)).toEqual(["branchDeleted"]);
+  });
+
   it("emits branchCreated exactly once for an added branch", () => {
     const { emitted, sync } = setup();
     sync.sync([B({ id: "a", latest: "0000000" })]);

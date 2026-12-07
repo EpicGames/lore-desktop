@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { configureStore } from "@reduxjs/toolkit";
+import { hashRepositoryPath } from "@renderer/utils/hashRepositoryPath";
 import {
   enqueueLoreCall,
   MAX_BACKGROUND_PER_SCOPE,
@@ -18,7 +19,12 @@ import backgroundProcessesReducer, {
   ProcessStatus,
 } from "../slices/backgroundProcessesSlice";
 import branchesReducer from "../slices/branchesSlice";
-import repositoriesReducer from "../slices/repositoriesSlice";
+import globalReducer, {
+  initialState as globalInitialState,
+} from "../slices/globalSlice";
+import repositoriesReducer, {
+  initialState as repositoriesInitialState,
+} from "../slices/repositoriesSlice";
 
 import type { BranchListTrigger } from "./branchListRefreshRules";
 
@@ -39,7 +45,7 @@ describe("branchListRefreshRule", () => {
     ["push", "force", "none"],
     ["sync", "force", "force"],
     ["manual", "force", "force"],
-    ["remoteEnabled", "force", "force"],
+    ["remoteEnabled", "none", "force"],
     ["view", "throttled", "throttled"],
   ])("%s -> local %s, remote %s", (trigger, local, remote) => {
     expect(branchListRefreshRule(trigger)).toMatchObject({ local, remote });
@@ -56,10 +62,17 @@ describe("dispatchBranchListRefresh failure surfacing", () => {
   const makeStore = () =>
     configureStore({
       reducer: {
+        global: globalReducer,
         alertBanners: alertBannersReducer,
         backgroundProcesses: backgroundProcessesReducer,
         branches: branchesReducer,
         repositories: repositoriesReducer,
+      },
+      preloadedState: {
+        global: {
+          ...globalInitialState,
+          branchFilter: { local: true, remote: true, archived: false },
+        },
       },
       middleware: (getDefault) =>
         getDefault({ serializableCheck: false }).concat(
@@ -106,6 +119,111 @@ describe("dispatchBranchListRefresh failure surfacing", () => {
   });
 });
 
+describe("dispatchBranchListRefresh follows the Remote filter", () => {
+  beforeEach(() => {
+    awaitLoreInvokeMock.mockReset().mockResolvedValue(undefined);
+  });
+
+  const makeStore = (remote: boolean, isLocalOnly = false) =>
+    configureStore({
+      reducer: {
+        global: globalReducer,
+        branches: branchesReducer,
+        repositories: repositoriesReducer,
+      },
+      preloadedState: {
+        global: {
+          ...globalInitialState,
+          branchFilter: { local: true, remote, archived: false },
+        },
+        repositories: {
+          ...repositoriesInitialState,
+          list: {
+            [hashRepositoryPath("/repo")]: {
+              id: "repo-1",
+              repositoryPath: "/repo",
+              isLocalOnly,
+            },
+          },
+        },
+      } as never,
+      middleware: (getDefault) => getDefault({ serializableCheck: false }),
+    });
+
+  const locations = () =>
+    awaitLoreInvokeMock.mock.calls.map(([opts]) =>
+      opts.args.loreGlobalArgs?.remote ? "remote" : "local"
+    );
+
+  const run = async (store: ReturnType<typeof makeStore>, trigger: never) => {
+    await dispatchBranchListRefresh(
+      store.dispatch as never,
+      { id: "repo-1", repositoryPath: "/repo" },
+      branchListRefreshRule(trigger)
+    );
+  };
+
+  it("remote off: sync lists local only", async () => {
+    await run(makeStore(false), "sync" as never);
+    expect(locations()).toEqual(["local"]);
+  });
+
+  it("remote on: sync lists both", async () => {
+    await run(makeStore(true), "sync" as never);
+    expect(locations().sort()).toEqual(["local", "remote"]);
+  });
+
+  it("local-only repo never lists remote even with remote on", async () => {
+    await run(makeStore(true, true), "manual" as never);
+    expect(locations()).toEqual(["local"]);
+  });
+});
+
+describe("dispatchBranchListRefresh deferred progress", () => {
+  it("defers the remote toast and leaves local without it", async () => {
+    awaitLoreInvokeMock.mockReset().mockResolvedValue(undefined);
+    const pendingArgs: Array<{
+      location: string;
+      showDeferredProgress?: boolean;
+    }> = [];
+    const store = configureStore({
+      reducer: {
+        global: globalReducer,
+        branches: branchesReducer,
+        repositories: repositoriesReducer,
+      },
+      preloadedState: {
+        global: {
+          ...globalInitialState,
+          branchFilter: { local: true, remote: true, archived: false },
+        },
+      } as never,
+      middleware: (getDefault) =>
+        getDefault({ serializableCheck: false }).concat(
+          () => (next) => (action) => {
+            const a = action as { type?: string; meta?: { arg?: never } };
+            if (a.type === "lore/branchList/pending") {
+              pendingArgs.push(a.meta!.arg!);
+            }
+            return next(action);
+          }
+        ),
+    });
+
+    await dispatchBranchListRefresh(
+      store.dispatch as never,
+      { id: "repo-1", repositoryPath: "/repo" },
+      branchListRefreshRule("manual"),
+      { showProgress: true }
+    );
+
+    const byLocation = (location: string) =>
+      pendingArgs.find((arg) => arg.location === location);
+    expect(byLocation("remote")?.showDeferredProgress).toBe(true);
+    expect(byLocation("local")?.showDeferredProgress).toBeUndefined();
+  });
+});
+
 describe("dispatchBranchListRefresh queue priority", () => {
   beforeEach(() => {
     awaitLoreInvokeMock.mockReset();
@@ -132,7 +250,17 @@ describe("dispatchBranchListRefresh queue priority", () => {
       }
     );
     const store = configureStore({
-      reducer: { branches: branchesReducer, repositories: repositoriesReducer },
+      reducer: {
+        global: globalReducer,
+        branches: branchesReducer,
+        repositories: repositoriesReducer,
+      },
+      preloadedState: {
+        global: {
+          ...globalInitialState,
+          branchFilter: { local: true, remote: true, archived: false },
+        },
+      } as never,
     });
 
     const flush = () => new Promise((resolve) => setTimeout(resolve, 0));

@@ -3,6 +3,37 @@
 
 import { createSlice, type PayloadAction } from "@reduxjs/toolkit";
 
+export interface BranchFilter {
+  local: boolean;
+  remote: boolean;
+  archived: boolean;
+}
+
+const DEFAULT_BRANCH_FILTER: BranchFilter = {
+  local: true,
+  remote: false,
+  archived: false,
+};
+
+// Saved state is user-editable, so a malformed filter falls back field by
+// field, and an all-off one to the default.
+export function sanitizeBranchFilter(saved: unknown): BranchFilter {
+  if (!saved || typeof saved !== "object") return DEFAULT_BRANCH_FILTER;
+  const raw = saved as Record<string, unknown>;
+  const pick = (key: keyof BranchFilter) =>
+    typeof raw[key] === "boolean"
+      ? (raw[key] as boolean)
+      : DEFAULT_BRANCH_FILTER[key];
+  const filter = {
+    local: pick("local"),
+    remote: pick("remote"),
+    archived: pick("archived"),
+  };
+  return filter.local || filter.remote || filter.archived
+    ? filter
+    : DEFAULT_BRANCH_FILTER;
+}
+
 export interface IInitialStateType {
   storeInitialized: boolean;
   settings: Record<string, unknown>;
@@ -12,6 +43,9 @@ export interface IInitialStateType {
   // shows a flat All + Favorites sidebar. An internal plugin flips this on to
   // restore those sections for authed remotes.
   showOrgAndPersonalSections: boolean;
+  // Stored once for the app. Optional so state saved before it existed
+  // still type-checks; readers fall back to DEFAULT_BRANCH_FILTER.
+  branchFilter?: BranchFilter;
 }
 
 export const initialState: IInitialStateType = {
@@ -20,6 +54,7 @@ export const initialState: IInitialStateType = {
   migrationVersion: 0,
   lastUsedRepositoryLocation: null,
   showOrgAndPersonalSections: false,
+  branchFilter: DEFAULT_BRANCH_FILTER,
 };
 
 const globalSlice = createSlice({
@@ -38,6 +73,17 @@ const globalSlice = createSlice({
     setShowOrgAndPersonalSections(state, action: PayloadAction<boolean>) {
       state.showOrgAndPersonalSections = action.payload;
     },
+    setBranchFilter(state, action: PayloadAction<Partial<BranchFilter>>) {
+      const next = {
+        ...sanitizeBranchFilter(state.branchFilter),
+        ...action.payload,
+      };
+      // Turning Remote off falls back to Local, so "Hide remote" never leaves nothing on.
+      if (action.payload.remote === false && !next.local) next.local = true;
+      // An empty list is never a useful view, so one location must stay on.
+      if (!next.local && !next.remote && !next.archived) return;
+      state.branchFilter = next;
+    },
   },
 });
 
@@ -46,5 +92,6 @@ export const {
   setMigrationVersion,
   setLastUsedRepositoryLocation,
   setShowOrgAndPersonalSections,
+  setBranchFilter,
 } = globalSlice.actions;
 export default globalSlice.reducer;

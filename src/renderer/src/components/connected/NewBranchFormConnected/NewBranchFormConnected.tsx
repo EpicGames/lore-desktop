@@ -16,18 +16,22 @@ import {
   Text,
   TextField,
   themeVars,
+  Toggle,
 } from "@epicgames/eds-react";
 import { ajvResolver } from "@hookform/resolvers/ajv";
 import { loreBranchCreate } from "@renderer/state/actions/loreBranchCreate";
 import { useAppDispatch, useAppSelector } from "@renderer/state/hooks";
+import { branchFilterSelector } from "@renderer/state/selectors/branchFilterSelector";
 import { lastLoadedRepositoryBranchNamesSelector } from "@renderer/state/selectors/lastLoadedRepositoryCombinedBranches";
 import { lastLoadedRepositoryCurrentBranchHasStagedFilesSelector } from "@renderer/state/selectors/lastLoadedRepositoryCurrentBranchHasStagedFilesSelector";
 import { lastLoadedRepositorySelectedBranchNameSelector } from "@renderer/state/selectors/lastLoadedRepositorySelectedBranchSelector";
 import {
   lastLoadedRepositoryIdSelector,
+  lastLoadedRepositoryIsLocalOnlySelector,
   lastLoadedRepositoryRepositoryPathSelector,
 } from "@renderer/state/selectors/lastLoadedRepositorySelector";
 import { setCreateBranchError } from "@renderer/state/slices/branchesSlice";
+import { setBranchFilter } from "@renderer/state/slices/globalSlice";
 import { spacing } from "@renderer/theme/spacing";
 import { branchCreateErrorMessage } from "@renderer/utils/branchCreateErrorMessage";
 import { validateBranchName } from "@renderer/utils/branchNameValidation";
@@ -57,6 +61,8 @@ const branchInputStyle: CssProps = {
 const arrowsStyle: CssProps = {
   marginTop: spacing(6),
 };
+
+const remoteToggleStyle: CssProps = { marginTop: spacing(2) };
 
 const errorMessageStyle: CssProps = {
   color: themeVars.color.foreground.critical,
@@ -199,6 +205,16 @@ export const NewBranchFormConnected = () => {
   });
 
   const branchNames = useAppSelector(lastLoadedRepositoryBranchNamesSelector);
+  const isRemoteOn = useAppSelector(
+    (state) => branchFilterSelector(state).remote
+  );
+  const isLocalOnly = useAppSelector(lastLoadedRepositoryIsLocalOnlySelector);
+  const onToggleRemote = useCallback(
+    (remote: boolean) => {
+      dispatch(setBranchFilter({ remote }));
+    },
+    [dispatch]
+  );
   const branchNameLookup = useMemo(() => {
     const lookup: Record<string, true> = Object.create(null);
     for (const name of branchNames) lookup[name] = true;
@@ -433,6 +449,15 @@ export const NewBranchFormConnected = () => {
                 }}
               />
             </div>
+            {!isLocalOnly && (
+              <Toggle
+                size="sm"
+                css={remoteToggleStyle}
+                label={t("branches.remote")}
+                selected={isRemoteOn}
+                onChange={onToggleRemote}
+              />
+            )}
             {errorMessage ? (
               <Text variant="paragraphMD" css={errorMessageStyle}>
                 {errorMessage}

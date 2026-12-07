@@ -25,6 +25,9 @@ import backgroundProcessesReducer, {
 import branchesReducer, {
   initialState as branchesInitialState,
 } from "@renderer/state/slices/branchesSlice";
+import globalReducer, {
+  initialState as globalInitialState,
+} from "@renderer/state/slices/globalSlice";
 import repositoriesReducer from "@renderer/state/slices/repositoriesSlice";
 import { resetLoreEventDispatcher } from "@renderer/utils/loreEventDispatcher";
 import { render, screen } from "@testing-library/react";
@@ -74,12 +77,17 @@ const makeStore = () => {
 
   const store = configureStore({
     reducer: {
+      global: globalReducer,
       repositories: repositoriesReducer,
       branches: branchesReducer,
       backgroundProcesses: backgroundProcessesReducer,
       router: () => ({ location: { pathname: "/" } }),
     },
     preloadedState: {
+      global: {
+        ...globalInitialState,
+        branchFilter: { local: true, remote: true, archived: false },
+      },
       branches: { ...branchesInitialState, defaultBranchName: "" },
     },
     middleware: (getDefaultMiddleware) =>

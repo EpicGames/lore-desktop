@@ -1,7 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
+import { BRANCH_LIST_SPLIT_ENABLED } from "@renderer/utils/branchListScope";
+
 import { loreBranchList } from "../actions/loreBranchList";
+import { branchFilterSelector } from "../selectors/branchFilterSelector";
+import { repositoryIsLocalOnlySelector } from "../selectors/repositoryIsLocalOnlySelector";
 
 import type { SliceRepository } from "../slices/repositoriesSlice";
 import type { AppDispatch } from "../store";
@@ -39,7 +43,11 @@ const RULES: Record<BranchListTrigger, BranchListRefreshRule> = {
   push: LOCAL_ONLY_CHANGE,
   sync: { local: "force", remote: "force" },
   manual: { local: "force", remote: "force" },
-  remoteEnabled: { local: "force", remote: "force" },
+  // With the split off the remote half rides the combined local listing.
+  remoteEnabled: {
+    local: BRANCH_LIST_SPLIT_ENABLED ? "none" : "force",
+    remote: "force",
+  },
   view: { local: "throttled", remote: "throttled" },
 };
 
@@ -55,23 +63,34 @@ export function dispatchBranchListRefresh(
   rule: BranchListRefreshRule,
   opts: { background?: boolean; showProgress?: boolean } = {}
 ): Promise<unknown> {
-  // Only local gets progress/failure flags (FAILED rows, banners): remote fails
-  // routinely offline or signed out, so it only records listStatus.remote.error.
-  const settled: Promise<unknown>[] = [];
-  for (const location of ["local", "remote"] as const) {
-    const mode = rule[location];
-    if (mode === "none") continue;
-    settled.push(
-      dispatch(
-        loreBranchList({
-          repositoryId: repository.id,
-          path: repository.repositoryPath,
-          location,
-          force: mode === "force",
-          ...(location === "local" ? opts : {}),
-        })
-      )
-    );
-  }
-  return Promise.all(settled);
+  // A thunk so the Remote-filter check reads current state in this one place.
+  return dispatch((_dispatch, getState) => {
+    const state = getState();
+    // Judged by the target repo's path, not the loaded one: a commit can land
+    // in a repo that is no longer the loaded one.
+    const remoteEnabled =
+      branchFilterSelector(state).remote &&
+      !repositoryIsLocalOnlySelector(state, repository.repositoryPath);
+
+    // Remote fails routinely offline or signed out: deferred, silent toast here;
+    // remoteBranchesAlertMiddleware owns its one failure banner.
+    const settled: Promise<unknown>[] = [];
+    for (const location of ["local", "remote"] as const) {
+      const mode = rule[location];
+      if (mode === "none") continue;
+      if (location === "remote" && !remoteEnabled) continue;
+      settled.push(
+        dispatch(
+          loreBranchList({
+            repositoryId: repository.id,
+            path: repository.repositoryPath,
+            location,
+            force: mode === "force",
+            ...(location === "local" ? opts : { showDeferredProgress: true }),
+          })
+        )
+      );
+    }
+    return Promise.all(settled);
+  });
 }

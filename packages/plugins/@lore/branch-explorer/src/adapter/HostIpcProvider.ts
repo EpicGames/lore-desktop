@@ -82,6 +82,8 @@ export class HostIpcProvider implements IIpcProvider {
   // data.on("repository.branches"). Created in init(), torn down in dispose().
   private branchSetSync: BranchSetSync | null = null;
   private branchesSub: Disposable | null = null;
+  private remoteEnabledSub: Disposable | null = null;
+  private lastRemoteEnabled: boolean | undefined;
   // Current (synced) revision subscription driving the branchSynced seed's
   // freshness. Created in init(), torn down in dispose(). Its emit dedups
   // against lastSeededRevision.
@@ -233,17 +235,38 @@ export class HostIpcProvider implements IIpcProvider {
       readRevisions: (branchId) => this.readRevisionsViaStream(branchId),
     });
 
+    this.remoteEnabledSub = this.deps.data.on(
+      "repository.remoteBranchesEnabled",
+      (enabled: boolean) => {
+        if (this.disposed) return;
+        const changed =
+          this.lastRemoteEnabled !== undefined &&
+          this.lastRemoteEnabled !== enabled;
+        this.lastRemoteEnabled = enabled;
+        if (changed) this.branchSetSync?.resetBaseline();
+      }
+    );
+
+    // The host flushes the flag and the list in one pass, in an order set by
+    // app-wide subscription history. Diffing a microtask later lets the flag
+    // reset the baseline first either way. The replay inside on() stays sync.
+    let replaying = true;
+    const syncBranches = (branches: Branch[] | undefined) => {
+      if (this.disposed) return;
+      try {
+        this.branchSetSync?.sync(branches);
+      } catch (err) {
+        this.logCallbackError("data.on(repository.branches)", err);
+      }
+    };
     this.branchesSub = this.deps.data.on(
       "repository.branches",
       (branches: Branch[] | undefined) => {
-        if (this.disposed) return;
-        try {
-          this.branchSetSync?.sync(branches);
-        } catch (err) {
-          this.logCallbackError("data.on(repository.branches)", err);
-        }
+        if (replaying) syncBranches(branches);
+        else queueMicrotask(() => syncBranches(branches));
       }
     );
+    replaying = false;
 
     // Init seeds, sequenced after the branch subscription so the branchSynced
     // seed is not mistaken for a diff-driven event.
@@ -354,6 +377,8 @@ export class HostIpcProvider implements IIpcProvider {
     this.disposed = true;
     this.branchesSub?.dispose();
     this.branchesSub = null;
+    this.remoteEnabledSub?.dispose();
+    this.remoteEnabledSub = null;
     this.currentRevisionSub?.dispose();
     this.currentRevisionSub = null;
     // branchSetSync.dispose() clears its poll timers and latches its own

@@ -3,7 +3,9 @@
 
 import { createSelector } from "@reduxjs/toolkit";
 import { sortBranchList } from "@renderer/utils/sortBranchList";
+import { STABLE_EMPTY_OBJECT } from "@renderer/utils/stableReferences";
 
+import { isRemoteBranchListingEnabledSelector } from "./branchFilterSelector";
 import { lastLoadedRepositorySelectedBranchNameSelector } from "./lastLoadedRepositorySelectedBranchSelector";
 import {
   hasLastLoadedRepositorySelector,
@@ -44,19 +46,33 @@ export const lastLoadedRepositoryHasNoCompletedBranchListSelector =
     (branchList) => !branchList?.hasCompletedBranchList
   );
 
+// Remote entries that may be shown: none while Remote is off, so persisted
+// remote-only rows never leak into pickers or the plugin API.
+export const lastLoadedRepositoryEnabledRemoteBranchesSelector = createSelector(
+  [
+    lastLoadedRepositoryRemoteBranchesSelector,
+    isRemoteBranchListingEnabledSelector,
+  ],
+  (remote, enabled) => (enabled || !remote ? remote : STABLE_EMPTY_OBJECT)
+);
+
 // Opening the switcher refetches when no list has completed, one is still loading,
 // or the last local or remote listing failed (failures aren't cached, so it retries).
 export const lastLoadedRepositoryBranchListNeedsRefetchSelector =
   createSelector(
-    [hasLastLoadedRepositorySelector, lastLoadedRepositoryBranchListSelector],
-    (hasRepository, branchList) => {
+    [
+      hasLastLoadedRepositorySelector,
+      lastLoadedRepositoryBranchListSelector,
+      isRemoteBranchListingEnabledSelector,
+    ],
+    (hasRepository, branchList, remoteEnabled) => {
       if (!hasRepository) return false;
       if (!branchList) return true;
       return (
         !branchList.hasCompletedBranchList ||
         branchList.isListingBranches ||
         !!branchList.listStatus?.local.error ||
-        !!branchList.listStatus?.remote.error
+        (remoteEnabled && !!branchList.listStatus?.remote.error)
       );
     }
   );
@@ -72,7 +88,7 @@ export const lastLoadedRepositoryBranchesSelector = createSelector(
   [
     hasLastLoadedRepositorySelector,
     lastLoadedRepositoryLocalBranchesSelector,
-    lastLoadedRepositoryRemoteBranchesSelector,
+    lastLoadedRepositoryEnabledRemoteBranchesSelector,
     lastLoadedRepositoryDefaultBranchIdSelector,
     lastLoadedRepositoryDefaultBranchNameSelector,
     lastLoadedRepositorySelectedBranchNameSelector,

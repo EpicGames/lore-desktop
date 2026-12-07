@@ -8,10 +8,14 @@
 
 import { configureStore } from "@reduxjs/toolkit";
 import { loreLoadRepository } from "@renderer/state/actions/loreLoadRepository";
+import archivedBranchesReducer from "@renderer/state/slices/archivedBranchesSlice";
 import branchesReducer, {
   initialState as branchesInitialState,
 } from "@renderer/state/slices/branchesSlice";
 import filesTreeReducer from "@renderer/state/slices/filesTreeSlice";
+import globalReducer, {
+  initialState as globalInitialState,
+} from "@renderer/state/slices/globalSlice";
 import repositoriesReducer from "@renderer/state/slices/repositoriesSlice";
 import submitFlowReducer from "@renderer/state/slices/submitFlowSlice";
 import usersReducer from "@renderer/state/slices/usersSlice";
@@ -88,14 +92,20 @@ const branch = (id: string, name: string) =>
 const makeStore = () =>
   configureStore({
     reducer: {
+      global: globalReducer,
       repositories: repositoriesReducer,
       filesTree: filesTreeReducer,
       submitFlow: submitFlowReducer,
       branches: branchesReducer,
+      archivedBranches: archivedBranchesReducer,
       users: usersReducer,
       router: () => ({ location: { pathname: "/" } }),
     },
     preloadedState: {
+      global: {
+        ...globalInitialState,
+        branchFilter: { local: true, remote: true, archived: false },
+      },
       branches: {
         ...branchesInitialState,
         selectedBranchId: "branch-main",

@@ -86,9 +86,14 @@ vi.mock(
   })
 );
 
+vi.mock("@renderer/state/selectors/branchFilterSelector", () => ({
+  branchFilterSelector: () => ({ local: true, remote: false, archived: false }),
+}));
+
 vi.mock("@renderer/state/selectors/lastLoadedRepositorySelector", () => ({
   lastLoadedRepositoryIdSelector: () => "repo-id",
   lastLoadedRepositoryRepositoryPathSelector: () => "/repos/test",
+  lastLoadedRepositoryIsLocalOnlySelector: () => false,
 }));
 
 vi.mock("@epicgames/eds-react", async (importOriginal) => ({

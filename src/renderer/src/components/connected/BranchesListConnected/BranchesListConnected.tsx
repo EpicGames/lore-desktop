@@ -4,13 +4,16 @@
 import { Text, themeVars } from "@epicgames/eds-react";
 import { BranchListItem } from "@renderer/components/BranchListItem";
 import { BRANCH_GRID_COLUMNS } from "@renderer/components/BranchListItem/branchGridColumns";
+import { loreBranchListArchived } from "@renderer/state/actions/loreBranchListArchived";
+import { loreBranchRestore } from "@renderer/state/actions/loreBranchRestore";
 import { loreBranchSwitch } from "@renderer/state/actions/loreBranchSwitch";
 import { useAppDispatch, useAppSelector } from "@renderer/state/hooks";
 import {
   dispatchBranchListRefresh,
   branchListRefreshRule,
 } from "@renderer/state/middlewares/branchListRefreshRules";
-import { lastLoadedRepositoryCombinedBranchesSelector } from "@renderer/state/selectors/lastLoadedRepositoryCombinedBranches";
+import { branchFilterSelector } from "@renderer/state/selectors/branchFilterSelector";
+import { lastLoadedRepositoryFilteredBranchesSelector } from "@renderer/state/selectors/lastLoadedRepositoryCombinedBranches";
 import { lastLoadedRepositoryCurrentBranchHasStagedFilesSelector } from "@renderer/state/selectors/lastLoadedRepositoryCurrentBranchHasStagedFilesSelector";
 import { lastLoadedRepositoryHasConflictsSelector } from "@renderer/state/selectors/lastLoadedRepositoryHasConflictsSelector";
 import {
@@ -91,7 +94,7 @@ export const BranchesListConnected = ({
     lastLoadedRepositoryLocalIdentitySelector
   );
   const allBranches = useAppSelector(
-    lastLoadedRepositoryCombinedBranchesSelector
+    lastLoadedRepositoryFilteredBranchesSelector
   );
   const archiving = useAppSelector((state) =>
     repositoryId ? state.branches.archivingBranches?.[repositoryId] : undefined
@@ -114,6 +117,10 @@ export const BranchesListConnected = ({
     lastLoadedRepositoryDefaultBranchNameSelector
   );
 
+  const showsArchived = useAppSelector(
+    (state) => branchFilterSelector(state).archived
+  );
+
   const scrollRef = useRef<HTMLDivElement>(null);
   scrollRef.current = scrollElement ?? null;
 
@@ -129,6 +136,12 @@ export const BranchesListConnected = ({
       { showProgress: true }
     );
   }, [dispatch, repositoryId, repositoryPath]);
+
+  useEffect(() => {
+    if (!showsArchived || !repositoryId || !repositoryPath) return;
+    // Throttled in loreQueue, so toggling the chip repeatedly stays cheap.
+    dispatch(loreBranchListArchived({ repositoryId, path: repositoryPath }));
+  }, [dispatch, repositoryId, repositoryPath, showsArchived]);
 
   const currentBranchHasStagedFiles = useAppSelector(
     lastLoadedRepositoryCurrentBranchHasStagedFilesSelector
@@ -164,6 +177,26 @@ export const BranchesListConnected = ({
       }
     },
     [dispatch, hasConflicts, isSwitchingBranch, repositoryId, repositoryPath]
+  );
+
+  const restoringIds = useRef<Record<string, true>>(Object.create(null));
+  const handleRestore = useCallback(
+    async (branchId: string) => {
+      if (!repositoryId || !repositoryPath || restoringIds.current[branchId]) {
+        return;
+      }
+      restoringIds.current[branchId] = true;
+      try {
+        await dispatch(
+          loreBranchRestore({ repositoryId, repositoryPath, branchId })
+        ).unwrap();
+      } catch (error) {
+        console.error((error as Error).message ?? String(error));
+      } finally {
+        delete restoringIds.current[branchId];
+      }
+    },
+    [dispatch, repositoryId, repositoryPath]
   );
 
   return (
@@ -212,6 +245,7 @@ export const BranchesListConnected = ({
                   isLocalOnly={isLocalOnly}
                   localIdentity={localIdentity}
                   onItemDoubleClick={handleBranchDoubleClick}
+                  onRestore={handleRestore}
                 />
               );
             })}

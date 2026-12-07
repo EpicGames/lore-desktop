@@ -1,7 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
-import { Counter, Tag, Text, themeVars, Tooltip } from "@epicgames/eds-react";
+import {
+  Button,
+  Counter,
+  Tag,
+  Text,
+  themeVars,
+  Tooltip,
+} from "@epicgames/eds-react";
 import { LoreBranchLocation } from "@lore-vcs/sdk/types/enums";
 import { spacing } from "@renderer/theme/spacing";
 import { ellipsisStyle } from "@renderer/theme/styles";
@@ -81,6 +88,7 @@ export interface ILoreBranchExtended extends LoreBranchListEntryEventData {
   localRevision?: string;
   remoteRevision?: string;
   "creator-username"?: string;
+  isArchived?: boolean;
 }
 
 const tagsContainerStyle: CssProps = {
@@ -119,6 +127,13 @@ const cursorDefaultStyle: CssProps = {
   cursor: "default",
 };
 
+const archivedRowStyle: CssProps = {
+  cursor: "default",
+  "& > *:not(:last-child)": { opacity: 0.6 },
+};
+
+const archivedCtaStyle: CssProps = { opacity: 1 };
+
 const archivingRowStyle: CssProps = {
   opacity: 0.5,
   "&:hover": {
@@ -141,6 +156,7 @@ export interface BranchListItemProps {
   isLocalOnly?: boolean;
   localIdentity?: string;
   onItemDoubleClick?: (branchName: string, isCurrent: boolean) => void;
+  onRestore?: (branchId: string) => void;
 }
 
 export const BranchListItem = memo(
@@ -156,6 +172,7 @@ export const BranchListItem = memo(
     isLocalOnly = false,
     localIdentity,
     onItemDoubleClick,
+    onRestore,
   }: BranchListItemProps) => {
     const { t } = useTranslation();
     const [hasHovered, setHasHovered] = useState(false);
@@ -167,10 +184,16 @@ export const BranchListItem = memo(
       resolvedName: branch["creator-username"],
     });
 
+    const isArchived = !!branch.isArchived;
+
     const handleDoubleClick = useCallback(() => {
-      if (isArchiving) return;
+      if (isArchiving || isArchived) return;
       onItemDoubleClick?.(branch.name, isCurrent);
-    }, [onItemDoubleClick, branch.name, isCurrent, isArchiving]);
+    }, [onItemDoubleClick, branch.name, isCurrent, isArchiving, isArchived]);
+
+    const handleRestore = useCallback(() => {
+      onRestore?.(branch.id);
+    }, [onRestore, branch.id]);
 
     // The actions container goes inert rather than disabling each button so
     // plugin contributions in the slot, which take no disabled prop, are covered.
@@ -181,9 +204,10 @@ export const BranchListItem = memo(
           branchItemContentStyle,
           isFirst && firstItemBorderStyle,
           isLast && lastItemBorderStyle,
-          isCurrent || isSwitchingBranch || isArchiving
+          isCurrent || isSwitchingBranch || isArchiving || isArchived
             ? cursorDefaultStyle
             : cursorPointerStyle,
+          isArchived && archivedRowStyle,
           isArchiving && archivingRowStyle,
         ]}
         aria-busy={isArchiving || undefined}
@@ -214,6 +238,9 @@ export const BranchListItem = memo(
               <Tag label={t("default")} color="neutral" size="sm" />
             )}
             {isCurrent && <Tag label={t("selected")} color="blue" size="sm" />}
+            {isArchived && (
+              <Tag label={t("branches.archived")} color="neutral" size="sm" />
+            )}
             {isArchiving && (
               <Tag label={t("branches.archiving")} color="neutral" size="sm" />
             )}
@@ -231,31 +258,43 @@ export const BranchListItem = memo(
           </Text>
         </div>
         <div css={locationTagsContainerStyle}>
-          {branch.location === LoreBranchLocation.LOCAL ||
-          branch.localRevision ? (
+          {!isArchived &&
+          (branch.location === LoreBranchLocation.LOCAL ||
+            branch.localRevision) ? (
             <Tag label={t("branches.local")} color="brown" size="sm" />
           ) : null}
-          {branch.location === LoreBranchLocation.REMOTE ||
-          branch.remoteRevision ? (
+          {!isArchived &&
+          (branch.location === LoreBranchLocation.REMOTE ||
+            branch.remoteRevision) ? (
             <Tag label={t("branches.remote")} color="green" size="sm" />
           ) : null}
         </div>
-        <div css={branchCtaContainerStyle} inert={isArchiving}>
-          <OverridableSlot tag="branch-row.actions" branchName={branch.name}>
-            {hasHovered && (
-              <BranchListItemCTAConnected
-                branch={branch}
-                branchingDisabled={hasStagedFiles}
-              />
-            )}
-          </OverridableSlot>
-        </div>
+        {isArchived ? (
+          <div css={[branchCtaContainerStyle, archivedCtaStyle]}>
+            <Button variant="ghost" size="sm" onClick={handleRestore}>
+              {t("branches.restore")}
+            </Button>
+          </div>
+        ) : (
+          <div css={branchCtaContainerStyle} inert={isArchiving}>
+            <OverridableSlot tag="branch-row.actions" branchName={branch.name}>
+              {hasHovered && (
+                <BranchListItemCTAConnected
+                  branch={branch}
+                  branchingDisabled={hasStagedFiles}
+                />
+              )}
+            </OverridableSlot>
+          </div>
+        )}
       </div>
     );
   },
   (prev, next) =>
     // Stable identity; comparing it prevents a row holding a stale closure.
     prev.onItemDoubleClick === next.onItemDoubleClick &&
+    prev.onRestore === next.onRestore &&
+    prev.branch.isArchived === next.branch.isArchived &&
     prev.branch.id === next.branch.id &&
     prev.isFirst === next.isFirst &&
     prev.isLast === next.isLast &&

@@ -7,6 +7,11 @@ import {
   type MiddlewareAPI,
   type UnknownAction,
 } from "@reduxjs/toolkit";
+import {
+  branchListQueueKey,
+  type BranchListLocation,
+} from "@renderer/utils/branchListScope";
+import { cancelReads } from "@renderer/utils/loreReadCancellation";
 
 import {
   branchListRefreshRule,
@@ -23,17 +28,21 @@ import { loreLoadRepository } from "../actions/loreLoadRepository";
 import { loreRevisionCommit } from "../actions/loreRevisionCommit";
 import { loreRevisionSync } from "../actions/loreRevisionSync";
 import {
+  branchFilterSelector,
+  isRemoteBranchListingEnabledSelector,
+} from "../selectors/branchFilterSelector";
+import {
   lastLoadedRepositoryIdSelector,
   lastLoadedRepositorySelector,
 } from "../selectors/lastLoadedRepositorySelector";
 import { loreBranchListEnd } from "../slices/branchesSlice";
+import { setBranchFilter } from "../slices/globalSlice";
 import {
   getRepositoryEntryKey,
   type SliceRepository,
 } from "../slices/repositoriesSlice";
 
 import type { AppDispatch, RootState } from "../store";
-import type { BranchListLocation } from "@renderer/utils/branchListScope";
 
 function isServerOnlyBranch(
   state: RootState,
@@ -133,6 +142,10 @@ export const branchListMiddleware: Middleware = (
       );
     }
 
+    const wasRemoteOn = setBranchFilter.match(action)
+      ? branchFilterSelector(storeApi.getState()).remote
+      : false;
+
     // A server-only branch leaves no live listing (the archive drops it from remote
     // at once), so the shrink check below never sees it; reload its tombstone here.
     const serverOnlyArchive =
@@ -146,6 +159,45 @@ export const branchListMiddleware: Middleware = (
         : null;
 
     next(action);
+
+    // Turning Remote on lists it at once; turning it off issues nothing.
+    if (
+      setBranchFilter.match(action) &&
+      action.payload.remote &&
+      !wasRemoteOn
+    ) {
+      // Repos opened earlier listed local only; their next load must run
+      // firstLoad again so remote is listed.
+      for (const key of Object.keys(refreshedRepositoryKeys)) {
+        delete refreshedRepositoryKeys[key];
+      }
+      const loaded = lastLoadedRepositorySelector(storeApi.getState());
+      if (loaded) {
+        refreshedRepositoryKeys[getRepositoryEntryKey(loaded)] = true;
+        if (isRemoteBranchListingEnabledSelector(storeApi.getState())) {
+          dispatchBranchListRefresh(
+            storeApi.dispatch,
+            loaded,
+            branchListRefreshRule("remoteEnabled"),
+            { background: true }
+          );
+        }
+      }
+    }
+
+    // The remote half is no longer shown, so a listing still running only
+    // holds a queue slot; on a large repository it can run for minutes.
+    if (
+      setBranchFilter.match(action) &&
+      wasRemoteOn &&
+      !branchFilterSelector(storeApi.getState()).remote
+    ) {
+      const loaded = lastLoadedRepositorySelector(storeApi.getState());
+      if (loaded) {
+        const remoteKey = branchListQueueKey("remote", loaded.id);
+        cancelReads("branchList", (read) => read.queueKey === remoteKey);
+      }
+    }
 
     if (
       serverOnlyArchive &&

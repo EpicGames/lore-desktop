@@ -100,6 +100,9 @@ const getMessage = (
       messageParams: { repositoryName: arg.repositoryName },
     };
   }
+  if (baseType === "lore/branchList" && arg?.location === "remote") {
+    return { messageKey: "branches.toast.fetchingRemote" };
+  }
   return { messageKey: messageKeyMap[baseType] };
 };
 

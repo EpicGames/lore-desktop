@@ -75,7 +75,7 @@ Subscribing to an event your manifest does not declare rejects at subscribe time
 
 ### `useCurrentRepository()`
 
-Returns the active `{ path, name } | null`.
+Returns the active `{ path, name, localOnly } | null`.
 
 ```ts
 import { useCurrentRepository } from "@lore-vcs/desktop-plugins-sdk/react";
@@ -91,7 +91,7 @@ This is a convenience wrapper over `bridge.data.on("repository.current", ...)`. 
 
 ```ts
 const bridge = useBridge();
-const [repo, setRepo] = useState<{ path: string; name: string } | null>(null);
+const [repo, setRepo] = useState<{ path: string; name: string; localOnly: boolean } | null>(null);
 
 useEffect(() => {
   const sub = bridge.data.on("repository.current", (value) => {

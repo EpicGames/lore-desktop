@@ -9,6 +9,9 @@
 // @vitest-environment jsdom
 
 import { configureStore } from "@reduxjs/toolkit";
+import globalReducer, {
+  initialState as globalInitialState,
+} from "@renderer/state/slices/globalSlice";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { loreBranchList } from "../../actions/loreBranchList";
@@ -66,10 +69,15 @@ const CLI_BRANCH = { id: "mytest3-id", name: "mytest3" };
 function makeStore() {
   return configureStore({
     reducer: {
+      global: globalReducer,
       repositories: repositoriesReducer,
       branches: branchesReducer,
     },
     preloadedState: {
+      global: {
+        ...globalInitialState,
+        branchFilter: { local: true, remote: true, archived: false },
+      },
       repositories: {
         ...repositoriesInitialState,
         list: {
@@ -156,6 +164,7 @@ describe("branch list cold start (wired)", () => {
       path: REPO_PATH,
       force: false,
       location: "remote",
+      showDeferredProgress: true,
     });
   });
 

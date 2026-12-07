@@ -3,7 +3,9 @@
 
 import { type Middleware, type MiddlewareAPI } from "@reduxjs/toolkit";
 
+import { loreBranchInfoLookup } from "../actions/loreBranchInfoLookup";
 import { loreLoadRepository } from "../actions/loreLoadRepository";
+import { lastLoadedRepositorySelector } from "../selectors/lastLoadedRepositorySelector";
 import { setMergingFromBranchName } from "../slices/branchesSlice";
 
 import type { SliceRepository } from "../slices/repositoriesSlice";
@@ -47,11 +49,11 @@ export const conflictBranchTrackingMiddleware: Middleware = (
       }
 
       const state = storeApi.getState();
-      const branches = state.branches.list[repositoryId];
-
-      if (!branches) {
-        return;
-      }
+      // No list yet (fresh clone in conflict) still allows the lookup below.
+      const branches = state.branches.list[repositoryId] ?? {
+        local: {},
+        remote: {},
+      };
 
       const branchId = repository.statusRevision.revisionMergedParentBranch;
 
@@ -87,6 +89,43 @@ export const conflictBranchTrackingMiddleware: Middleware = (
           if (remoteBranchByRevision) {
             branchName = remoteBranchByRevision.name;
           }
+        }
+      }
+
+      // Neither listing holds it (e.g. Remote is off): resolve it by id once.
+      // The repeated loads of a conflicted repo must not re-ask the server.
+      if (!branchName && branchId && branchId !== ZERO_HASH) {
+        const lookedUp = state.branches.lookedUp?.[repositoryId];
+        if (lookedUp?.[branchId]) {
+          branchName = lookedUp[branchId].name;
+        } else if (!lookedUp || !Object.hasOwn(lookedUp, branchId)) {
+          void storeApi
+            .dispatch(
+              loreBranchInfoLookup({
+                repositoryId,
+                path: repository.repositoryPath,
+                branch: branchId,
+              })
+            )
+            .then((result) => {
+              if (!loreBranchInfoLookup.fulfilled.match(result)) return;
+              const latest = storeApi.getState();
+              const loaded = lastLoadedRepositorySelector(latest);
+              // The merge may have been aborted or the repo switched meanwhile.
+              const stillMerging =
+                loaded?.id === repositoryId &&
+                loaded.statusRevision.revisionMergedParentBranch === branchId &&
+                loaded.statusFiles.some((file) => file.flagConflict);
+              if (
+                stillMerging &&
+                result.payload &&
+                latest.branches.mergingFromBranchName !== result.payload.name
+              ) {
+                storeApi.dispatch(
+                  setMergingFromBranchName(result.payload.name)
+                );
+              }
+            });
         }
       }
 

@@ -13,6 +13,7 @@ import { configureStore, createAsyncThunk } from "@reduxjs/toolkit";
 import { loreLoadRepository } from "@renderer/state/actions/loreLoadRepository";
 import branchesReducer from "@renderer/state/slices/branchesSlice";
 import filesTreeReducer from "@renderer/state/slices/filesTreeSlice";
+import globalReducer from "@renderer/state/slices/globalSlice";
 import repositoriesReducer from "@renderer/state/slices/repositoriesSlice";
 import revisionsReducer, {
   selectRevisionsBranch,
@@ -88,6 +89,7 @@ let recorded: UnknownAction[] = [];
 const makeStore = () =>
   configureStore({
     reducer: {
+      global: globalReducer,
       repositories: repositoriesReducer,
       filesTree: filesTreeReducer,
       submitFlow: submitFlowReducer,

@@ -15,6 +15,7 @@
 // @vitest-environment jsdom
 
 import { LoreBranchLocation, LoreEventTag } from "@lore-vcs/sdk/types/enums";
+import { registerCancellableRead } from "@renderer/utils/loreReadCancellation";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { loreBranchArchive } from "../../actions/loreBranchArchive";
@@ -26,6 +27,7 @@ import { loreRevisionCommit } from "../../actions/loreRevisionCommit";
 import { loreRevisionSync } from "../../actions/loreRevisionSync";
 import { lastLoadedRepositorySelector } from "../../selectors/lastLoadedRepositorySelector";
 import { loreBranchListEnd } from "../../slices/branchesSlice";
+import { setBranchFilter } from "../../slices/globalSlice";
 import { getRepositoryEntryKey } from "../../slices/repositoriesSlice";
 import { branchListMiddleware } from "../branchListMiddleware";
 
@@ -85,16 +87,28 @@ function listOf(...repos: SliceRepository[]) {
   return list;
 }
 
-function makeStoreApi(openRepos: SliceRepository[]) {
-  const dispatch = vi.fn();
+const REMOTE_ON = { local: true, remote: true, archived: false };
+
+// Runs thunks like the real store, so dispatchBranchListRefresh can read state.
+function thunkAwareDispatch(getState: () => RootState) {
+  const dispatch: ReturnType<typeof vi.fn> = vi.fn((action: unknown) =>
+    typeof action === "function" ? action(dispatch, getState) : action
+  );
+  return dispatch;
+}
+
+function makeStoreApi(openRepos: SliceRepository[], branchFilter = REMOTE_ON) {
+  const getState = vi.fn(
+    () =>
+      ({
+        repositories: { list: listOf(...openRepos) },
+        global: { branchFilter },
+        branches: { list: {} },
+      }) as unknown as RootState
+  );
+  const dispatch = thunkAwareDispatch(getState);
   const storeApi = {
-    getState: vi.fn(
-      () =>
-        ({
-          repositories: { list: listOf(...openRepos) },
-          branches: { list: {} },
-        }) as unknown as RootState
-    ),
+    getState,
     dispatch,
   } as unknown as MiddlewareAPI<AppDispatch, RootState>;
   return { storeApi, dispatch };
@@ -107,16 +121,18 @@ function makeStoreApiWithBranchDiff(
   branchesBefore: IInitialStateType,
   branchesAfter: IInitialStateType
 ) {
-  const dispatch = vi.fn();
   let reduced = false;
+  const getState = vi.fn(() => {
+    const branches = reduced ? branchesAfter : branchesBefore;
+    return {
+      repositories: { list: listOf(...openRepos) },
+      global: { branchFilter: REMOTE_ON },
+      branches,
+    } as unknown as RootState;
+  });
+  const dispatch = thunkAwareDispatch(getState);
   const storeApi = {
-    getState: vi.fn(() => {
-      const branches = reduced ? branchesAfter : branchesBefore;
-      return {
-        repositories: { list: listOf(...openRepos) },
-        branches,
-      } as unknown as RootState;
-    }),
+    getState,
     dispatch,
   } as unknown as MiddlewareAPI<AppDispatch, RootState>;
   const next = vi.fn(() => {
@@ -184,6 +200,7 @@ describe("branchListMiddleware", () => {
       path: "/repo",
       force: false,
       location: "remote",
+      showDeferredProgress: true,
     });
   });
 
@@ -228,6 +245,7 @@ describe("branchListMiddleware", () => {
       path: "/repo",
       force: false,
       location: "remote",
+      showDeferredProgress: true,
     });
   });
 
@@ -262,6 +280,7 @@ describe("branchListMiddleware", () => {
       path: "/other-repo",
       force: false,
       location: "remote",
+      showDeferredProgress: true,
     });
   });
 
@@ -299,6 +318,7 @@ describe("branchListMiddleware", () => {
       path: "/repo",
       force: false,
       location: "remote",
+      showDeferredProgress: true,
     });
   });
 
@@ -348,6 +368,7 @@ describe("branchListMiddleware", () => {
       path: "/other-repo",
       force: false,
       location: "remote",
+      showDeferredProgress: true,
     });
   });
 
@@ -369,6 +390,125 @@ describe("branchListMiddleware", () => {
     expect(loreBranchList).toHaveBeenCalledWith(
       expect.objectContaining({ location: "remote", force: true })
     );
+  });
+
+  it("turning remote on forces a remote listing", () => {
+    const { storeApi } = makeStoreApi([repoOne]);
+    vi.mocked(lastLoadedRepositorySelector).mockReturnValue(
+      repoOne as unknown as ReturnType<typeof lastLoadedRepositorySelector>
+    );
+    const wasOff = { local: true, remote: false, archived: false };
+    vi.mocked(storeApi.getState).mockReturnValueOnce({
+      repositories: { list: listOf(repoOne) },
+      global: { branchFilter: wasOff },
+    } as unknown as RootState);
+
+    branchListMiddleware(storeApi)(vi.fn())(setBranchFilter({ remote: true }));
+
+    expect(loreBranchList).toHaveBeenCalledWith(
+      expect.objectContaining({
+        location: "remote",
+        showDeferredProgress: true,
+        force: true,
+      })
+    );
+  });
+
+  it("turning remote on makes repos opened earlier list remote on their next load", () => {
+    let branchFilter = { local: true, remote: false, archived: false };
+    const getState = vi.fn(
+      () =>
+        ({
+          repositories: { list: listOf(repoOne, repoTwo) },
+          global: { branchFilter },
+        }) as unknown as RootState
+    );
+    const dispatch = thunkAwareDispatch(getState);
+    const storeApi = { getState, dispatch } as unknown as MiddlewareAPI<
+      AppDispatch,
+      RootState
+    >;
+    const next = vi.fn((action: unknown) => {
+      if (setBranchFilter.match(action as never)) {
+        branchFilter = { ...branchFilter, remote: true };
+      }
+    });
+    const run = branchListMiddleware(storeApi)(next);
+    const loaded = (repo: SliceRepository) =>
+      vi
+        .mocked(lastLoadedRepositorySelector)
+        .mockReturnValue(
+          repo as unknown as ReturnType<typeof lastLoadedRepositorySelector>
+        );
+
+    loaded(repoOne);
+    run(loadRepositoryFulfilled(repoOne, "req-a"));
+    loaded(repoTwo);
+    run(loadRepositoryFulfilled(repoTwo, "req-b"));
+    run(setBranchFilter({ remote: true }));
+    vi.mocked(loreBranchList).mockClear();
+
+    loaded(repoOne);
+    run(loadRepositoryFulfilled(repoOne, "req-a2"));
+
+    expect(loreBranchList).toHaveBeenCalledWith(
+      expect.objectContaining({
+        repositoryId: "repo-1",
+        location: "remote",
+        showDeferredProgress: true,
+        force: false,
+      })
+    );
+  });
+
+  it("turning remote off issues nothing", () => {
+    const { storeApi } = makeStoreApi([repoOne]);
+    vi.mocked(lastLoadedRepositorySelector).mockReturnValue(
+      repoOne as unknown as ReturnType<typeof lastLoadedRepositorySelector>
+    );
+
+    branchListMiddleware(storeApi)(vi.fn())(setBranchFilter({ remote: false }));
+
+    expect(loreBranchList).not.toHaveBeenCalled();
+  });
+
+  it("turning remote off cancels the loaded repository's running remote listing only", () => {
+    const off = { local: true, remote: false, archived: false };
+    const { storeApi } = makeStoreApi([repoOne], off);
+    vi.mocked(lastLoadedRepositorySelector).mockReturnValue(
+      repoOne as unknown as ReturnType<typeof lastLoadedRepositorySelector>
+    );
+    vi.mocked(storeApi.getState).mockReturnValueOnce({
+      repositories: { list: listOf(repoOne) },
+      global: { branchFilter: REMOTE_ON },
+    } as unknown as RootState);
+    const abortRemote = vi.fn();
+    const abortLocal = vi.fn();
+    const abortOtherRepo = vi.fn();
+    const unregister = [
+      registerCancellableRead("branchList", {
+        abort: abortRemote,
+        repositoryPath: "/repo",
+        queueKey: "branchList:remote:repo-1",
+      }),
+      registerCancellableRead("branchList", {
+        abort: abortLocal,
+        repositoryPath: "/repo",
+        queueKey: "branchList:local:repo-1",
+      }),
+      registerCancellableRead("branchList", {
+        abort: abortOtherRepo,
+        repositoryPath: "/other-repo",
+        queueKey: "branchList:remote:repo-2",
+      }),
+    ];
+
+    branchListMiddleware(storeApi)(vi.fn())(setBranchFilter({ remote: false }));
+    for (const u of unregister) u();
+
+    expect(abortRemote).toHaveBeenCalledTimes(1);
+    expect(abortLocal).not.toHaveBeenCalled();
+    expect(abortOtherRepo).not.toHaveBeenCalled();
   });
 
   it("first load lists remote throttled", () => {
@@ -434,6 +574,7 @@ describe("branchListMiddleware", () => {
       path: "/repo",
       force: true,
       location: "remote",
+      showDeferredProgress: true,
     });
   });
 
@@ -649,6 +790,7 @@ describe("branchListMiddleware", () => {
     const { storeApi } = makeStoreApi([repoOne]);
     vi.mocked(storeApi.getState).mockReturnValue({
       repositories: { list: listOf(repoOne) },
+      global: { branchFilter: REMOTE_ON },
       branches: {
         list: {
           "repo-1": {

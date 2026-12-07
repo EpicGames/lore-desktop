@@ -96,6 +96,21 @@ describe("restorePersistedState", () => {
     expect(logError).not.toHaveBeenCalled();
   });
 
+  it("missing branchFilter rehydrates to default", async () => {
+    const store = makeStore();
+
+    await restorePersistedState(
+      () => Promise.resolve({ global: { migrationVersion: 6 } } as never),
+      store.dispatch
+    );
+
+    expect(store.getState().global.branchFilter).toEqual({
+      local: true,
+      remote: false,
+      archived: false,
+    });
+  });
+
   it("backs up and keeps defaults when the real loader rejects", async () => {
     loadReduxState.mockResolvedValue({ repositories: { favorites: 42 } });
     const store = makeStore();

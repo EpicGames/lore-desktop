@@ -5,7 +5,14 @@ import { describe, expect, it } from "vitest";
 
 import { archivedBranchesSelector } from "../archivedBranchesSelector";
 import { currentRevisionSelector } from "../currentRevisionSelector";
-import { lastLoadedRepositoryBaseBranchesSelector } from "../lastLoadedRepositoryCombinedBranches";
+import {
+  lastLoadedRepositoryBranchesSelector,
+  lastLoadedRepositoryBranchListNeedsRefetchSelector,
+} from "../lastLoadedRepositoryBranchesSelectedFileSelector";
+import {
+  lastLoadedRepositoryBaseBranchesSelector,
+  lastLoadedRepositoryCombinedBranchesSelector,
+} from "../lastLoadedRepositoryCombinedBranches";
 import {
   dedupAndSortRevisions,
   selectRevisionsForBranch,
@@ -37,7 +44,10 @@ function makeBranchEntry(
   } as unknown as LoreBranchListEntryEventData;
 }
 
+const REMOTE_ON = { local: true, remote: true, archived: false };
+
 function makeBranchState(opts: {
+  branchFilter?: typeof REMOTE_ON;
   local?: Record<string, LoreBranchListEntryEventData>;
   remote?: Record<string, LoreBranchListEntryEventData>;
   defaultBranchName?: string;
@@ -69,6 +79,7 @@ function makeBranchState(opts: {
       selectedBranchId: opts.selectedBranchId ?? null,
     },
     users: { list: {} },
+    global: { branchFilter: opts.branchFilter ?? REMOTE_ON },
   } as unknown as RootState;
 }
 
@@ -76,12 +87,75 @@ function makeBranchState(opts: {
 // lastLoadedRepositoryBaseBranchesSelector
 // ---------------------------------------------------------------------------
 
+describe("Remote filter", () => {
+  const remoteOff = { ...REMOTE_ON, remote: false };
+  const local = {
+    "b-main": makeBranchEntry({ id: "b-main", name: "main" }),
+  };
+  const remote = {
+    "b-main": makeBranchEntry({ id: "b-main", name: "main" }),
+    "b-only": makeBranchEntry({ id: "b-only", name: "remote-only" }),
+  };
+
+  it("remote off hides remote-only branches from pickers", () => {
+    const state = makeBranchState({ local, remote, branchFilter: remoteOff });
+    expect(
+      lastLoadedRepositoryBaseBranchesSelector(state).map((b) => b.name)
+    ).toEqual(["main"]);
+    expect(lastLoadedRepositoryBranchesSelector(state).remote).toEqual([]);
+  });
+
+  it("remote on keeps remote-only branches", () => {
+    const state = makeBranchState({ local, remote });
+    expect(
+      lastLoadedRepositoryBaseBranchesSelector(state).map((b) => b.name)
+    ).toEqual(["main", "remote-only"]);
+  });
+
+  it("remote off shows no Remote tag in the combined list", () => {
+    const state = makeBranchState({ local, remote, branchFilter: remoteOff });
+    const combined = lastLoadedRepositoryCombinedBranchesSelector(state);
+    expect(combined).toHaveLength(1);
+    expect(combined[0].remoteRevision).toBeUndefined();
+  });
+
+  it("a remote error does not force a refetch while remote is off", () => {
+    const withError = (branchFilter: typeof REMOTE_ON) => {
+      const state = makeBranchState({ local, remote, branchFilter });
+      const entry = state.branches.list["repo-1"];
+      entry.hasCompletedBranchList = true;
+      entry.listStatus = {
+        local: {
+          listing: false,
+          completedOnce: true,
+          error: null,
+          listedAt: 1,
+        },
+        remote: {
+          listing: false,
+          completedOnce: false,
+          error: { message: "offline" },
+          listedAt: null,
+        },
+      } as never;
+      return state;
+    };
+    expect(
+      lastLoadedRepositoryBranchListNeedsRefetchSelector(withError(REMOTE_ON))
+    ).toBe(true);
+    expect(
+      lastLoadedRepositoryBranchListNeedsRefetchSelector(withError(remoteOff))
+    ).toBe(false);
+  });
+});
+
 describe("lastLoadedRepositoryBaseBranchesSelector", () => {
   it("returns [] when no repository is loaded", () => {
     const state = {
       repositories: { list: {}, lastLoadedRepositoryHash: "" },
       branches: { list: {}, defaultBranchName: "", selectedBranchId: null },
       users: { list: {} },
+      global: { branchFilter: REMOTE_ON },
     } as unknown as RootState;
     expect(lastLoadedRepositoryBaseBranchesSelector(state)).toEqual([]);
   });

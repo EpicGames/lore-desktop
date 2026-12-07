@@ -13,6 +13,7 @@ import {
   themeVars,
   Tooltip,
 } from "@epicgames/eds-react";
+import { BranchFilterChipsConnected } from "@renderer/components/connected/BranchFilterChipsConnected";
 import { Popover } from "@renderer/components/Popover";
 import { loreBranchSwitch } from "@renderer/state/actions/loreBranchSwitch";
 import { useAppDispatch, useAppSelector } from "@renderer/state/hooks";
@@ -20,6 +21,7 @@ import {
   dispatchBranchListRefresh,
   branchListRefreshRule,
 } from "@renderer/state/middlewares/branchListRefreshRules";
+import { effectiveBranchFilterSelector } from "@renderer/state/selectors/branchFilterSelector";
 import {
   lastLoadedRepositoryBranchesSelector,
   lastLoadedRepositoryBranchListNeedsRefetchSelector,
@@ -32,6 +34,7 @@ import { lastLoadedRepositorySelectedBranchSelector } from "@renderer/state/sele
 import {
   lastLoadedRepositoryDefaultBranchIdSelector,
   lastLoadedRepositoryDefaultBranchNameSelector,
+  lastLoadedRepositoryBranchListSelector,
   lastLoadedRepositoryIdSelector,
   lastLoadedRepositoryRepositoryPathSelector,
 } from "@renderer/state/selectors/lastLoadedRepositorySelector";
@@ -49,11 +52,17 @@ import type { LoreBranchListEntryEventData } from "@lore-vcs/sdk/types/events";
 import type { CssProps } from "@renderer/theme/styles";
 
 const SEARCH_DEBOUNCE = 250;
+const PICKER_FILTER_LOCATIONS = ["local", "remote"] as const;
 // minHeight 26px plus spacing(1) padding on each side.
 const OPTION_ROW_SIZE = 34;
 
 const textFieldWrapperStyle: CssProps = {
   marginBottom: themeVars.size.dimension[6],
+};
+
+const chipsWrapperStyle: CssProps = {
+  padding: spacing(1.75, 2, 2),
+  "&:empty": { display: "none" },
 };
 
 const textFieldStyle: CssProps = {
@@ -107,14 +116,14 @@ const noResultsCss: CssProps = {
   padding: spacing(0, 2),
 };
 
-const loadingCss: CssProps = { ...noResultsCss, gap: spacing(2) };
-
 // ProgressIndicator has no size prop; size is controlled via css.
-const spinnerCss: CssProps = {
+const spinnerStyle: CssProps = {
   flexShrink: 0,
   width: "16px",
   height: "16px",
 };
+
+const loadingCss: CssProps = { ...noResultsCss, gap: spacing(2) };
 
 const optionsWrapperCss: CssProps = {
   maxHeight: "340px",
@@ -160,6 +169,12 @@ export const BranchSwitcherConnected = () => {
     lastLoadedRepositoryIsListingBranchesSelector
   );
   const isColdListing = hasNoCompletedList && isListingBranches;
+  // `listing` is also set for cache-served calls; only a running stream is loading.
+  const isListingRemote = useAppSelector(
+    (state) =>
+      !!lastLoadedRepositoryBranchListSelector(state)
+        ?.activeBranchListCommandIds?.remote
+  );
   const branches = useAppSelector((state) =>
     isPopoverOpen && !hasNoCompletedList
       ? lastLoadedRepositoryBranchesSelector(state, false, true)
@@ -168,6 +183,7 @@ export const BranchSwitcherConnected = () => {
   const branchListNeedsRefetch = useAppSelector(
     lastLoadedRepositoryBranchListNeedsRefetchSelector
   );
+  const pickerFilter = useAppSelector(effectiveBranchFilterSelector);
 
   const debouncedSearch = useMemo(
     () =>
@@ -195,17 +211,19 @@ export const BranchSwitcherConnected = () => {
   }, [isPopoverOpen]);
 
   const branchesFiltered = useMemo(() => {
+    const local = pickerFilter.local ? branches.local : noBranches.local;
+    const needle = searchValue.toLowerCase();
     return searchValue
       ? {
-          local: branches.local.filter((branch) =>
-            branch.name.toLowerCase().includes(searchValue.toLowerCase())
+          local: local.filter((branch) =>
+            branch.name.toLowerCase().includes(needle)
           ),
           remote: branches.remote.filter((branch) =>
-            branch.name.toLowerCase().includes(searchValue.toLowerCase())
+            branch.name.toLowerCase().includes(needle)
           ),
         }
-      : branches;
-  }, [branches, searchValue]);
+      : { local, remote: branches.remote };
+  }, [branches, pickerFilter.local, searchValue]);
 
   const handlePopoverToggle = useCallback(
     (internalOpen: boolean) => {
@@ -264,20 +282,23 @@ export const BranchSwitcherConnected = () => {
   const currentBranchId = currentBranch?.id;
 
   const options = useMemo(() => {
-    if (isColdListing) {
+    // An empty list while remote is still loading (only Remote on) is not "No results".
+    const isEmpty =
+      !branchesFiltered.local.length && !branchesFiltered.remote.length;
+    if (isColdListing || (isEmpty && isListingRemote)) {
       return (
         <div css={loadingCss}>
           <ProgressIndicator
             variant="circular"
             aria-label={t("branches.selector.loading")}
-            css={spinnerCss}
+            css={spinnerStyle}
           />
           <Text variant="uiLG">{t("branches.selector.loading")}</Text>
         </div>
       );
     }
 
-    if (!branchesFiltered.local.length && !branchesFiltered.remote.length) {
+    if (isEmpty) {
       return (
         <div css={noResultsCss}>
           <Text variant="uiLG">{t("noResults")}</Text>
@@ -300,13 +321,23 @@ export const BranchSwitcherConnected = () => {
       />
     );
 
+    const showDivider =
+      !!branchesFiltered.local.length && !!branchesFiltered.remote.length;
+
     return (
       <Virtualizer itemSize={OPTION_ROW_SIZE}>
         {[
           ...branchesFiltered.local.map((branch) =>
             renderOption(branch, "local")
           ),
-          <Divider key="branch-options-divider" css={optionDividerStyle} />,
+          ...(showDivider
+            ? [
+                <Divider
+                  key="branch-options-divider"
+                  css={optionDividerStyle}
+                />,
+              ]
+            : []),
           ...branchesFiltered.remote.map((branch) =>
             renderOption(branch, "remote")
           ),
@@ -319,6 +350,7 @@ export const BranchSwitcherConnected = () => {
     defaultBranchId,
     defaultBranchName,
     isColdListing,
+    isListingRemote,
     onBranchClick,
     t,
   ]);
@@ -364,6 +396,9 @@ export const BranchSwitcherConnected = () => {
     >
       {isPopoverOpen ? (
         <div css={textFieldWrapperStyle}>
+          <div css={chipsWrapperStyle}>
+            <BranchFilterChipsConnected locations={PICKER_FILTER_LOCATIONS} />
+          </div>
           <TextField
             inputProps={{
               ref: inputRef,

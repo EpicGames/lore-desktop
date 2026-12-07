@@ -56,7 +56,7 @@ Declared in the SDK's `HostDataContract`: the `repository.*` keys, `app.language
 
 | Key | Shape | Notes |
 |-----|-------|-------|
-| `repository.*` | see `RepositoryData` | Main-side. `repository.revisions` takes a `{ branchId }` argument. |
+| `repository.*` | see `RepositoryData` | Main-side. `repository.revisions` takes a `{ branchId }` argument. `repository.current` is `{ path, name, localOnly }` or `null`; `localOnly` is `true` when the repository has no server, so it has no remote branches to show. |
 | `app.language` | `{ language: string; locale: string }` | Host UI language and locale, served renderer-side from the host's i18next instance. It replays once on subscribe and does not change today, because the host has no language switcher. |
 | `workspace.view` | `{ kind: "whole" \| "named" \| "custom"; name: string \| null; rules: string[]; revision: string \| null }` | The repository's current view, read-only. Grant: `data:workspace.view`. Today `kind` is `"custom"` when the repository has an active view and `"whole"` otherwise; `name` is always `null` and `rules` is always empty. |
 
@@ -65,10 +65,12 @@ Declared in the SDK's `HostDataContract`: the `repository.*` keys, `app.language
 `repository.branches` lists local and remote branches with two separate requests, so:
 
 - A branch present in both locations appears once per location (a local entry and a remote entry).
-- Remote entries are listed when the repository opens, after sync, and when the user reloads or a plugin calls `repository.refreshBranches`. Views that need them re-list at most once a minute. Commit, merge, create, archive and push do not re-list them, so a remote entry can be arbitrarily old.
+- While the Remote filter is on, remote entries are listed when the repository opens, after sync, and when the user reloads or a plugin calls `repository.refreshBranches`. Views that need them re-list at most once a minute. Commit, merge, create, archive and push do not re-list them, so a remote entry can be arbitrarily old.
 - `branches.updated` fires once for each location whose listing streamed, and only after `repository.branches` is readable, so a handler can read it. The payload `{ location: "local" | "remote" }` says which location. A full refresh fires it twice. A listing served from cache, or one that fails before it streams, fires no event of its own; a failed remote listing can still release the held local event.
-- `repository.refreshBranches` forces both locations to re-list.
+- `repository.refreshBranches` forces both locations to re-list (remote only while the Remote filter is on).
 - The value stays `undefined` until the local list has loaded and the first remote listing has finished or failed. After a failed remote listing the last good remote entries are kept.
+- Remote listing follows the user's Remote filter, which is off by default. While it is off, `repository.branches`, `repository.branchesWithAuthors` and `repository.branchNames` hold local entries only, no remote listing is issued, and remote counts as settled. Read `repository.remoteBranchesEnabled` (grant `data:repository.remoteBranchesEnabled`) to tell a local-only view from a repository with no remote branches. It is `false` while the filter is off and for local-only repositories, and it replays on subscribe like other data keys. Turning Remote on returns `repository.branches` to `undefined` until the first remote listing finishes or fails, unless one already finished this session. Turning Remote off changes `repository.branches` without a `branches.updated`, so use `data.on` to follow it.
+- `repository.setRemoteBranchesEnabled` with `{ enabled: boolean }` sets the user's saved Remote filter, the same as the Local/Remote buttons in the host; turning it off falls back to Local. It throws `no repository loaded` with no repository open, and `repository has no server` for a local-only one. Grant: `call:repository.setRemoteBranchesEnabled`.
 
 ### Host events
 

@@ -44,6 +44,11 @@ describe("@lore/branch-explorer manifest access grants", () => {
     // personal branch would open menus.
     expect(access).toContain("data:repository.currentUser");
     expect(access).toContain("data:repository.branches");
+    // Without this the graph never leaves its pending list request.
+    expect(access).toContain("data:repository.remoteBranchesEnabled");
+    // Without these the sidebar cannot offer the Remote toggle.
+    expect(access).toContain("data:repository.current");
+    expect(access).toContain("call:repository.setRemoteBranchesEnabled");
     expect(access).toContain("call:repository.switch");
     expect(access).toContain("call:repository.create");
   });

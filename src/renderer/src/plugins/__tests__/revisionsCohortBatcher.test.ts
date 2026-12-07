@@ -16,6 +16,7 @@ import revisionsReducer, {
   loreRevisionHistoryEntries,
 } from "../../state/slices/revisionsSlice";
 import usersReducer from "../../state/slices/usersSlice";
+import { MAX_BACKGROUND_PER_SCOPE } from "../../utils/loreQueue";
 import {
   __resetReadScopesForTests,
   closeReadScope,
@@ -766,6 +767,52 @@ describe("revisionsCohortBatcher — abort forwarding to the thunk", () => {
     expect(keptResult.revisions).toHaveLength(1);
     // Only the cancelled branch's thunk was aborted.
     expect(abortSpy).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("revisionsCohortBatcher — bounded dispatch", () => {
+  const BRANCHES = MAX_BACKGROUND_PER_SCOPE * 8;
+  const ids = Array.from({ length: BRANCHES }, (_, i) => `b${i}`);
+
+  // Branch Explorer asks for every branch at once; each dispatched thunk costs
+  // a pending and a rejected action when the graph is cancelled.
+  it("cancelling a whole cohort costs actions for the started pool only", async () => {
+    holdFetchInFlight();
+    let actions = 0;
+    store.subscribe(() => actions++);
+    batcher = createRevisionsCohortBatcher(makeDeps(store));
+    const controllers = ids.map(() => new AbortController());
+    const requests = ids.map((id, i) =>
+      batcher.request(id, { length: 100 }, controllers[i].signal)
+    );
+    await afterDispatch();
+
+    expect(revisionHistorySpy).toHaveBeenCalledTimes(MAX_BACKGROUND_PER_SCOPE);
+    for (const c of controllers) c.abort();
+    const settled = await Promise.allSettled(requests);
+    await afterDispatch();
+
+    expect(settled.every((r) => r.status === "rejected")).toBe(true);
+    expect(revisionHistorySpy).toHaveBeenCalledTimes(MAX_BACKGROUND_PER_SCOPE);
+    expect(actions).toBeLessThanOrEqual(2 * MAX_BACKGROUND_PER_SCOPE);
+  });
+
+  it("starts a waiting branch as soon as a slot frees, and resolves every branch", async () => {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    revisionHistoryImpl.mockImplementation(async () => {
+      await gate;
+      return { stoppedAtCache: false };
+    });
+    batcher = createRevisionsCohortBatcher(makeDeps(store));
+    const requests = ids.map((id) => batcher.request(id, { length: 100 }));
+    await afterDispatch();
+    expect(revisionHistorySpy).toHaveBeenCalledTimes(MAX_BACKGROUND_PER_SCOPE);
+
+    release();
+    const results = await Promise.all(requests);
+    expect(results.map((r) => r.branchId)).toEqual(ids);
+    expect(revisionHistorySpy).toHaveBeenCalledTimes(BRANCHES);
   });
 });
 

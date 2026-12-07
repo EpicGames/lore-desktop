@@ -7,6 +7,10 @@
 
 import { LoreBranchLocation, LoreEventTag } from "@lore-vcs/sdk/types/enums";
 import { configureStore } from "@reduxjs/toolkit";
+import globalReducer, {
+  initialState as globalInitialState,
+  setBranchFilter,
+} from "@renderer/state/slices/globalSlice";
 import i18n from "@renderer/utils/i18n";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -229,10 +233,15 @@ const REPO_PATH = "/tmp/repo-1";
 
 function makeStore(preloadedBranches?: BranchesState) {
   return configureStore({
-    preloadedState: preloadedBranches
-      ? ({ branches: preloadedBranches } as never)
-      : undefined,
+    preloadedState: {
+      global: {
+        ...globalInitialState,
+        branchFilter: { local: true, remote: true, archived: false },
+      },
+      ...(preloadedBranches ? { branches: preloadedBranches } : {}),
+    } as never,
     reducer: {
+      global: globalReducer,
       repositories: repositoriesReducer,
       branches: branchesReducer,
       revisions: revisionsReducer,
@@ -503,6 +512,101 @@ describe("repository domain — data selectors", () => {
 
     dispatchBranchListComplete(store);
     expect(select(store.getState())).toHaveLength(1);
+  });
+
+  describe("Remote filter off", () => {
+    const read = (store: Store, key: "repository.branches") => {
+      const entry = repository.data[key];
+      return typeof entry === "function"
+        ? entry(store.getState())
+        : entry.select(store.getState());
+    };
+
+    it("remote off returns local only from repository.branches", () => {
+      const store = makeStore();
+      store.dispatch(setBranchFilter({ remote: false }));
+      seedRepository(store);
+      dispatchBranchEntry(store, "b1", "main", LoreBranchLocation.LOCAL);
+      dispatchBranchEntry(
+        store,
+        "b2",
+        "remote-only",
+        LoreBranchLocation.REMOTE
+      );
+      dispatchBranchListSettle(store, "pending", "remote");
+      dispatchBranchListComplete(store, ["local"]);
+
+      expect(read(store, "repository.branches")).toMatchObject([
+        { name: "main", location: "local" },
+      ]);
+    });
+
+    it("remote off counts as settled with no remote listing", () => {
+      const store = makeStore();
+      store.dispatch(setBranchFilter({ remote: false }));
+      seedRepository(store);
+      dispatchBranchEntry(store, "b1", "main", LoreBranchLocation.LOCAL);
+      dispatchBranchListComplete(store, ["local"]);
+
+      expect(read(store, "repository.branches")).toHaveLength(1);
+    });
+
+    it("turning remote on waits for a fresh remote listing despite a saved list", () => {
+      // Restored from disk: a complete list whose remote half was saved while
+      // Remote was off, then the cold-start local listing.
+      const store = makeStore({
+        ...branchesInitialState,
+        list: {
+          [REPO_ID]: {
+            local: {},
+            remote: {},
+            isListingBranches: false,
+            hasCompletedBranchList: true,
+          },
+        },
+      });
+      store.dispatch(setBranchFilter({ remote: false }));
+      seedRepository(store);
+      dispatchBranchEntry(store, "b1", "main", LoreBranchLocation.LOCAL);
+      dispatchBranchListSettle(store, "pending", "local");
+      dispatchBranchListComplete(store, ["local"]);
+      expect(read(store, "repository.branches")).toHaveLength(1);
+
+      store.dispatch(setBranchFilter({ remote: true }));
+      expect(read(store, "repository.branches")).toBeUndefined();
+
+      dispatchBranchListSettle(store, "pending", "remote");
+      dispatchBranchListComplete(store, ["remote"]);
+      expect(read(store, "repository.branches")).toHaveLength(1);
+    });
+
+    it("remoteBranchesEnabled data key mirrors the filter", () => {
+      const store = makeStore();
+      seedRepository(store);
+      const entry = repository.data["repository.remoteBranchesEnabled"];
+      const select = () =>
+        typeof entry === "function"
+          ? entry(store.getState())
+          : entry.select(store.getState());
+
+      store.dispatch(setBranchFilter({ remote: true }));
+      expect(select()).toBe(true);
+      store.dispatch(setBranchFilter({ remote: false }));
+      expect(select()).toBe(false);
+    });
+
+    it("remoteBranchesEnabled is false for a local-only repository", () => {
+      const store = makeStore();
+      seedLocalOnlyRepository(store);
+      store.dispatch(setBranchFilter({ remote: true }));
+      const entry = repository.data["repository.remoteBranchesEnabled"];
+
+      expect(
+        typeof entry === "function"
+          ? entry(store.getState())
+          : entry.select(store.getState())
+      ).toBe(false);
+    });
   });
 
   it("branches stay undefined while the first remote listing is in flight", () => {
@@ -1567,6 +1671,42 @@ describe("repository domain — mutation commands", () => {
     );
   });
 
+  it("setRemoteBranchesEnabled flips the Remote filter", async () => {
+    const store = makeStore();
+    seedRepository(store);
+    const host = makeHost(store);
+    const cmd = repository.commands["repository.setRemoteBranchesEnabled"];
+    const impl = typeof cmd === "function" ? cmd : cmd.run;
+    await impl(host, { enabled: false }, makeCtx());
+    expect(store.getState().global.branchFilter.remote).toBe(false);
+    await impl(host, { enabled: true }, makeCtx());
+    expect(store.getState().global.branchFilter.remote).toBe(true);
+  });
+
+  it("setRemoteBranchesEnabled throws with no repository", async () => {
+    const store = makeStore();
+    const host = makeHost(store);
+    const cmd = repository.commands["repository.setRemoteBranchesEnabled"];
+    const impl = typeof cmd === "function" ? cmd : cmd.run;
+    await expect(impl(host, { enabled: false }, makeCtx())).rejects.toThrow(
+      "no repository loaded"
+    );
+    expect(store.getState().global.branchFilter.remote).toBe(true);
+  });
+
+  it("setRemoteBranchesEnabled refuses a repository with no server", async () => {
+    const store = makeStore();
+    seedLocalOnlyRepository(store);
+    const host = makeHost(store);
+    const cmd = repository.commands["repository.setRemoteBranchesEnabled"];
+    const impl = typeof cmd === "function" ? cmd : cmd.run;
+    const before = store.getState().global.branchFilter;
+    await expect(impl(host, { enabled: true }, makeCtx())).rejects.toThrow(
+      "repository has no server"
+    );
+    expect(store.getState().global.branchFilter).toEqual(before);
+  });
+
   it("refreshBranches forces both", async () => {
     const store = makeStore();
     seedRepository(store);
@@ -1916,7 +2056,27 @@ describe("repository domain — repository.current data key", () => {
       typeof selector === "function"
         ? selector(store.getState())
         : selector.select(store.getState());
-    expect(value).toEqual({ path: REPO_PATH, name: "repo-1" });
+    expect(value).toEqual({
+      path: REPO_PATH,
+      name: "repo-1",
+      localOnly: false,
+    });
+  });
+
+  it("reports localOnly for a repository with no server", () => {
+    const store = makeStore();
+    seedLocalOnlyRepository(store);
+
+    const selector = repository.data["repository.current"];
+    const value =
+      typeof selector === "function"
+        ? selector(store.getState())
+        : selector.select(store.getState());
+    expect(value).toEqual({
+      path: REPO_PATH,
+      name: "repo-1",
+      localOnly: true,
+    });
   });
 
   it("returns null when no repository is loaded", () => {
@@ -1941,7 +2101,11 @@ describe("repository domain — repository.current data key", () => {
     seedRepository(store);
 
     const after = select(store.getState());
-    expect(after).toEqual({ path: REPO_PATH, name: "repo-1" });
+    expect(after).toEqual({
+      path: REPO_PATH,
+      name: "repo-1",
+      localOnly: false,
+    });
   });
 });
 

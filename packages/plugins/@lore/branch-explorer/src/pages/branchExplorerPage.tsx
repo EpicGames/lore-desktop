@@ -39,6 +39,7 @@ import { HostIpcProvider } from "../adapter/HostIpcProvider";
 import { BranchSidebar } from "../components/BranchSidebar";
 import { renderGraphMenu } from "../components/graphMenus";
 import { NewBranchModal } from "../components/NewBranchModal";
+import { RemoteBranchesControl } from "../components/RemoteBranchesControl";
 import { RestoreBranchDialog } from "../components/RestoreBranchDialog";
 import { SidebarResizeHandle } from "../components/SidebarResizeHandle";
 import branchExplorerI18n, { useBranchExplorerTranslation } from "../i18n";
@@ -186,11 +187,70 @@ export default function BranchExplorerPage(): JSX.Element {
   const { t } = useBranchExplorerTranslation();
   const pageActivation = usePageActivation();
   const deps = useMemo(() => buildDeps(bridge), [bridge]);
-  // One adapter + store per page mount, stable across re-renders. The adapter
-  // owns every host subscription; store creation registers its `on` callback,
-  // and the effect below drives init()/dispose().
-  const provider = useMemo(() => new HostIpcProvider(deps), [deps]);
+
+  // The visualizer latches the first boolean it gets, so a later flip needs a
+  // remount: `epoch` is the key and bumps only on a change after the first
+  // value ("pending" holds the graph's list request until it arrives).
+  const [remoteMode, setRemoteMode] = useState<{
+    enabled: boolean | "pending";
+    epoch: number;
+  }>({ enabled: "pending", epoch: 0 });
+  const appliedRemoteRef = useRef(remoteMode.enabled);
+  appliedRemoteRef.current = remoteMode.enabled;
+  const providerRef = useRef<HostIpcProvider | null>(null);
+
+  const [hostRemoteEnabled, setHostRemoteEnabled] = useState<
+    boolean | "pending"
+  >("pending");
+  useEffect(() => {
+    const subscription = deps.data.on(
+      "repository.remoteBranchesEnabled",
+      (enabled: boolean) => {
+        setHostRemoteEnabled(enabled);
+        const applied = appliedRemoteRef.current;
+        if (applied === "pending" || applied === enabled) return;
+        if (!pageActivation.isActive()) return;
+        // Retire the old graph now, not at the remount's commit: a renderer busy
+        // with that graph's loads delays the commit by seconds, and it keeps
+        // starting loads until then.
+        providerRef.current?.dispose();
+        appliedRemoteRef.current = enabled;
+        setRemoteMode((prev) => ({ enabled, epoch: prev.epoch + 1 }));
+      }
+    );
+    return () => {
+      subscription.dispose();
+    };
+  }, [deps, pageActivation]);
+
+  useEffect(() => {
+    if (hostRemoteEnabled === "pending") return;
+    const apply = () => {
+      const active = pageActivation.isActive();
+      setRemoteMode((prev) => {
+        if (prev.enabled === hostRemoteEnabled) return prev;
+        if (prev.enabled === "pending") {
+          return { enabled: hostRemoteEnabled, epoch: prev.epoch };
+        }
+        // Rebuilding a hidden graph would hold up every other page; wait for show.
+        return active
+          ? { enabled: hostRemoteEnabled, epoch: prev.epoch + 1 }
+          : prev;
+      });
+    };
+    apply();
+    return pageActivation.subscribe(apply);
+  }, [hostRemoteEnabled, pageActivation]);
+
+  // A fresh adapter per epoch, so dispose() cancels the old graph's queued and
+  // in-flight reads instead of letting them feed the new graph.
+  const provider = useMemo(
+    () => new HostIpcProvider(deps),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [deps, remoteMode.epoch]
+  );
   const store = useMemo(() => createStoreWithIpcProvider(provider), [provider]);
+  providerRef.current = provider;
 
   // The visualizer hides translated text until a language is pushed into its
   // store. `app.language` is replay-1, so the first emission unblocks it.
@@ -209,6 +269,34 @@ export default function BranchExplorerPage(): JSX.Element {
       subscription.dispose();
     };
   }, [deps, store]);
+
+  // Null until the host reports a repository; the control stays hidden then.
+  const [localOnly, setLocalOnly] = useState<boolean | null>(null);
+  useEffect(() => {
+    const subscription = deps.data.on(
+      "repository.current",
+      (repo: { localOnly: boolean } | null) => {
+        setLocalOnly(repo ? repo.localOnly : null);
+      }
+    );
+    return () => {
+      subscription.dispose();
+    };
+  }, [deps]);
+
+  const onSetRemoteEnabled = useCallback(
+    (enabled: boolean) => {
+      deps.commands
+        .call("repository.setRemoteBranchesEnabled", { enabled })
+        .catch((error: unknown) => {
+          deps.log("warn", [
+            "[sidebar] setRemoteBranchesEnabled failed",
+            error instanceof Error ? error.message : String(error),
+          ]);
+        });
+    },
+    [deps]
+  );
 
   const [branches, setBranches] = useState<NewBranchModalBranch[]>([]);
   // Locally-deleted tombstones, delivered by data.on("repository.archivedBranches")
@@ -668,6 +756,12 @@ export default function BranchExplorerPage(): JSX.Element {
           style={sidebarStyle}
           ref={sidebarRef}
         >
+          {localOnly === false && hostRemoteEnabled !== "pending" ? (
+            <RemoteBranchesControl
+              remoteEnabled={hostRemoteEnabled}
+              onSetRemoteEnabled={onSetRemoteEnabled}
+            />
+          ) : null}
           <BranchSidebar
             branches={branches}
             archivedBranches={archivedBranches}
@@ -695,6 +789,8 @@ export default function BranchExplorerPage(): JSX.Element {
               {/* The visualizer reads no environment itself, so this host
                   binds its telemetry to our own renderer dev flag. */}
               <BranchVisualizer
+                key={remoteMode.epoch}
+                remoteBranchesEnabled={remoteMode.enabled}
                 onMenuTrigger={onMenuTrigger}
                 onSwitchBranchRequest={handleGraphSwitchRequest}
                 onBranchLabelClick={selectFromGraph}
@@ -717,6 +813,12 @@ export default function BranchExplorerPage(): JSX.Element {
         commands={deps.commands}
         branches={branches}
         onCreated={handleBranchCreated}
+        remoteEnabled={
+          localOnly === false && hostRemoteEnabled !== "pending"
+            ? hostRemoteEnabled
+            : undefined
+        }
+        onSetRemoteEnabled={onSetRemoteEnabled}
       />
       <RestoreBranchDialog
         branchName={restoreRequest?.branchName ?? null}

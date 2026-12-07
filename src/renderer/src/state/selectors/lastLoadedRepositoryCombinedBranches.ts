@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
+import { LoreBranchLocation } from "@lore-vcs/sdk/types/enums";
 import { createSelector } from "@reduxjs/toolkit";
 import {
   combineBranchListsById,
@@ -9,6 +10,8 @@ import {
 import { sortBranchList } from "@renderer/utils/sortBranchList";
 import { STABLE_EMPTY_OBJECT } from "@renderer/utils/stableReferences";
 
+import { archivedBranchRowsSelector } from "./archivedBranchesSelector";
+import { effectiveBranchFilterSelector } from "./branchFilterSelector";
 import {
   lastLoadedRepositoryBranchesSelector,
   noBranchEntries,
@@ -21,6 +24,8 @@ import {
   lastLoadedRepositoryDefaultBranchNameSelector,
   lastLoadedRepositoryUsersSelector,
 } from "./lastLoadedRepositorySelector";
+
+import type { ILoreBranchExtended } from "@renderer/components/BranchListItem";
 
 // Authorless base: merge local+remote, filter personal, sort via sortBranchList.
 // Backs `repository.branches` in the plugin bridge and any consumer that doesn't
@@ -122,5 +127,25 @@ export const lastLoadedRepositoryCombinedBranchesSelector = createSelector(
       defaultBranchName,
       currentBranchName
     );
+  }
+);
+
+export const lastLoadedRepositoryFilteredBranchesSelector = createSelector(
+  [
+    lastLoadedRepositoryCombinedBranchesSelector,
+    effectiveBranchFilterSelector,
+    archivedBranchRowsSelector,
+  ],
+  (branches, filter, archivedRows): ILoreBranchExtended[] => {
+    const live = filter.local
+      ? branches
+      : branches.filter(
+          (branch) =>
+            branch.location === LoreBranchLocation.REMOTE ||
+            !!(branch as ILoreBranchExtended).remoteRevision
+        );
+    return filter.archived && archivedRows.length
+      ? [...live, ...archivedRows]
+      : live;
   }
 );

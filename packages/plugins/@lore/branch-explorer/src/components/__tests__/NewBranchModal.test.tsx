@@ -114,6 +114,8 @@ function ModalHost(props: {
   branches: readonly NewBranchModalBranch[];
   onClose: () => void;
   onCreated: () => void;
+  remoteEnabled?: boolean;
+  onSetRemoteEnabled?: (enabled: boolean) => void;
 }): JSX.Element {
   const [open, setOpen] = useState(false);
   return (
@@ -128,6 +130,8 @@ function ModalHost(props: {
         commands={props.commands}
         branches={props.branches}
         onCreated={props.onCreated}
+        remoteEnabled={props.remoteEnabled}
+        onSetRemoteEnabled={props.onSetRemoteEnabled}
       />
     </>
   );
@@ -136,7 +140,12 @@ function ModalHost(props: {
 async function openModal(
   branches: NewBranchModalBranch[],
   commands: NewBranchModalProps["commands"],
-  overrides: Partial<{ onClose: () => void; onCreated: () => void }> = {}
+  overrides: Partial<{
+    onClose: () => void;
+    onCreated: () => void;
+    remoteEnabled: boolean;
+    onSetRemoteEnabled: (enabled: boolean) => void;
+  }> = {}
 ) {
   const onClose = overrides.onClose ?? vi.fn();
   const onCreated = overrides.onCreated ?? vi.fn();
@@ -147,6 +156,8 @@ async function openModal(
         branches={branches}
         onClose={onClose}
         onCreated={onCreated}
+        remoteEnabled={overrides.remoteEnabled}
+        onSetRemoteEnabled={overrides.onSetRemoteEnabled}
       />
     );
   });
@@ -187,6 +198,27 @@ afterEach(() => {
 });
 
 describe("NewBranchModal", () => {
+  it("offers a Remote toggle that asks the page to turn Remote on", async () => {
+    const onSetRemoteEnabled = vi.fn();
+    const { commands } = makeCommands();
+    await openModal(threeBranches, commands, {
+      remoteEnabled: false,
+      onSetRemoteEnabled,
+    });
+
+    const toggle = screen.getByRole("button", { name: "Remote" });
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(toggle);
+    expect(onSetRemoteEnabled).toHaveBeenCalledWith(true);
+  });
+
+  it("shows no Remote toggle without a Remote state (no server)", async () => {
+    const { commands } = makeCommands();
+    await openModal(threeBranches, commands);
+
+    expect(screen.queryByRole("button", { name: "Remote" })).toBeNull();
+  });
+
   it("translates the create button with the plugin's language", async () => {
     i18nInstance.addResourceBundle("xx", "translation", {
       "newBranch.create": "Erstellen",
