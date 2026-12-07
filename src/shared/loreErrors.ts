@@ -95,6 +95,21 @@ export function isNotFoundError(message: string | undefined): boolean {
   return message.toLowerCase().includes("not found");
 }
 
+// Lore's generic internal refusal for an SWFS instance whose machine isn't
+// relaying calls to the service, reused by unrelated refusals too (e.g. an
+// actually-deleted repository fails the same way). Matching this alone is
+// NOT enough to show an SWFS-relay banner: only do so for a path already
+// known by other means to be a registered SWFS instance, or a removed
+// repository gets this message instead of its own.
+export const SWFS_RELAY_REQUIRED_ERROR = "repository not found";
+
+export function isSwfsRelayRequiredMessage(
+  message: string | undefined
+): boolean {
+  if (!message) return false;
+  return message.toLowerCase().includes(SWFS_RELAY_REQUIRED_ERROR);
+}
+
 // Lore error 44: a locally changed file differs from the incoming revision.
 // Fingerprinted by message because it reaches callers as Rust source paths.
 export function isLocalModificationsError(

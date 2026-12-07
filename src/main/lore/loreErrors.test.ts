@@ -3,6 +3,7 @@
 
 import {
   isMissingRepositoryMetadataError,
+  isSwfsRelayRequiredMessage,
   isTransientConnectionError,
   stripLocationSuffix,
   stripVariantSuffix,
@@ -79,5 +80,23 @@ describe("isMissingRepositoryMetadataError", () => {
   it("ignores other errors", () => {
     expect(isMissingRepositoryMetadataError("Branch has diverged")).toBe(false);
     expect(isMissingRepositoryMetadataError(undefined)).toBe(false);
+  });
+});
+
+describe("isSwfsRelayRequiredMessage", () => {
+  it("matches Lore's generic internal refusal", () => {
+    expect(isSwfsRelayRequiredMessage("Repository not found")).toBe(true);
+  });
+
+  it("is case-insensitive", () => {
+    expect(isSwfsRelayRequiredMessage("REPOSITORY NOT FOUND")).toBe(true);
+  });
+
+  it("does not match unrelated errors", () => {
+    expect(isSwfsRelayRequiredMessage("Branch has diverged")).toBe(false);
+  });
+
+  it("handles an undefined message", () => {
+    expect(isSwfsRelayRequiredMessage(undefined)).toBe(false);
   });
 });
