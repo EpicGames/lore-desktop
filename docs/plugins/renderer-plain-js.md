@@ -4,10 +4,10 @@
 
 ## Which surfaces accept a JsComponent
 
-| Surface | Accepted |
-|---------|----------|
-| Slot tags (`toolbar.main`, `file-row.actions`, ...) | Yes |
-| Page tags (`page:*`) | Yes |
+| Surface                                             | Accepted |
+| --------------------------------------------------- | -------- |
+| Slot tags (`toolbar.main`, `file-row.actions`, ...) | Yes      |
+| Page tags (`page:*`)                                | Yes      |
 
 For pages, the factory receives empty props (`EmptySlotProps`), so `update` is optional. See [Page contributions](./renderer-slots-and-pages.md) for registration.
 
@@ -31,13 +31,13 @@ type JsComponent<P, C extends PluginContract> = (
 ) => JsInstance<P>;
 ```
 
-| Parameter | Description |
-|-----------|-------------|
-| `el` | A host-owned `<div>` that is your mount point. Append children to it. |
-| `props` | The slot's current props (for example `{ filePath, nodeType }` for `file-row.actions`). |
-| `ctx` | Mount-scoped context: data, commands, events, logging, disposal. |
+| Parameter | Description                                                                             |
+| --------- | --------------------------------------------------------------------------------------- |
+| `el`      | A host-owned `<div>` that is your mount point. Append children to it.                   |
+| `props`   | The slot's current props (for example `{ filePath, nodeType }` for `file-row.actions`). |
+| `ctx`     | Mount-scoped context: data, commands, events, logging, disposal.                        |
 
-The factory is called **once per mount**. Each row in a list gets its own factory call, its own `el`, its own `ctx`, and its own instance.
+The factory is called **once per mount**. Each row in a list gets its own factory call, its own `el`, its own `ctx`, and its own instance. File, branch and revision lists only mount the rows on screen, so a row's instance is disposed when it scrolls out of view and a new one is created when it scrolls back. Don't keep state you need later only in a row's instance.
 
 The factory must be **synchronous**. An `async` factory is a compile error (the return type `Promise<JsInstance>` has a `then` property that conflicts with `JsInstance`'s `then?: never` guard). If you need async work, do it inside the factory body and update the DOM when it resolves. Check a `disposed` flag so a late resolution after unmount is a no-op.
 
@@ -48,7 +48,7 @@ The factory returns a `JsInstance<P>`:
 ```ts
 interface JsInstance<P> {
   dispose?(): void;
-  update(props: P): void;   // required when P has keys
+  update(props: P): void; // required when P has keys
   // update?(props: P): void; // optional when P is EmptySlotProps
 }
 ```
@@ -105,13 +105,25 @@ Subscriptions made through `ctx.data` are **auto-disposed** by the host on unmou
 Call and stream commands:
 
 ```ts
-const result = await ctx.commands.call("plugin:@acme/my-plugin/analyze", { path: filePath });
-
-const handle = ctx.commands.stream("plugin:@acme/my-plugin/watch", { path: filePath }, {
-  next(item) { /* ... */ },
-  error(err) { /* ... */ },
-  complete() { /* ... */ },
+const result = await ctx.commands.call("plugin:@acme/my-plugin/analyze", {
+  path: filePath,
 });
+
+const handle = ctx.commands.stream(
+  "plugin:@acme/my-plugin/watch",
+  { path: filePath },
+  {
+    next(item) {
+      /* ... */
+    },
+    error(err) {
+      /* ... */
+    },
+    complete() {
+      /* ... */
+    },
+  }
+);
 // handle.cancel() to stop early
 ```
 
@@ -153,14 +165,19 @@ If you have multiple JsComponents, bind the contract type once:
 ```ts
 import { createJsComponent } from "@lore-vcs/desktop-plugins-sdk";
 import type { MyContract } from "./contract";
-import type { EmptySlotProps, FileRowSlotProps } from "@lore-vcs/desktop-plugins-sdk";
+import type {
+  EmptySlotProps,
+  FileRowSlotProps,
+} from "@lore-vcs/desktop-plugins-sdk";
 
 const jsComponent = createJsComponent<MyContract>();
 
-export const myToolbarWidget = jsComponent<EmptySlotProps>((el, _props, ctx) => {
-  el.textContent = "Hello";
-  return {};
-});
+export const myToolbarWidget = jsComponent<EmptySlotProps>(
+  (el, _props, ctx) => {
+    el.textContent = "Hello";
+    return {};
+  }
+);
 
 export const myFileAction = jsComponent<FileRowSlotProps>((el, props, ctx) => {
   const btn = document.createElement("button");

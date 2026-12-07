@@ -48,7 +48,13 @@ function mightRevealExcludedContent(
   );
 }
 
-export const FilesTreeConnected = () => {
+export interface IFilesTreeConnectedProps {
+  scrollElement?: HTMLElement | null;
+}
+
+export const FilesTreeConnected = ({
+  scrollElement,
+}: IFilesTreeConnectedProps) => {
   const dispatch = useAppDispatch();
 
   const repositoryId = useAppSelector(lastLoadedRepositoryIdSelector);
@@ -295,6 +301,7 @@ export const FilesTreeConnected = () => {
         tree={filesTree}
         selectedFilePath={selectedFilePath}
         showOutOfView={showOutOfView}
+        scrollElement={scrollElement}
         onFileClick={onFileClick}
         onDirectoryClick={onDirectoryClick}
         onFileDoubleClick={onFileDoubleClick}

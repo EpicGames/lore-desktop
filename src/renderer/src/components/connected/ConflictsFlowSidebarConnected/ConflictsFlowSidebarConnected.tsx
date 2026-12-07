@@ -24,7 +24,6 @@ import { buildSubmitFlowUrl } from "@renderer/utils/urlHelpers";
 import { memo, useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 
-import { AUTO_EXPAND_MAX_FILES } from "../../FilesTree/constants";
 import { ConflictsFlowButtonConnected } from "../ConflictsFlowButtonConnected";
 import { ConflictsFlowFilesTreeConnected } from "../ConflictsFlowFilesTreeConnected";
 import { ConflictsFlowStatusConnected } from "../ConflictsFlowStatusConnected";
@@ -117,35 +116,18 @@ export const ConflictsFlowSidebarConnected = memo(() => {
     (state) => state.branches.expectedConflictsCount
   );
 
-  const isOverExpandLimit =
-    unresolvedConflictsCount.total > AUTO_EXPAND_MAX_FILES;
-  const [listedOverLimitFor, setListedOverLimitFor] = useState<string | null>(
-    null
-  );
-
-  // Above the limit the tree opens collapsed, but until the folders are listed
-  // every conflict sits at the root as a file row, so there is nothing to
-  // collapse and the first render mounts them all. Wait for the listing.
-  const isAwaitingFolderListing =
-    isOverExpandLimit && listedOverLimitFor !== repositoryId;
+  const [treeScrollElement, setTreeScrollElement] =
+    useState<HTMLDivElement | null>(null);
 
   const hasTreeData = filesTree.length > 0;
   const shouldShowSkeleton =
-    isAwaitingFolderListing ||
-    ((isTreeLoading ||
-      (isMergingBranch && (expectedConflictsCount ?? 0) > 0)) &&
-      !hasTreeData);
+    (isTreeLoading || (isMergingBranch && (expectedConflictsCount ?? 0) > 0)) &&
+    !hasTreeData;
 
-  // isOverExpandLimit is a dependency so crossing the limit always starts a
-  // listing that can release the skeleton.
   useEffect(() => {
     if (!repositoryId) return;
-    void dispatch(filesTreeListStagedDirectories()).then(() => {
-      // A listing that began under the limit can finish before the conflicts
-      // it never listed arrive, so it must not release the skeleton.
-      if (isOverExpandLimit) setListedOverLimitFor(repositoryId);
-    });
-  }, [dispatch, repositoryId, statusFiles?.length, isOverExpandLimit]);
+    void dispatch(filesTreeListStagedDirectories());
+  }, [dispatch, repositoryId, statusFiles?.length]);
 
   let to: string | undefined = undefined;
   if (repositoryId) {
@@ -178,13 +160,14 @@ export const ConflictsFlowSidebarConnected = memo(() => {
             selectedFilePaths={selectedFilePaths}
           />
         </div>
-        <div css={filesTreeStyle}>
+        <div css={filesTreeStyle} ref={setTreeScrollElement}>
           {shouldShowSkeleton ? (
             <FilesTreeSkeleton />
           ) : (
             <ConflictsFlowFilesTreeConnected
               selectedFilePaths={selectedFilePaths}
               onSelectionChange={handleSelectionChange}
+              scrollElement={treeScrollElement}
             />
           )}
         </div>

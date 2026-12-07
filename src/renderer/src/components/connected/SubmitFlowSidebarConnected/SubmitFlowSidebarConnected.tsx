@@ -91,6 +91,8 @@ export const SubmitFlowSidebarConnected = () => {
   const handleRef = useRef<HTMLDivElement>(null);
   const submitFormRef = useRef<HTMLDivElement>(null);
   const [dragging, setDragging] = useState(false);
+  const [treeScrollElement, setTreeScrollElement] =
+    useState<HTMLDivElement | null>(null);
 
   useEffect(() => {
     function onPointerMove(e: PointerEvent) {
@@ -139,9 +141,9 @@ export const SubmitFlowSidebarConnected = () => {
           </div>
           <SubmitFlowHeaderMenuConnected />
         </div>
-        <div css={filesTreeStyle}>
+        <div css={filesTreeStyle} ref={setTreeScrollElement}>
           <Suspense fallback={<FilesTreeSkeleton />}>
-            <SubmitFlowFilesTreeConnected />
+            <SubmitFlowFilesTreeConnected scrollElement={treeScrollElement} />
           </Suspense>
         </div>
         <div ref={submitFormRef}>

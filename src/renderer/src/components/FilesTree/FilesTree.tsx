@@ -28,9 +28,12 @@ import { spacing } from "@renderer/theme/spacing";
 import { ellipsisStyle } from "@renderer/theme/styles";
 import { splitOutOfViewNodes } from "@renderer/utils/splitOutOfViewNodes";
 import { STABLE_EMPTY_OBJECT } from "@renderer/utils/stableReferences";
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { Virtualizer } from "virtua";
 
+import { flattenFilesTree, folderOpenStateKey } from "./flattenFilesTree";
+import { useOffsetInScrollElement } from "./useOffsetInScrollElement";
 import {
   contextMenuAttributeName,
   contextMenuIsNestedRepositoryAttributeName,
@@ -38,9 +41,10 @@ import {
 } from "../connected/FilesTreeContextMenuConnected";
 import { OverridableSlot } from "../plugins/OverridableSlot";
 
+import type { FilesTreeRow } from "./flattenFilesTree";
 import type { CssProps } from "@renderer/theme/styles";
 import type { FsNode, FsNodeType } from "@shared/fs";
-import type { CSSProperties, RefObject } from "react";
+import type { CSSProperties } from "react";
 
 const fileTreeWrapperStyle: CssProps = {
   display: "flex",
@@ -244,18 +248,36 @@ const noOpCallback = (e: React.MouseEvent) => {
   e.stopPropagation();
 };
 
+const rowWrapperStyle: CssProps = {
+  display: "flex",
+  flexDirection: "column",
+  userSelect: "none",
+  width: "100%",
+};
+
+const indentStyle = (level: number): CSSProperties => ({
+  paddingLeft: spacing(6 * level),
+});
+
+// Placeholder text sits 8px past its folder row.
+const placeholderIndentStyle = (level: number): CSSProperties => ({
+  paddingLeft: spacing(6 * level + 2),
+});
+
+const isSymlinkToDirectory = (node: FsNode) =>
+  node.type === "symlink" && node.symlinkTargetType === "directory";
+
 type FilesTreeNodeProps = {
   node: FsNode;
-  level?: number;
+  level: number;
+  isExpandable: boolean;
+  isOpen: boolean;
   selectedFilePath?: string | null;
   multiSelectedFilePaths?: ReadonlySet<string>;
   selectable?: boolean;
   selectionDisabled?: boolean;
-  expandedByDefault?: boolean;
-  showOutOfView?: boolean;
-  openedFolders: RefObject<Record<string, boolean>>;
+  onToggleFolder: (node: FsNode, willOpen: boolean) => void;
   onFileClick: (node: FsNode) => void;
-  onDirectoryClick?: (node: FsNode, willOpen: boolean) => void;
   onSelectedClick?: (node: FsNode, selected: boolean) => void;
   onFileMultiSelect?: (node: FsNode, event: React.MouseEvent) => void;
   onFileDoubleClick?: (node: FsNode) => void;
@@ -270,16 +292,15 @@ type FilesTreeNodeProps = {
 const FilesTreeNode = memo(
   ({
     node,
-    level = 0,
+    level,
+    isExpandable,
+    isOpen,
     selectedFilePath = null,
     multiSelectedFilePaths,
     selectable = false,
     selectionDisabled = false,
-    expandedByDefault = false,
-    showOutOfView = false,
-    openedFolders,
+    onToggleFolder,
     onFileClick,
-    onDirectoryClick,
     onSelectedClick,
     onFileMultiSelect,
     onFileDoubleClick,
@@ -287,33 +308,11 @@ const FilesTreeNode = memo(
     isAddingToView = false,
   }: FilesTreeNodeProps) => {
     const { t } = useTranslation();
-    const isSymlinkToDir =
-      node.type === "symlink" && node.symlinkTargetType === "directory";
-    // A nested repository never has children to expand into (readDirTree
-    // never recurses past one) - matches isExpandableNode in @shared/fs.
-    const isExpandable =
-      (node.type === "directory" || isSymlinkToDir) && !node.isNestedRepository;
     const isFetched = node.isFetched;
 
     const isSelected = selectedFilePath === `/${node.relativePath}`;
     const isMultiSelected =
       multiSelectedFilePaths?.has(`/${node.relativePath}`) ?? false;
-    const fullRelativePath = useMemo(
-      () => `/${node.relativePath}${isExpandable ? "/" : ""}`,
-      [node.relativePath, isExpandable]
-    );
-    const [isOpen, setIsOpen] = useState<boolean>(
-      () =>
-        !!(isExpandable && selectedFilePath?.startsWith(fullRelativePath)) ||
-        !!(node.children && expandedByDefault)
-    );
-
-    useEffect(() => {
-      if (isExpandable && isOpen) {
-        openedFolders.current[fullRelativePath] = true;
-      }
-      // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, []);
 
     const symlinkTooltip = useMemo(
       () =>
@@ -344,6 +343,8 @@ const FilesTreeNode = memo(
       ]
     );
 
+    const indent = useMemo(() => indentStyle(level), [level]);
+
     const hasConflict = !isExpandable && node.status?.flagConflict;
     const statusAction = !hasConflict ? node.status?.action : null;
     const statusColor =
@@ -351,18 +352,7 @@ const FilesTreeNode = memo(
 
     const handleClick = (event: React.MouseEvent) => {
       if (isExpandable) {
-        const willOpen = !isOpen;
-        setIsOpen(willOpen);
-        if (willOpen) {
-          openedFolders.current[fullRelativePath] = true;
-        } else {
-          delete openedFolders.current[fullRelativePath];
-        }
-        if (willOpen && !isFetched) {
-          onDirectoryClick?.(node, true);
-        } else if (!willOpen && !isSymlinkToDir) {
-          onDirectoryClick?.(node, false);
-        }
+        onToggleFolder(node, !isOpen);
       } else if (
         onFileMultiSelect &&
         (event.ctrlKey || event.metaKey || event.shiftKey)
@@ -378,12 +368,6 @@ const FilesTreeNode = memo(
       onFileDoubleClick && !isExpandable && !node.isNestedRepository
         ? () => onFileDoubleClick(node)
         : undefined;
-
-    const rawChildren = useMemo(() => node.children ?? [], [node.children]);
-    const { visible: children, hiddenCount: hiddenChildCount } = useMemo(
-      () => splitOutOfViewNodes(rawChildren, showOutOfView),
-      [rawChildren, showOutOfView]
-    );
 
     // Folders go through the switch dialog, not here; ignored paths
     // (.loreignore) are separate and adding one wouldn't reveal it anyway.
@@ -412,11 +396,7 @@ const FilesTreeNode = memo(
         };
 
     return (
-      <div
-        css={fileTreeWrapperStyle}
-        style={level === 0 ? noPaddingStyle : STABLE_EMPTY_OBJECT}
-        {...contextMenuProps}
-      >
+      <div css={rowWrapperStyle} style={indent} {...contextMenuProps}>
         <div
           css={[
             fileTreeItemStyle,
@@ -566,77 +546,23 @@ const FilesTreeNode = memo(
             ) : null}
           </div>
         </div>
-
-        {isExpandable && isOpen && (
-          <>
-            {isFetched ? (
-              children.length ? (
-                children.map((child) => (
-                  <FilesTreeNode
-                    key={child.fullPath}
-                    node={child}
-                    level={level + 1}
-                    selectedFilePath={selectedFilePath}
-                    multiSelectedFilePaths={multiSelectedFilePaths}
-                    selectable={selectable}
-                    selectionDisabled={selectionDisabled}
-                    showOutOfView={showOutOfView}
-                    openedFolders={openedFolders}
-                    onFileClick={onFileClick}
-                    onDirectoryClick={onDirectoryClick}
-                    onSelectedClick={onSelectedClick}
-                    onFileMultiSelect={onFileMultiSelect}
-                    onFileDoubleClick={onFileDoubleClick}
-                    onAddToView={onAddToView}
-                    isAddingToView={isAddingToView}
-                    expandedByDefault={expandedByDefault}
-                  />
-                ))
-              ) : rawChildren.length > 0 ? (
-                // Every child is out of view and the toggle is off — not
-                // genuinely empty, just fully hidden (ref 25652).
-                <div css={fileTreeEmptyItemWrapperStyle}>
-                  <div css={fileTreeEmptyItemStyle}>
-                    <span css={fileTreeIconWrapperStyle} />
-                    <Text
-                      css={[fileTreeItemTextStyle, fileTreeHiddenChildrenStyle]}
-                      variant="paragraphMD"
-                    >
-                      {t("filesTree.outOfView.hiddenChildren", {
-                        count: hiddenChildCount,
-                      })}
-                    </Text>
-                  </div>
-                </div>
-              ) : (
-                <div css={fileTreeEmptyItemWrapperStyle}>
-                  <div css={fileTreeEmptyItemStyle}>
-                    <span css={fileTreeIconWrapperStyle} />
-                    <Text css={fileTreeItemTextStyle} variant="paragraphMD">
-                      {t("filesTree.folder.empty")}
-                    </Text>
-                  </div>
-                </div>
-              )
-            ) : null}
-          </>
-        )}
       </div>
     );
   },
   (prev, next) => {
     // Producers depend on primitives, so these identities are stable; comparing
     // them stops a row keeping a stale closure after a branch switch.
+    if (prev.onToggleFolder !== next.onToggleFolder) return false;
     if (prev.onFileClick !== next.onFileClick) return false;
-    if (prev.onDirectoryClick !== next.onDirectoryClick) return false;
     if (prev.onSelectedClick !== next.onSelectedClick) return false;
     if (prev.onFileMultiSelect !== next.onFileMultiSelect) return false;
     if (prev.onFileDoubleClick !== next.onFileDoubleClick) return false;
     if (prev.onAddToView !== next.onAddToView) return false;
     if (prev.selectionDisabled !== next.selectionDisabled) return false;
-    if ((prev.showOutOfView ?? false) !== (next.showOutOfView ?? false))
-      return false;
-    if (prev.node.children !== next.node.children) return false;
+    if (prev.selectable !== next.selectable) return false;
+    if (prev.level !== next.level) return false;
+    if (prev.isExpandable !== next.isExpandable) return false;
+    if (prev.isOpen !== next.isOpen) return false;
     if (prev.node.fullPath !== next.node.fullPath) return false;
     if (prev.node.type !== next.node.type) return false;
     if (prev.node.isFetched !== next.node.isFetched) return false;
@@ -653,22 +579,18 @@ const FilesTreeNode = memo(
       return false;
     if (prev.node.symlinkTargetType !== next.node.symlinkTargetType)
       return false;
+    if (prev.node.symlinkTarget !== next.node.symlinkTarget) return false;
     if (prev.node.isNestedRepository !== next.node.isNestedRepository)
       return false;
+    if (prev.node.isInsideSymlink !== next.node.isInsideSymlink) return false;
 
-    const wasSelected =
-      prev.selectedFilePath?.startsWith(`/${prev.node.relativePath}`) ?? false;
-    const isSelected =
-      next.selectedFilePath?.startsWith(`/${next.node.relativePath}`) ?? false;
-    const hasSelectedChanged = prev.selectedFilePath !== prev.node.relativePath;
+    const nodePath = `/${next.node.relativePath}`;
     if (
-      wasSelected !== isSelected ||
-      (wasSelected && isSelected && hasSelectedChanged)
+      (prev.selectedFilePath === nodePath) !==
+      (next.selectedFilePath === nodePath)
     ) {
       return false;
     }
-
-    const nodePath = `/${next.node.relativePath}`;
     const wasMultiSelected =
       prev.multiSelectedFilePaths?.has(nodePath) ?? false;
     const isMultiSelected = next.multiSelectedFilePaths?.has(nodePath) ?? false;
@@ -679,6 +601,33 @@ const FilesTreeNode = memo(
 
     return true;
   }
+);
+
+const FilesTreePlaceholderRow = memo(
+  ({
+    level,
+    text,
+    dimmed,
+  }: {
+    level: number;
+    text: string;
+    dimmed: boolean;
+  }) => (
+    <div
+      css={fileTreeEmptyItemWrapperStyle}
+      style={placeholderIndentStyle(level)}
+    >
+      <div css={fileTreeEmptyItemStyle}>
+        <span css={fileTreeIconWrapperStyle} />
+        <Text
+          css={[fileTreeItemTextStyle, dimmed && fileTreeHiddenChildrenStyle]}
+          variant="paragraphMD"
+        >
+          {text}
+        </Text>
+      </div>
+    </div>
+  )
 );
 
 export interface FilesTreeProps {
@@ -693,6 +642,9 @@ export interface FilesTreeProps {
   // Out-of-view rows are hidden by default (ref 25652); this shows them
   // dimmed instead, same as an ignored row.
   showOutOfView?: boolean;
+  // Scroll element rows are virtualised against. null (ref not attached yet)
+  // renders nothing so a large tree never mounts in full; omit to render all.
+  scrollElement?: HTMLElement | null;
   onFileClick: (node: FsNode) => void;
   onDirectoryClick?: (node: FsNode, willOpen: boolean) => void;
   onSelectedClick?: (node: FsNode, selected: boolean) => void;
@@ -713,6 +665,7 @@ export const FilesTree = ({
   expandedByDefault = false,
   isLoading = false,
   showOutOfView = false,
+  scrollElement,
   onFileClick,
   onDirectoryClick,
   onSelectedClick,
@@ -721,55 +674,136 @@ export const FilesTree = ({
   onAddToView,
   isAddingToView = false,
 }: FilesTreeProps) => {
-  const openedFolders = useRef<Record<string, boolean>>(Object.create(null));
   const { t } = useTranslation();
+  const rootRef = useRef<HTMLDivElement>(null);
+  const scrollRef = useRef<HTMLElement | null>(null);
+  scrollRef.current = scrollElement ?? null;
+  const startMargin = useOffsetInScrollElement(rootRef, scrollElement);
+  // Read only when a folder is first flattened, so a selection change doesn't
+  // re-flatten every row.
+  const selectedFilePathRef = useRef(selectedFilePath);
+  selectedFilePathRef.current = selectedFilePath;
 
-  const { visible, hiddenCount } = useMemo(
-    () => splitOutOfViewNodes(tree, showOutOfView),
-    [tree, showOutOfView]
+  // Only folders the user has toggled, keyed by fullPath so a toggle in one
+  // repository doesn't apply to a same-named folder in the next.
+  const [openOverrides, setOpenOverrides] = useState<Record<string, boolean>>(
+    () => Object.create(null)
   );
+
+  const isOpen = useCallback(
+    (node: FsNode) => {
+      const override = openOverrides[node.fullPath];
+      if (override !== undefined) return override;
+      return (
+        !!selectedFilePathRef.current?.startsWith(folderOpenStateKey(node)) ||
+        (!!node.children && expandedByDefault)
+      );
+    },
+    [openOverrides, expandedByDefault]
+  );
+
+  const onToggleFolder = useCallback(
+    (node: FsNode, willOpen: boolean) => {
+      setOpenOverrides((prev) => {
+        const next: Record<string, boolean> = Object.assign(
+          Object.create(null),
+          prev
+        );
+        next[node.fullPath] = willOpen;
+        return next;
+      });
+      if (willOpen && !node.isFetched) {
+        onDirectoryClick?.(node, true);
+      } else if (!willOpen && !isSymlinkToDirectory(node)) {
+        onDirectoryClick?.(node, false);
+      }
+    },
+    [onDirectoryClick]
+  );
+
+  const rows = useMemo(
+    () => flattenFilesTree(tree, { showOutOfView, isOpen }),
+    [tree, showOutOfView, isOpen]
+  );
+
+  const rootHiddenCount = useMemo(
+    () =>
+      rows.length === 0 && tree.length > 0
+        ? splitOutOfViewNodes(tree, showOutOfView).hiddenCount
+        : 0,
+    [rows.length, tree, showOutOfView]
+  );
+
+  const renderRow = (row: FilesTreeRow) => {
+    if (row.kind === "node") {
+      return (
+        <FilesTreeNode
+          key={row.key}
+          node={row.node}
+          level={row.level}
+          isExpandable={row.isExpandable}
+          isOpen={row.isOpen}
+          selectedFilePath={selectedFilePath}
+          multiSelectedFilePaths={multiSelectedFilePaths}
+          selectable={selectable}
+          selectionDisabled={selectionDisabled}
+          onToggleFolder={onToggleFolder}
+          onFileClick={onFileClick}
+          onSelectedClick={onSelectedClick}
+          onFileMultiSelect={onFileMultiSelect}
+          onFileDoubleClick={onFileDoubleClick}
+          onAddToView={onAddToView}
+          isAddingToView={isAddingToView}
+        />
+      );
+    }
+    return (
+      <FilesTreePlaceholderRow
+        key={row.key}
+        level={row.level}
+        dimmed={row.kind === "hidden"}
+        text={
+          row.kind === "hidden"
+            ? // Every child is out of view and the toggle is off — not
+              // genuinely empty, just fully hidden (ref 25652).
+              t("filesTree.outOfView.hiddenChildren", {
+                count: row.hiddenCount,
+              })
+            : t("filesTree.folder.empty")
+        }
+      />
+    );
+  };
 
   return (
     <div
+      ref={rootRef}
       css={fileTreeWrapperStyle}
       style={isLoading ? loadingStyle : noPaddingStyle}
     >
-      {visible.length === 0 && tree.length > 0 ? (
+      {rootHiddenCount > 0 ? (
         // Every root-level entry is out of view and the toggle is off — the
         // empty-view case (ref 25652), not a genuinely empty repository.
-        <div css={fileTreeEmptyItemWrapperStyle}>
-          <div css={fileTreeEmptyItemStyle}>
-            <span css={fileTreeIconWrapperStyle} />
-            <Text
-              css={[fileTreeItemTextStyle, fileTreeHiddenChildrenStyle]}
-              variant="paragraphMD"
-            >
-              {t("filesTree.outOfView.hiddenChildren", { count: hiddenCount })}
-            </Text>
-          </div>
-        </div>
-      ) : (
-        visible.map((n) => (
-          <FilesTreeNode
-            key={n.fullPath}
-            node={n}
-            selectedFilePath={selectedFilePath}
-            multiSelectedFilePaths={multiSelectedFilePaths}
-            showOutOfView={showOutOfView}
-            openedFolders={openedFolders}
-            onFileClick={onFileClick}
-            onDirectoryClick={onDirectoryClick}
-            onSelectedClick={onSelectedClick}
-            onFileMultiSelect={onFileMultiSelect}
-            onFileDoubleClick={onFileDoubleClick}
-            onAddToView={onAddToView}
-            isAddingToView={isAddingToView}
-            selectable={selectable}
-            selectionDisabled={selectionDisabled}
-            expandedByDefault={expandedByDefault}
-          />
-        ))
-      )}
+        <FilesTreePlaceholderRow
+          level={0}
+          dimmed
+          text={t("filesTree.outOfView.hiddenChildren", {
+            count: rootHiddenCount,
+          })}
+        />
+      ) : scrollElement === undefined ? (
+        rows.map(renderRow)
+      ) : scrollElement ? (
+        // Virtualizer reads scrollRef once on mount, so mount it only after the
+        // scroll element exists. data + render function builds only rows in view.
+        <Virtualizer
+          data={rows}
+          scrollRef={scrollRef}
+          startMargin={startMargin}
+        >
+          {renderRow}
+        </Virtualizer>
+      ) : null}
     </div>
   );
 };

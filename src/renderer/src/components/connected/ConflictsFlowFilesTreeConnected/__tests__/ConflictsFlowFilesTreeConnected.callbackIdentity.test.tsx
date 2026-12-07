@@ -18,8 +18,6 @@ import { act } from "react";
 import { Provider } from "react-redux";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { AUTO_EXPAND_MAX_FILES } from "../../../FilesTree/constants";
-
 import type { SliceRepository } from "@renderer/state/slices/repositoriesSlice";
 
 const captured: Array<Record<string, unknown>> = [];
@@ -176,18 +174,10 @@ describe("ConflictsFlowFilesTreeConnected auto-expand", () => {
     return captured[captured.length - 1];
   };
 
-  it("opens expanded at the file limit", () => {
-    const atLimit = Array.from({ length: AUTO_EXPAND_MAX_FILES }, (_, i) =>
-      makeConflictFile(`src/f${i}.ts`)
+  it("opens expanded for a large conflict set", () => {
+    const many = Array.from({ length: 5_000 }, (_, i) =>
+      makeConflictFile(`src/f${i}.ts`, i % 2)
     );
-    expect(renderWith(atLimit).expandedByDefault).toBe(true);
-  });
-
-  it("opens collapsed above the file limit", () => {
-    const overLimit = Array.from(
-      { length: AUTO_EXPAND_MAX_FILES + 1 },
-      (_, i) => makeConflictFile(`src/f${i}.ts`, i % 2)
-    );
-    expect(renderWith(overLimit).expandedByDefault).toBe(false);
+    expect(renderWith(many).expandedByDefault).toBe(true);
   });
 });

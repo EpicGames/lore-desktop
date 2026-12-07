@@ -42,7 +42,6 @@ import { useTranslation } from "react-i18next";
 import { push } from "redux-first-history";
 
 import { FilesTree } from "../../FilesTree";
-import { AUTO_EXPAND_MAX_FILES } from "../../FilesTree/constants";
 import { FilesTreeContextMenuConnected } from "../FilesTreeContextMenuConnected";
 
 import type { LinkProps } from "@epicgames/eds-react";
@@ -212,7 +211,13 @@ function beginLoad(
     );
 }
 
-export const SubmitFlowFilesTreeConnected = () => {
+export interface ISubmitFlowFilesTreeConnectedProps {
+  scrollElement?: HTMLElement | null;
+}
+
+export const SubmitFlowFilesTreeConnected = ({
+  scrollElement,
+}: ISubmitFlowFilesTreeConnectedProps) => {
   const dispatch = useAppDispatch();
   const { t } = useTranslation();
 
@@ -404,9 +409,6 @@ export const SubmitFlowFilesTreeConnected = () => {
     });
   }, [statusFiles, optimisticStaging]);
 
-  // See AUTO_EXPAND_MAX_FILES.
-  const autoExpand = (statusFiles?.length ?? 0) <= AUTO_EXPAND_MAX_FILES;
-
   return (
     <>
       {/* On the wrapper, not the checkbox: a disabled checkbox blocks the
@@ -429,12 +431,13 @@ export const SubmitFlowFilesTreeConnected = () => {
       <FilesTree
         tree={filesTree}
         selectedFilePath={selectedFilePath}
+        scrollElement={scrollElement}
         onFileClick={onFileClick}
         onDirectoryClick={onDirectoryClick}
         onSelectedClick={onSelectedClick}
         selectable
         selectionDisabled={isCommitting}
-        expandedByDefault={autoExpand}
+        expandedByDefault
       />
       <FilesTreeContextMenuConnected />
     </>

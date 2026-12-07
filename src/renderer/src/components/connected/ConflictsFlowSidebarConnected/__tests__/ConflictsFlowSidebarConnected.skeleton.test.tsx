@@ -14,8 +14,6 @@ import { act, render, screen } from "@testing-library/react";
 import { Provider } from "react-redux";
 import { describe, expect, it, vi } from "vitest";
 
-import { AUTO_EXPAND_MAX_FILES } from "../../../FilesTree/constants";
-
 import type { SliceRepository } from "@renderer/state/slices/repositoriesSlice";
 
 const listing = vi.hoisted(() => ({ release: () => {} }));
@@ -127,21 +125,15 @@ const renderSidebar = (conflictCount: number) => {
 };
 
 describe("ConflictsFlowSidebarConnected folder listing skeleton", () => {
-  it("shows the skeleton above the limit until the folder listing settles", async () => {
-    renderSidebar(AUTO_EXPAND_MAX_FILES + 1);
-    expect(screen.queryByTestId("tree")).toBeNull();
-    expect(screen.getByTestId("skeleton")).toBeTruthy();
+  it("shows the tree for a large conflict set before the listing settles", async () => {
+    renderSidebar(5_000);
+    expect(screen.getByTestId("tree")).toBeTruthy();
+    expect(screen.queryByTestId("skeleton")).toBeNull();
 
     await act(async () => {
       listing.release();
     });
 
-    expect(screen.getByTestId("tree")).toBeTruthy();
-    expect(screen.queryByTestId("skeleton")).toBeNull();
-  });
-
-  it("shows the tree at the limit before the listing settles", () => {
-    renderSidebar(AUTO_EXPAND_MAX_FILES);
     expect(screen.getByTestId("tree")).toBeTruthy();
   });
 });

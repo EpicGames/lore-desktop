@@ -13,7 +13,7 @@ import { repositoryContentStyle } from "@renderer/layouts/RepositoryRouteLayout"
 import { SidebarLayout } from "@renderer/layouts/SidebarLayout";
 import { spacing } from "@renderer/theme/spacing";
 import { centeredBoxStyle } from "@renderer/theme/styles";
-import { Suspense } from "react";
+import { Suspense, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { CssProps } from "@renderer/theme/styles";
@@ -50,6 +50,8 @@ const filesTreeHeaderStyle: CssProps = {
 
 export const RepositoryFilesBrowserPage = () => {
   const { t } = useTranslation();
+  const [treeScrollElement, setTreeScrollElement] =
+    useState<HTMLDivElement | null>(null);
   return (
     <div css={repositoryContentStyle}>
       <Suspense
@@ -71,8 +73,12 @@ export const RepositoryFilesBrowserPage = () => {
               </OverridableSlot>
               <FilesTreeOutOfViewBannerConnected />
               <div css={filesTreeWrapperStyle}>
-                <div css={filesTreeStyle} data-testid="files-tree">
-                  <FilesTreeConnected />
+                <div
+                  css={filesTreeStyle}
+                  data-testid="files-tree"
+                  ref={setTreeScrollElement}
+                >
+                  <FilesTreeConnected scrollElement={treeScrollElement} />
                 </div>
                 {/* sidebar.footer slot — children is the host default */}
                 <OverridableSlot tag="sidebar.footer">

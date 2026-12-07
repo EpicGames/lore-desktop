@@ -3,7 +3,6 @@
 
 import { useAppDispatch, useAppSelector } from "@renderer/state/hooks";
 import { fileTreeSelectedPathSelector } from "@renderer/state/selectors/fileTreeSelectedPathSelector";
-import { lastLoadedRepositoryConflictsCountSelector } from "@renderer/state/selectors/lastLoadedRepositoryConflictsCountSelector";
 import { lastLoadedRepositoryConflictsFileTreeSelector } from "@renderer/state/selectors/lastLoadedRepositoryConflictsFileTreeSelector";
 import {
   lastLoadedRepositoryIdSelector,
@@ -14,7 +13,6 @@ import { useCallback, useLayoutEffect, useRef } from "react";
 import { push } from "redux-first-history";
 
 import { FilesTree } from "../../FilesTree";
-import { AUTO_EXPAND_MAX_FILES } from "../../FilesTree/constants";
 import { FilesTreeContextMenuConnected } from "../FilesTreeContextMenuConnected";
 
 import type { FsNode } from "@shared/fs";
@@ -23,11 +21,13 @@ import type React from "react";
 export interface IConflictsFlowFilesTreeConnectedProps {
   selectedFilePaths: ReadonlySet<string>;
   onSelectionChange: (paths: Set<string>) => void;
+  scrollElement?: HTMLElement | null;
 }
 
 export const ConflictsFlowFilesTreeConnected = ({
   selectedFilePaths,
   onSelectionChange,
+  scrollElement,
 }: IConflictsFlowFilesTreeConnectedProps) => {
   const dispatch = useAppDispatch();
 
@@ -37,9 +37,6 @@ export const ConflictsFlowFilesTreeConnected = ({
     lastLoadedRepositoryConflictsFileTreeSelector
   );
   const selectedFilePath = useAppSelector(fileTreeSelectedPathSelector);
-  const conflictCount = useAppSelector(
-    (state) => lastLoadedRepositoryConflictsCountSelector(state).total
-  );
   // Track last clicked path for shift+click range selection
   const lastClickedPath = useRef<string | null>(null);
 
@@ -131,11 +128,11 @@ export const ConflictsFlowFilesTreeConnected = ({
         tree={filesTree}
         selectedFilePath={selectedFilePath}
         multiSelectedFilePaths={selectedFilePaths}
+        scrollElement={scrollElement}
         onFileClick={onFileClick}
         onDirectoryClick={onDirectoryClick}
         onFileMultiSelect={onFileMultiSelect}
-        // See AUTO_EXPAND_MAX_FILES.
-        expandedByDefault={conflictCount <= AUTO_EXPAND_MAX_FILES}
+        expandedByDefault
       />
       <FilesTreeContextMenuConnected />
     </>
