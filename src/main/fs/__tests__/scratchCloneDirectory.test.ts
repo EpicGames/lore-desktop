@@ -98,6 +98,21 @@ describe("deleteScratchClone", () => {
     expect(existsSync(target)).toBe(true);
   });
 
+  // isLoreRepository (the production isRepository) can now reject instead of
+  // resolving false; this path has no retry, so it's treated the same as a
+  // clean refusal rather than left to reject the IPC call.
+  it("refuses a minted path when the repository check rejects", async () => {
+    const target = await createScratchCloneDirectory();
+    await mkdir(target);
+    isRepository.mockRejectedValue(new Error("no lore service"));
+
+    expect(await deleteScratchClone(target, isRepository)).toEqual({
+      ok: false,
+      reason: "not-a-repository",
+    });
+    expect(existsSync(target)).toBe(true);
+  });
+
   it.each([undefined, null, 42, ""])("refuses %j", async (value) => {
     expect(await deleteScratchClone(value, isRepository)).toEqual({
       ok: false,

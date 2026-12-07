@@ -4,9 +4,20 @@
 // @vitest-environment jsdom
 
 import { act, fireEvent, render, screen } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ReactNode } from "react";
+
+beforeAll(() => {
+  // jsdom lacks ResizeObserver; the error dialog's EDS Modal needs it on mount.
+  if (typeof globalThis.ResizeObserver === "undefined") {
+    globalThis.ResizeObserver = class {
+      observe = vi.fn();
+      unobserve = vi.fn();
+      disconnect = vi.fn();
+    } as unknown as typeof ResizeObserver;
+  }
+});
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: (key: string) => key }),
@@ -29,14 +40,20 @@ vi.mock("@renderer/utils/runtimeSettings", () => ({
 }));
 vi.mock("@epicgames/eds-react", async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  Button: () => null,
+  Button: ({
+    children,
+    onClick,
+  }: {
+    children?: ReactNode;
+    onClick?: () => void;
+  }) => <button onClick={onClick}>{children}</button>,
   Menu: ({ children }: { children: ReactNode }) => <>{children}</>,
   MenuSection: ({ children }: { children: ReactNode }) => <>{children}</>,
   MenuItem: ({ id, onAction }: { id: string; onAction?: () => void }) => (
     <button onClick={onAction}>{id}</button>
   ),
   Tooltip: () => null,
-  EDSProvider: () => null,
+  EDSProvider: ({ children }: { children: ReactNode }) => <>{children}</>,
 }));
 
 const openDirectory = vi.fn();
@@ -117,5 +134,45 @@ describe("NewRepositoryDropdownConnected — import", () => {
     });
 
     expect(onImported).not.toHaveBeenCalled();
+    screen.getByText("repositories.importError.message");
+    expect(screen.queryByText("repositories.importError.retry")).toBeNull();
+  });
+
+  it("offers a retry, not just OK, when the repository check was inconclusive", async () => {
+    openDirectory.mockResolvedValue({ canceled: false, path: "/repo" });
+    dispatchMock.mockReturnValueOnce({
+      unwrap: () =>
+        Promise.reject(
+          new Error("repositoryStatus: repository check timed out or failed")
+        ),
+    });
+    const onImported = vi.fn();
+
+    render(
+      <NewRepositoryDropdownConnected
+        onCreateNew={vi.fn()}
+        onClone={vi.fn()}
+        onImported={onImported}
+      />
+    );
+
+    await act(async () => {
+      fireEvent.click(screen.getByText("import-repository"));
+    });
+
+    screen.getByText("repositories.importError.checkFailedMessage");
+    expect(openDirectory).toHaveBeenCalledTimes(1);
+
+    dispatchMock.mockReturnValueOnce({ unwrap: () => Promise.resolve() });
+    await act(async () => {
+      fireEvent.click(screen.getByText("repositories.importError.retry"));
+    });
+
+    // Retried the same path without reopening the folder picker.
+    expect(openDirectory).toHaveBeenCalledTimes(1);
+    expect(onImported).toHaveBeenCalledTimes(1);
+    expect(
+      screen.queryByText("repositories.importError.checkFailedMessage")
+    ).toBeNull();
   });
 });

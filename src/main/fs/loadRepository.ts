@@ -3,6 +3,11 @@
 
 import path from "path";
 
+import {
+  getErrorMessage,
+  isRepositoryCheckInconclusiveError,
+  REPOSITORY_CHECK_INCONCLUSIVE_ERROR,
+} from "@shared/loreErrors";
 import log from "electron-log";
 
 import {
@@ -15,7 +20,7 @@ import {
 } from "./repositoryRegistry";
 import { displayPath } from "../utils/displayPath";
 import { normalizeRepositoryPath } from "../utils/normalizeRepositoryPath";
-import { isRepositoryRoot } from "../utils/repositoryRoot";
+import { checkRepositoryRoot } from "../utils/repositoryRoot";
 import { resolveInsideDirectory } from "../utils/resolveInsideDirectory";
 import { isSafeRepositoryPathShape } from "../utils/untrustedRepositoryPath";
 
@@ -62,7 +67,15 @@ async function confirmUnknown(
   // A virtualized repository's marker lives outside the workspace, so this
   // falls back to the shared SDK check (repositoryRoot.ts), which caches the
   // "yes" that activate()'s check below reuses instead of asking twice.
-  if (!(await isRepositoryRoot(admissible.path, isRepository))) {
+  const outcome = await checkRepositoryRoot(admissible.path, isRepository);
+  // Thrown, not returned false: unlike a genuine refusal this is worth
+  // retrying, so it must reach the renderer distinctly.
+  if (outcome === "inconclusive") {
+    throw new Error(
+      `${REPOSITORY_CHECK_INCONCLUSIVE_ERROR}: ${admissible.path}`
+    );
+  }
+  if (outcome !== "repository") {
     return false;
   }
   const approved = await askUser(displayPath(admissible.path)).catch(
@@ -100,6 +113,9 @@ export async function loadRepository(
   try {
     if (!(await activate(rawPath as string))) return false;
   } catch (error) {
+    // Let an inconclusive check through distinctly; swallow any other
+    // activation failure into a flat refusal, as before.
+    if (isRepositoryCheckInconclusiveError(getErrorMessage(error))) throw error;
     log.error("Failed to initialize project:", error);
     return false;
   }

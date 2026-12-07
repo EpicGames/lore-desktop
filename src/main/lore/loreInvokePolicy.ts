@@ -27,6 +27,7 @@ import {
   NO_REPOSITORY_LOADED_ERROR,
   NOT_A_REPOSITORY_ERROR,
   NOT_THE_LOADED_REPOSITORY_ERROR,
+  REPOSITORY_CHECK_INCONCLUSIVE_ERROR,
 } from "@shared/loreErrors";
 import { isSafePathSegment } from "@shared/pathSegment";
 import { isLoreTransportUrl } from "@shared/remoteServer";
@@ -34,7 +35,7 @@ import log from "electron-log";
 
 import { describeLoreCall, isLoreCommandName } from "../lore-allowlist";
 import { normalizeRepositoryPath } from "../utils/normalizeRepositoryPath";
-import { isRepositoryRoot } from "../utils/repositoryRoot";
+import { checkRepositoryRoot } from "../utils/repositoryRoot";
 import { isSafeRepositoryPathShape } from "../utils/untrustedRepositoryPath";
 
 export type LoreRootClass =
@@ -135,7 +136,13 @@ async function callerRepositoryRoot(
   if (!isSafeRepositoryPathShape(raw)) {
     throw new Error(`${loreLibCall}: invalid repository path`);
   }
-  if (!(await isRepositoryRoot(raw, isRepository))) {
+  const outcome = await checkRepositoryRoot(raw, isRepository);
+  if (outcome === "inconclusive") {
+    throw new Error(
+      `${loreLibCall}: ${REPOSITORY_CHECK_INCONCLUSIVE_ERROR}: ${raw}`
+    );
+  }
+  if (outcome !== "repository") {
     throw new Error(`${loreLibCall}: ${NOT_A_REPOSITORY_ERROR}: ${raw}`);
   }
   return raw;

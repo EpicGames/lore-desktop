@@ -127,13 +127,15 @@ describe("loadRepository", () => {
     expect(rows[hashRepositoryPath(plain)]?.source).toBe("confirmed");
   });
 
-  it("does not ask when the SDK check rejects", async () => {
+  // Inconclusive, not a confirmed refusal, so the renderer can offer a retry
+  // instead of a silent "could not open".
+  it("throws distinctly when the SDK check rejects, without asking", async () => {
     const plain = mkdtempSync(path.join(root, "plain-"));
     isRepository.mockRejectedValue(new Error("no lore service"));
 
-    expect(
-      await loadRepository(plain, "", activate, askUser, isRepository)
-    ).toBe(false);
+    await expect(
+      loadRepository(plain, "", activate, askUser, isRepository)
+    ).rejects.toThrow("repository check timed out or failed");
     expect(askUser).not.toHaveBeenCalled();
   });
 

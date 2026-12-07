@@ -44,11 +44,13 @@ describe("isLoreRepository", () => {
     expect(await isLoreRepository("/repos/game")).toBe(false);
   });
 
-  it("is false when the SDK call throws", async () => {
+  // Not swallowed to false: isRepositoryWithTimeout treats a rejection here
+  // as inconclusive, distinct from a confirmed "not a repository".
+  it("propagates when the SDK call throws", async () => {
     repositoryStatus.mockImplementation(() => {
       throw new Error("boom");
     });
 
-    expect(await isLoreRepository("/repos/game")).toBe(false);
+    await expect(isLoreRepository("/repos/game")).rejects.toThrow("boom");
   });
 });

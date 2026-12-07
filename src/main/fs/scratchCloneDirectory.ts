@@ -29,7 +29,9 @@ export function isScratchClonePath(candidate: unknown): boolean {
 }
 
 // Gated on the SDK's repository check, like DELETE_REPOSITORY: a failed clone
-// is cleaned by CLEANUP_PARTIAL_CLONE instead.
+// is cleaned by CLEANUP_PARTIAL_CLONE instead, so unlike the retry-offering
+// callers, an SDK failure here is treated the same as a clean refusal rather
+// than caught by isRepositoryWithTimeout — isRepository can now reject.
 export async function deleteScratchClone(
   candidate: unknown,
   isRepository: (repoPath: string) => Promise<boolean>
@@ -37,7 +39,8 @@ export async function deleteScratchClone(
   if (typeof candidate !== "string" || !isScratchClonePath(candidate)) {
     return { ok: false, reason: "not-registered" };
   }
-  if (!(await isRepository(candidate))) {
+  const isRepo = await isRepository(candidate).catch(() => false);
+  if (!isRepo) {
     return { ok: false, reason: "not-a-repository" };
   }
   await rm(candidate, { recursive: true, force: true });

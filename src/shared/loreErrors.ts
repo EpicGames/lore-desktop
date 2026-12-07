@@ -59,6 +59,18 @@ export function isMissingRepositoryMetadataError(
   return Boolean(message?.includes(`: ${NOT_A_REPOSITORY_ERROR}: `));
 }
 
+// Main's refusal when the virtualized-repository SDK check (repositoryRoot.ts)
+// timed out or errored, rather than reporting a genuine "not a repository" —
+// unlike NOT_A_REPOSITORY_ERROR, this one is worth retrying.
+export const REPOSITORY_CHECK_INCONCLUSIVE_ERROR =
+  "repository check timed out or failed";
+
+export function isRepositoryCheckInconclusiveError(
+  message: string | undefined
+): boolean {
+  return Boolean(message?.includes(REPOSITORY_CHECK_INCONCLUSIVE_ERROR));
+}
+
 // Main's refusals for a call against a repository that isn't the loaded one,
 // as after a repository switch or on the home page; shared so they can't drift.
 export const NO_REPOSITORY_LOADED_ERROR = "no repository is loaded";

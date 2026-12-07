@@ -2180,6 +2180,16 @@ describe("initLoreIPC — command and repository gate", () => {
         "invalid repository path",
       ],
     ])("refuses %s", async (_label, candidate, refusal) => {
+      // Only the markerless-folder case reaches the SDK fallback; the other
+      // two are refused on path shape first. A clean non-zero status, not a
+      // missing mock (which would throw and read as inconclusive, not refused).
+      vi.mocked(lore).repositoryStatus = vi.fn().mockReturnValue({
+        asyncIter: () =>
+          asyncIterFromEvents([
+            { tag: LoreEventTag.COMPLETE, data: { status: 1 } },
+          ]),
+      });
+
       await expect(
         mount()(
           makeIpcEvent(),

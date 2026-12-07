@@ -14,6 +14,8 @@ import { isRepositoryWithTimeout } from "./isRepositoryWithTimeout";
 import { normalizeRepositoryPath } from "./normalizeRepositoryPath";
 import { hasRepositoryMarker } from "./repositoryMarker";
 
+import type { RepositoryCheckOutcome } from "./isRepositoryWithTimeout";
+
 // Keyed by normalized path, a user-controlled string — Object.create(null)
 // avoids prototype-name collisions (e.g. a folder named "constructor").
 const VERIFIED_ROOT_CACHE_TTL_MS = 5 * 60_000;
@@ -27,16 +29,25 @@ function isFreshlyVerifiedRoot(normalizedPath: string): boolean {
   );
 }
 
+// isRepositoryRoot, minus the collapse to boolean — for callers that offer a
+// retry and need the "inconclusive" outcome kept distinct.
+export async function checkRepositoryRoot(
+  repoPath: string,
+  isRepository: (repoPath: string) => Promise<boolean>
+): Promise<RepositoryCheckOutcome> {
+  if (hasRepositoryMarker(repoPath)) return "repository";
+  const normalized = normalizeRepositoryPath(repoPath);
+  if (isFreshlyVerifiedRoot(normalized)) return "repository";
+  const outcome = await isRepositoryWithTimeout(repoPath, isRepository);
+  if (outcome === "repository") verifiedRootCache[normalized] = Date.now();
+  return outcome;
+}
+
 export async function isRepositoryRoot(
   repoPath: string,
   isRepository: (repoPath: string) => Promise<boolean>
 ): Promise<boolean> {
-  if (hasRepositoryMarker(repoPath)) return true;
-  const normalized = normalizeRepositoryPath(repoPath);
-  if (isFreshlyVerifiedRoot(normalized)) return true;
-  if (!(await isRepositoryWithTimeout(repoPath, isRepository))) return false;
-  verifiedRootCache[normalized] = Date.now();
-  return true;
+  return (await checkRepositoryRoot(repoPath, isRepository)) === "repository";
 }
 
 // Called on a successful DELETE_REPOSITORY so a folder recreated at the same

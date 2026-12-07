@@ -168,7 +168,8 @@ async function checkedIdentity(
   // Taken on both sides of the SDK check, so the check vouches for this folder.
   const before = readFolderIdentity(repoPath);
   const isRepo =
-    before !== null && (await isRepositoryWithTimeout(repoPath, isRepository));
+    before !== null &&
+    (await isRepositoryWithTimeout(repoPath, isRepository)) === "repository";
   const identity = isRepo ? readFolderIdentity(repoPath) : null;
   if (!before || !identity || !sameFolder(before, identity)) {
     log.warn(

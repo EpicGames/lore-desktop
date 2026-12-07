@@ -381,11 +381,13 @@ describe("renderer-targeted calls against a virtualized repository", () => {
     );
   });
 
-  it("refuses a markerless path when the SDK check rejects", async () => {
+  // Distinct message from the confirmed-refusal case, so the renderer can
+  // offer a retry.
+  it("reports a markerless path as inconclusive when the SDK check rejects", async () => {
     isRepositoryMock.mockRejectedValue(new Error("no lore service"));
 
     await expect(status(plain, "")).rejects.toThrow(
-      "repositoryStatus: not a repository"
+      "repositoryStatus: repository check timed out or failed"
     );
   });
 

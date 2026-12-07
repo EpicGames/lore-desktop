@@ -26,7 +26,11 @@ import { spacing } from "@renderer/theme/spacing";
 import { type CssProps } from "@renderer/theme/styles";
 import { isCancellation } from "@renderer/utils/awaitLoreInvoke";
 import { runtimeSettings } from "@renderer/utils/runtimeSettings";
-import { getErrorMessage, isUefnUnsupportedError } from "@shared/loreErrors";
+import {
+  getErrorMessage,
+  isRepositoryCheckInconclusiveError,
+  isUefnUnsupportedError,
+} from "@shared/loreErrors";
 import { use, useCallback, useState } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -57,6 +61,14 @@ interface Props {
   onImported?: () => void;
 }
 
+// retryable: the SDK check timed out or errored rather than confirming the
+// folder isn't a repository, so retrying the same path may succeed — the
+// folder picker doesn't need to run again.
+interface ImportFailure {
+  path: string;
+  retryable: boolean;
+}
+
 export function NewRepositoryDropdownConnected({
   onCreateNew,
   onClone,
@@ -65,7 +77,9 @@ export function NewRepositoryDropdownConnected({
   const { t } = useTranslation();
   const dispatch = useAppDispatch();
   const { token } = use(runtimeSettings);
-  const [isErrorOpen, setIsErrorOpen] = useState(false);
+  const [importFailure, setImportFailure] = useState<ImportFailure | null>(
+    null
+  );
   // Render-time safety net: uefnDialogMiddleware opens the UEFN dialog before
   // this component's .unwrap() catch runs, so gating the generic dialog on it
   // guarantees the two never stack even if the catch guard below races.
@@ -73,6 +87,44 @@ export function NewRepositoryDropdownConnected({
   const hasRemotes = useAppSelector(selectHasRemoteServers);
   const lastUsedLocation = useAppSelector(
     (state) => state.global.lastUsedRepositoryLocation
+  );
+
+  const attemptImport = useCallback(
+    async (path: string) => {
+      try {
+        await dispatch(
+          loreLoadRepository({
+            path,
+            authToken: token,
+            forceCheckAuth: true,
+            showProgress: true,
+            activate: false,
+            isImport: true,
+          })
+        ).unwrap();
+        setImportFailure(null);
+        onImported?.();
+      } catch (error) {
+        // Per-repository ordering can now lose this to a newer load of the
+        // same path — the import still succeeded, so skip the generic dialog.
+        if (isCancellation(error)) {
+          onImported?.();
+          return;
+        }
+        // UEFN gets its own dialog (via middleware); skip the generic one.
+        // getErrorMessage is required because .unwrap() rejects with a
+        // SerializedError, not an Error instance.
+        const message = getErrorMessage(error);
+        if (isUefnUnsupportedError(message)) {
+          return;
+        }
+        setImportFailure({
+          path,
+          retryable: isRepositoryCheckInconclusiveError(message),
+        });
+      }
+    },
+    [token, onImported, dispatch]
   );
 
   const handleImport = useCallback(async () => {
@@ -85,36 +137,14 @@ export function NewRepositoryDropdownConnected({
       defaultPath
     );
     if (result.canceled || !result.path) return;
-    try {
-      await dispatch(
-        loreLoadRepository({
-          path: result.path,
-          authToken: token,
-          forceCheckAuth: true,
-          showProgress: true,
-          activate: false,
-          isImport: true,
-        })
-      ).unwrap();
-      onImported?.();
-    } catch (error) {
-      // Per-repository ordering can now lose this to a newer load of the
-      // same path — the import still succeeded, so skip the generic dialog.
-      if (isCancellation(error)) {
-        onImported?.();
-        return;
-      }
-      // UEFN gets its own dialog (via middleware); skip the generic one.
-      // getErrorMessage is required because .unwrap() rejects with a
-      // SerializedError, not an Error instance.
-      if (isUefnUnsupportedError(getErrorMessage(error))) {
-        return;
-      }
-      setIsErrorOpen(true);
-    }
-  }, [token, onImported, dispatch, lastUsedLocation]);
+    await attemptImport(result.path);
+  }, [attemptImport, lastUsedLocation]);
 
-  const handleCloseError = useCallback(() => setIsErrorOpen(false), []);
+  const handleRetry = useCallback(() => {
+    if (importFailure) void attemptImport(importFailure.path);
+  }, [attemptImport, importFailure]);
+
+  const handleCloseError = useCallback(() => setImportFailure(null), []);
   const handleOpenChange = useCallback(
     (open: boolean) => {
       if (!open) handleCloseError();
@@ -168,12 +198,16 @@ export function NewRepositoryDropdownConnected({
       <EDSProvider themeClass={highDensityThemeClass}>
         <Modal
           aria-label="import-error-dialog"
-          isOpen={isErrorOpen && !isUefnDialogOpen}
+          isOpen={importFailure !== null && !isUefnDialogOpen}
           width={640}
           onOpenChange={handleOpenChange}
         >
           <ModalHeader
-            eyebrow={t("repositories.importError.title")}
+            eyebrow={t(
+              importFailure?.retryable
+                ? "repositories.importError.checkFailedTitle"
+                : "repositories.importError.title"
+            )}
             closeLabel="close-import-error-dialog"
             close={handleCloseError}
           />
@@ -181,15 +215,25 @@ export function NewRepositoryDropdownConnected({
             <div css={errorContentStyle}>
               <ExclamationTriangleFilledIcon color="warning" size={20} />
               <Text variant="paragraphSM">
-                {t("repositories.importError.message")}
+                {t(
+                  importFailure?.retryable
+                    ? "repositories.importError.checkFailedMessage"
+                    : "repositories.importError.message"
+                )}
               </Text>
             </div>
           </ModalContent>
           <ModalFooter
             submitButton={
-              <Button variant="cta" onClick={handleCloseError}>
-                {t("ok")}
-              </Button>
+              importFailure?.retryable ? (
+                <Button variant="cta" onClick={handleRetry}>
+                  {t("repositories.importError.retry")}
+                </Button>
+              ) : (
+                <Button variant="cta" onClick={handleCloseError}>
+                  {t("ok")}
+                </Button>
+              )
             }
           />
         </Modal>

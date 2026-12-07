@@ -13,6 +13,7 @@ import path from "path";
 import { electronApp, is, optimizer } from "@electron-toolkit/utils";
 import config from "@shared/config";
 import { ipcEvent } from "@shared/ipcEvents";
+import { REPOSITORY_CHECK_INCONCLUSIVE_ERROR } from "@shared/loreErrors";
 import {
   app,
   BrowserWindow,
@@ -109,7 +110,7 @@ import {
 import { configureMainLog } from "./utils/logTransport";
 import { normalizeRepositoryPath } from "./utils/normalizeRepositoryPath";
 import { openExternalLinks } from "./utils/openExternalLinks";
-import { isRepositoryRoot } from "./utils/repositoryRoot";
+import { checkRepositoryRoot } from "./utils/repositoryRoot";
 import { resolveInsideDirectory } from "./utils/resolveInsideDirectory";
 import {
   LOG_SCRUB_MARKER,
@@ -243,8 +244,12 @@ function queueOpenRepo(rawRepoPath: string): Promise<void> {
     () => handleOpenRepo(rawRepoPath),
     () => handleOpenRepo(rawRepoPath)
   );
-  openRepoQueue = next.catch(() => {});
-  return next;
+  // setRepositoryPathAndInitFS can now throw on an inconclusive SDK check;
+  // nobody downstream of openFromMenuDialog/openFromSecondInstance awaits
+  // this, so an uncaught rejection here would be unhandled.
+  const settled = next.catch(() => {});
+  openRepoQueue = settled;
+  return settled;
 }
 
 const repositoryOpen = createRepositoryOpenHandlers(
@@ -401,9 +406,13 @@ async function askToAddRepository(shownPath: string): Promise<boolean> {
 // it could be admitted but never opened. Reuses confirmUnknown's cached "yes"
 // when LOAD_REPOSITORY just confirmed this path, instead of asking twice.
 async function setRepositoryPathAndInitFS(newPath: string): Promise<boolean> {
-  const isValidRepositoryPath = newPath
-    ? await isRepositoryRoot(newPath, isLoreRepository)
-    : false;
+  if (!newPath) return false;
+  const outcome = await checkRepositoryRoot(newPath, isLoreRepository);
+  // Thrown, not returned false — see confirmUnknown (loadRepository.ts) for why.
+  if (outcome === "inconclusive") {
+    throw new Error(`${REPOSITORY_CHECK_INCONCLUSIVE_ERROR}: ${newPath}`);
+  }
+  const isValidRepositoryPath = outcome === "repository";
   if (repositoryPath === newPath) {
     log.info("[FS] Path unchanged. No re-initialization needed.");
   } else if (isValidRepositoryPath) {
@@ -833,8 +842,13 @@ app
     });
 
     // Set before the await so a GET_REPOSITORY_PATH that lands mid-check
-    // waits on this call rather than reading the stale default.
-    const startupCheck = setRepositoryPathAndInitFS(repositoryPathFromArgs);
+    // waits on this call rather than reading the stale default. Caught here,
+    // unlike the renderer-facing callers: an inconclusive check has nothing
+    // to retry against at startup, and letting it reject would skip every
+    // handler registered below.
+    const startupCheck = setRepositoryPathAndInitFS(
+      repositoryPathFromArgs
+    ).catch(() => false);
     repositoryPathReady = startupCheck;
     isValidRepositoryPath = await startupCheck;
     if (isValidRepositoryPath && repositoryPathFromArgs) {
