@@ -1,5 +1,40 @@
 [
   {
+    "version": "0.15.0",
+    "date": "2026-12-08",
+    "items": [
+      "Add a local command timeline, journal and consent gate",
+      "Fingerprint the SWFS relay-required refusal message",
+      "Local-first branch filter",
+      "Set the date strip to the designed 32px height",
+      "Pan to the branch head when a branch is viewed",
+      "Let host menus view a branch",
+      "Mark the viewed branch with an eye on its labels",
+      "Brighter label hover and a two-beat branch pulse",
+      "Open a file in its default app on double-click",
+      "Add open in explorer, open and open with to the file context menu",
+      "Focus an empty branch on its own label",
+      "Point the archive restore hint to the Branches page only",
+      "Rescan the repository when the watcher drops changes or fails",
+      "Retry when a virtualized-repository check times out",
+      "List local and remote branches with explicit scopes",
+      "Share the VFS realpath fallback and reconciliation across plugin paths",
+      "Fall back to portable realpath on a VFS mount",
+      "Keep labels of same-day empty branches inside the date strip",
+      "Keep floating branch labels clear of the two-icon revision node",
+      "Stop the head pan when a zoom button is clicked",
+      "Admit a virtualized repository without an on-disk marker",
+      "Log and surface a status code when a command fails with no error detail",
+      "Stop saving the revisions cache with the app state",
+      "Ignore .lore changes caused by Desktop's own Lore commands",
+      "Share and cap archived branch list reads through loreQueue",
+      "Cap concurrent Lore reads per repository and run foreground reads first",
+      "Bound listings, dirty marks and path checks per watcher batch",
+      "Bound the work and message size of a file watcher burst",
+      "Skip whole-repository scans in the view and delete dialogs above the scan size gate"
+    ]
+  },
+  {
     "version": "0.14.2",
     "date": "2026-11-30",
     "items": [
