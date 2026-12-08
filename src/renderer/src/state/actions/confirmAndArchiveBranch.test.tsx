@@ -173,7 +173,11 @@ describe("confirmAndArchiveBranch", () => {
       /permanently/i
     );
     expect(en["branches.dialog.archive.restoreHint"]).toMatch(
-      /restore.*Branch Explorer/
+      /restore.*Branches page.*Archived/
+    );
+    // Branch Explorer only lists archived branches that still have live children.
+    expect(en["branches.dialog.archive.restoreHint"]).not.toMatch(
+      /Branch Explorer/
     );
     expect(en).not.toHaveProperty("branches.dialog.archive.criticalText");
   });

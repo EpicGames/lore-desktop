@@ -246,7 +246,7 @@
   "branches.dialog.merge.title": "Merge into",
   "branches.dialog.merge.confirmText": "Merge <strong>{{ branch }}</strong> into <strong>{{ currentBranch }}</strong>?",
   "branches.dialog.archive.primaryText": "Are you sure you want to archive <strong>{{ branchName }}</strong>?",
-  "branches.dialog.archive.restoreHint": "You can restore it later from Branch Explorer or the Branches page.",
+  "branches.dialog.archive.restoreHint": "You can restore it later from the Branches page by turning on Archived.",
   "branches.dialog.merge.checkingMergeability": "Checking mergeability ...",
   "branches.dialog.merge.noConflicts": "No conflicts",
   "branches.dialog.merge.nothingToMerge": "Nothing to merge",
