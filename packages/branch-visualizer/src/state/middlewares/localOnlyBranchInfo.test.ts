@@ -183,7 +183,7 @@ describe("local-only BRANCH_INFO records", () => {
   };
   const fail = (commandId: string, errorType: number) => {
     ipc.trigger(
-      lore(commandId, LoreEventTag.ERROR, { errorType, errorInner: "" })
+      lore(commandId, LoreEventTag.COMPLETE, { status: errorType })
     );
   };
   const localEnd = () => {
@@ -275,15 +275,6 @@ describe("local-only BRANCH_INFO records", () => {
 
       expect(types()).toEqual([remoteArchiveDetectionResolved.type]);
       expect(warn).not.toHaveBeenCalled();
-    });
-
-    it("a remote check that errors with another code releases and warns once", () => {
-      localEnd();
-      dispatched.length = 0;
-      fail(lastSendFor("feature", true).commandId, 12);
-
-      expect(types()).toEqual([remoteArchiveDetectionResolved.type]);
-      expect(warn).toHaveBeenCalledTimes(1);
     });
 
     it("active on the remote: confirms an unloaded REMOTE copy and walks it", () => {
@@ -1200,24 +1191,6 @@ describe("local-only BRANCH_INFO records", () => {
         platform(PlatformEventTag.BRANCH_UNARCHIVED, { branchId: "feature" })
       );
       expect(branchInfoSends()).toHaveLength(0);
-    });
-
-    it("a remote lookup of a switch target failing with another code warns once and resolves as no remote copy", () => {
-      ipc.trigger(
-        platform(PlatformEventTag.BRANCH_SWITCHED, {
-          branchId: "ghost",
-          revisionId: "g1",
-        })
-      );
-      fail(lastSendFor("ghost", true).commandId, 12);
-      reply(lastSendFor("ghost", false).commandId, info("ghost"));
-      expect(warn).toHaveBeenCalledTimes(1);
-      const confirmed = ofType<{ entry: { location: LoreBranchLocation } }>(
-        branchCopyConfirmed
-      );
-      expect(confirmed.map((c) => c.payload.entry.location)).toEqual([
-        LoreBranchLocation.LOCAL,
-      ]);
     });
 
     it("a switch to an archived branch reveals it without a BRANCH_INFO", () => {

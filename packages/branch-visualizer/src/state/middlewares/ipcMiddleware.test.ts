@@ -45,7 +45,6 @@ import {
   hiddenArchivedParentRegistered,
 } from "../slices/branchesSlice";
 import revisionsReducer, {
-  branchRefreshFailed,
   branchRefreshStarted,
   revisionsForBranchLoaded,
   setCurrentRevision,
@@ -161,7 +160,6 @@ const tagNameMap: Record<LoreEventTag, string> = {
   [LoreEventTag.REVISION_INFO]: "revision_info",
   [LoreEventTag.METADATA]: "metadata",
   [LoreEventTag.COMPLETE]: "complete",
-  [LoreEventTag.ERROR]: "error",
 } as Record<LoreEventTag, string>;
 
 const createLorePayload = (
@@ -1598,7 +1596,7 @@ describe("ipcMiddleware", () => {
         const commandId = ipcProvider.sendCalls[0].commandId;
 
         ipcProvider.triggerCallback(
-          createLorePayload(commandId, LoreEventTag.ERROR, { status: 1 })
+          createLorePayload(commandId, LoreEventTag.COMPLETE, { status: 1 })
         );
 
         expect(dispatchMock).toHaveBeenCalledWith(
@@ -1618,7 +1616,7 @@ describe("ipcMiddleware", () => {
         const firstCommandId = ipcProvider.sendCalls[0].commandId;
 
         ipcProvider.triggerCallback(
-          createLorePayload(firstCommandId, LoreEventTag.ERROR, { status: 1 })
+          createLorePayload(firstCommandId, LoreEventTag.COMPLETE, { status: 1 })
         );
 
         void middleware(userInfoRequested({ userIds: ["user-1"] }));
@@ -2803,7 +2801,6 @@ describe("ipcMiddleware", () => {
 
       it.each([
         ["COMPLETE", LoreEventTag.COMPLETE],
-        ["ERROR", LoreEventTag.ERROR],
       ])(
         "Should dispatch deleteBranch when the disambiguation BRANCH_INFO terminates with %s and no data event (branch no longer listed)",
         (_name, terminalTag) => {
@@ -4073,28 +4070,6 @@ describe("ipcMiddleware", () => {
       expect(stored).toEqual(["parent-rev"]);
     });
 
-    it("does not walk when the probe errors", () => {
-      seedChild("local");
-      requestParent();
-      const commandId = probeCommandId();
-
-      ipcProvider.triggerCallback(
-        createLorePayload(commandId, LoreEventTag.METADATA, {
-          key: "branch",
-          value: { data: "deleted-personal" },
-        })
-      );
-      ipcProvider.triggerCallback(
-        createLorePayload(commandId, LoreEventTag.ERROR, { status: 1 })
-      );
-      ipcProvider.triggerCallback(
-        createLorePayload(commandId, LoreEventTag.COMPLETE, { status: 1 })
-      );
-
-      expect(walkDispatches()).toEqual([]);
-      expect(branchInfoSends()).toEqual([]);
-    });
-
     it("does not walk when the probe completes without a branch", () => {
       seedChild("local");
       requestParent();
@@ -4911,8 +4886,8 @@ describe("ipcMiddleware", () => {
         ipcProvider.triggerCallback(
           createLorePayload(
             revisionHistorySends()[0].commandId,
-            LoreEventTag.ERROR,
-            { message: "walk failed" }
+            LoreEventTag.COMPLETE,
+            { status: 1 }
           )
         );
 
@@ -4925,56 +4900,6 @@ describe("ipcMiddleware", () => {
         expect((sends[1].args as Record<string, unknown>).date).toBeUndefined();
       });
 
-      it("Should still seed the cutoff from a COMPLETE that follows the current branch ERROR without re-requesting released branches", () => {
-        const middleware =
-          createIPCMiddleware(ipcProvider)(storeMock)(nextMock);
-        void middleware(branchListRequested());
-        forwardRevisionHistoryRequests(middleware);
-
-        ipcProvider.triggerCallback(
-          createLorePayload("cmd-bl", LoreEventTag.BRANCH_LIST_ENTRY, {
-            location: LoreBranchLocation.LOCAL,
-            id: "branch-current",
-            name: "branch-current",
-            category: "default",
-            latest: "abc123",
-            stack: [],
-            creator: "user-1",
-            created: 1700000000,
-            isCurrent: true,
-          })
-        );
-        ipcProvider.triggerCallback(
-          createLorePayload("cmd-bl2", LoreEventTag.BRANCH_LIST_ENTRY, {
-            location: LoreBranchLocation.LOCAL,
-            id: "branch-other",
-            name: "branch-other",
-            category: "default",
-            latest: "abc123",
-            stack: [],
-            creator: "user-1",
-            created: 1700000000,
-            isCurrent: false,
-          })
-        );
-        const currentCmdId = revisionHistorySends()[0].commandId;
-        ipcProvider.triggerCallback(
-          createLorePayload(currentCmdId, LoreEventTag.ERROR, {
-            message: "walk failed",
-          })
-        );
-        expect(revisionHistorySends()).toHaveLength(2);
-
-        completeCurrentBranchWithTimestamp(currentCmdId, 1700000000);
-
-        expect(revisionHistorySends()).toHaveLength(2);
-        const cutoffDispatches = dispatchMock.mock.calls.filter(
-          (call: unknown[]) =>
-            (call[0] as { type: string }).type ===
-            "revisionsSlice/setCurrentCutoffDate"
-        );
-        expect(cutoffDispatches).toHaveLength(1);
-      });
     });
 
     describe("progressive load visibility gating", () => {
@@ -7066,39 +6991,17 @@ describe("ipcMiddleware", () => {
       expect(getRevisionFetchTelemetry().inFlight).toBe(1);
 
       ipcProvider.triggerCallback(
-        createLorePayload(commandId, LoreEventTag.ERROR, { status: 1 })
+        createLorePayload(commandId, LoreEventTag.COMPLETE, { status: 1 })
       );
 
       expect(getRevisionFetchTelemetry().inFlight).toBe(0);
-    });
-
-    it("clears the pending key and resets the total when the walk ends in ERROR", () => {
-      const before = pendingLocalRefresh("branch-1");
-      expect(before.branchRefreshPending).toEqual({ "local:branch-1": true });
-
-      const commandId = startRevisionHistoryFetch("branch-1");
-      ipcProvider.triggerCallback(
-        createLorePayload(commandId, LoreEventTag.ERROR, { status: 1 })
-      );
-
-      expect(dispatchMock).toHaveBeenCalledWith(
-        branchRefreshFailed({
-          location: LoreBranchLocation.LOCAL,
-          branchId: "branch-1",
-        })
-      );
-
-      const after = replayRevisionActions(before);
-      expect(after.branchRefreshPending).toEqual({});
-      expect(after.branchRefreshTotal).toBe(0);
-      expect(after.revisionsLoaded.local["branch-1"]).toBeUndefined();
     });
 
     it("still reports the branch loaded when a COMPLETE follows the ERROR", () => {
       const commandId = startRevisionHistoryFetch("branch-1");
 
       ipcProvider.triggerCallback(
-        createLorePayload(commandId, LoreEventTag.ERROR, { status: 1 })
+        createLorePayload(commandId, LoreEventTag.COMPLETE, { status: 1 })
       );
       ipcProvider.triggerCallback(
         createLorePayload(commandId, LoreEventTag.COMPLETE, {})

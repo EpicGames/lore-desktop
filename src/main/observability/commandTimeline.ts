@@ -544,11 +544,6 @@ export function createCommandTimeline(deps: CommandTimelineDeps) {
           }
           return;
         }
-        if (event.tag === LoreEventTag.ERROR) {
-          e.errorCode ??= errorCodeName(event.data.errorType);
-          if (LOCK_TEXT.test(event.data.errorInner ?? "")) e.lockError = true;
-          return;
-        }
         if (event.tag === LoreEventTag.LOG) {
           if (!e.lockWaitWarned && isRepositoryLockWaitLog(event)) {
             e.lockWaitWarned = {

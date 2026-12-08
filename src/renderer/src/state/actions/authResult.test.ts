@@ -37,14 +37,6 @@ const end = (): LoreEvent =>
     data: { unused: 0 },
   }) as unknown as LoreEvent;
 
-const errorEvent = (errorInner: string): LoreEvent =>
-  ({
-    userContext: 0,
-    tag: LoreEventTag.ERROR,
-    tagName: "error",
-    data: { errorType: 4294967295, errorInner },
-  }) as unknown as LoreEvent;
-
 const grpcLog = (message: string): LoreEvent =>
   ({
     userContext: 0,
@@ -164,8 +156,7 @@ describe("interpretAuthEvents", () => {
 
   it("keeps authless winning over status 17", () => {
     const result = interpretAuthEvents([
-      errorEvent("No authentication configured on server"),
-      complete(17),
+      completeWithError(17, "No authentication configured on server"),
       end(),
     ]);
     expect(result.isAuthless).toBe(true);
@@ -217,8 +208,7 @@ describe("interpretAuthEvents", () => {
 
   it("flags explicit authless when SDK reports 'No auth endpoint available'", () => {
     const result = interpretAuthEvents([
-      errorEvent("No auth endpoint available"),
-      complete(1),
+      completeWithError(1, "No auth endpoint available"),
       end(),
     ]);
     expect(result.isAuthless).toBe(true);
@@ -229,8 +219,7 @@ describe("interpretAuthEvents", () => {
 
   it("flags explicit authless even when the message has different casing", () => {
     const result = interpretAuthEvents([
-      errorEvent("NO AUTH ENDPOINT AVAILABLE"),
-      complete(1),
+      completeWithError(1, "NO AUTH ENDPOINT AVAILABLE"),
       end(),
     ]);
     expect(result.isAuthless).toBe(true);
@@ -243,8 +232,7 @@ describe("interpretAuthEvents", () => {
     const result = interpretAuthEvents([
       grpcLog("gRPC connecting: urcs://localhost:41337/"),
       grpcLog("gRPC connected in 100ms"),
-      errorEvent("No authentication configured on server"),
-      complete(1),
+      completeWithError(1, "No authentication configured on server"),
       end(),
     ]);
     expect(result.isAuthless).toBe(true);
@@ -352,8 +340,7 @@ describe("needsReauth", () => {
 
   it("returns false for explicit authless even though status is non-zero", () => {
     const result = interpretAuthEvents([
-      errorEvent("No auth endpoint available"),
-      complete(1),
+      completeWithError(1, "No auth endpoint available"),
       end(),
     ]);
     expect(needsReauth(result)).toBe(false);

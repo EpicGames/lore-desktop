@@ -21,8 +21,7 @@ const COMPLETE_STATUS_OPERATION_NOT_SUPPORTED = 9; // no auth endpoint => authle
 const COMPLETE_STATUS_NOT_AUTHENTICATED = 16; // has auth, no valid token
 const COMPLETE_STATUS_NOT_AUTHORIZED = 17; // valid token, denied by the server
 
-// Authless reported only as text, in ERROR.errorInner or COMPLETE
-// error.message, with a generic status: the SDK has no error code for it
+// Authless reported only as text, in COMPLETE error.message, with a generic status: the SDK has no error code for it
 // (LoreErrorCode covers none). Not a legacy-only path: an unreachable remote
 // lands here too with status 1, since lore reports a failed gRPC connect as
 // "no auth endpoint available".
@@ -72,14 +71,9 @@ export function interpretAuthEvents(events: LoreEvent[]): AuthResult {
   const completeStatus = completeEvent?.data.status;
   const statusAuthless =
     completeStatus === COMPLETE_STATUS_OPERATION_NOT_SUPPORTED;
-  const explicitAuthless =
-    isAuthlessErrorMessage(completeEvent?.data.error?.message) ||
-    events.some(
-      (e) =>
-        e.tag === LoreEventTag.ERROR &&
-        typeof e.data.errorInner === "string" &&
-        isAuthlessErrorMessage(e.data.errorInner)
-    );
+  const explicitAuthless = isAuthlessErrorMessage(
+    completeEvent?.data.error?.message
+  );
   const succeeded = completeStatus === 0;
   const silentAuthless = succeeded && !tokenEvent && !contactedAuthEndpoint;
   const isAuthless = statusAuthless || silentAuthless || explicitAuthless;

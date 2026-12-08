@@ -271,7 +271,6 @@ export function initLoreIPC(
 
     // Synthesize from terminal events; no buffering.
     let status = 1;
-    let errorInnerMessage: string | undefined;
     let errorLogMessage: string | undefined;
     let cancelled = false;
 
@@ -417,8 +416,6 @@ export function initLoreIPC(
           // Capture terminal status & error from the relevant events.
           if (loreEvent.tag === LoreEventTag.COMPLETE) {
             status = loreEvent.data.status;
-          } else if (loreEvent.tag === LoreEventTag.ERROR) {
-            errorInnerMessage = loreEvent.data.errorInner;
           } else if (
             loreEvent.tag === LoreEventTag.LOG &&
             loreEvent.data.level === LoreLogLevel.ERROR
@@ -486,8 +483,7 @@ export function initLoreIPC(
       );
     }
 
-    // Prefer ERROR LOG over ERROR.errorInner.
-    let errorMessage = errorLogMessage ?? errorInnerMessage;
+    let errorMessage = errorLogMessage;
     // The SDK can complete non-zero, or terminate abnormally, with no ERROR
     // event or ERROR-level LOG — otherwise leaving no trace anywhere.
     if (status !== 0 && !cancelled && !errorMessage) {

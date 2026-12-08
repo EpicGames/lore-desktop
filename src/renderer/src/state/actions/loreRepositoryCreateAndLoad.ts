@@ -62,7 +62,6 @@ async function lookupServerAuth(serverUrl: string): Promise<AuthResult> {
     if (
       event.tag === LoreEventTag.COMPLETE ||
       event.tag === LoreEventTag.AUTH_USER_TOKEN ||
-      event.tag === LoreEventTag.ERROR ||
       isGrpcTransportLog(event)
     ) {
       authEvents.push(event);

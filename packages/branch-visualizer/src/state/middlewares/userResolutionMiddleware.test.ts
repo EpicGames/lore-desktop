@@ -500,7 +500,7 @@ describe("user resolution through the real store", () => {
   it("caches authors of an errored USER_INFO as unresolved and never re-requests them", () => {
     loadBranch("b1", [{ id: "r1", metadata: { "committed-by": "ghost" } }]);
     const [{ commandId }] = userInfoSends();
-    ipc.emit(commandId, LoreEventTag.ERROR, {});
+    ipc.emit(commandId, LoreEventTag.COMPLETE, { status: 1 });
 
     loadBranch("b2", [{ id: "r2", metadata: { "committed-by": "ghost" } }]);
 

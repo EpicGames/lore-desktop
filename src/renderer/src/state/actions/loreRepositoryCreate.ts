@@ -49,7 +49,7 @@ export function parseServerError(rawMessage: string): string {
 }
 
 // awaitLoreInvoke rejects with the error message the main process synthesized
-// from the stream (ERROR-level LOG preferred over ERROR.errorInner). Parse it
+// from the stream (its ERROR-level LOG). Parse it
 // through parseServerError so we never surface the raw gRPC blob; fall back to
 // a generic string when no message is present.
 export function errorMessageFromRejection(err: unknown): string {

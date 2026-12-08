@@ -89,7 +89,6 @@ import {
 import {
   branchLaneSelected,
   focusRequestDropped,
-  branchRefreshFailed,
   clearSelectedRevision,
   loreRevisionHistoryBatch,
   parentFetchSettled,
@@ -790,27 +789,16 @@ export const createIPCMiddleware =
             pending.delete(payload.event.data.id);
           }
         }
-        if (
-          payload.event.tag === LoreEventTag.COMPLETE ||
-          payload.event.tag === LoreEventTag.ERROR
-        ) {
+        if (payload.event.tag === LoreEventTag.COMPLETE) {
           if (isLocalOnly()) {
-            localOnly.onTerminal(
-              payload.commandId,
-              payload.event.tag === LoreEventTag.ERROR
-                ? payload.event.data.errorType
-                : undefined
-            );
+            localOnly.onTerminal(payload.commandId, undefined);
           }
           const path3BranchId = path3BranchInfoCommandIds.get(
             payload.commandId
           );
           if (path3BranchId !== undefined) {
             path3BranchInfoCommandIds.delete(payload.commandId);
-            const reason =
-              payload.event.tag === LoreEventTag.ERROR
-                ? "errored"
-                : "terminated with no data event";
+            const reason = "terminated with no data event";
             console.warn(
               `[IpcMiddleware] Path 3 BRANCH_INFO ${reason} for branch ${path3BranchId} — overlay may hang. commandId=${payload.commandId}`
             );
@@ -839,10 +827,7 @@ export const createIPCMiddleware =
             }
           }
         }
-        if (
-          payload.event.tag === LoreEventTag.COMPLETE ||
-          payload.event.tag === LoreEventTag.ERROR
-        ) {
+        if (payload.event.tag === LoreEventTag.COMPLETE) {
           const pending = pendingUserInfoRequests.get(payload.commandId);
           // Must drain on every terminal event: labels stay suppressed while a
           // creator has no usersSlice entry, so a stranded id means no label ever.
@@ -871,15 +856,9 @@ export const createIPCMiddleware =
               probe.branchId = branchId;
             }
           }
-          if (
-            payload.event.tag === LoreEventTag.COMPLETE ||
-            payload.event.tag === LoreEventTag.ERROR
-          ) {
+          if (payload.event.tag === LoreEventTag.COMPLETE) {
             delete parentRevisionProbes[payload.commandId];
-            const branchId =
-              payload.event.tag === LoreEventTag.ERROR
-                ? undefined
-                : probe.branchId;
+            const branchId = probe.branchId;
             if (branchId) {
               resolveParentWalks(
                 {
@@ -1142,30 +1121,6 @@ export const createIPCMiddleware =
             );
             delete partialRevisionEntries[payload.commandId];
             delete batchedRevisionEntries[payload.commandId];
-          }
-          if (payload.event.tag === LoreEventTag.ERROR) {
-            // An errored walk may emit no COMPLETE, which is the only thing that
-            // clears the refresh key and closes telemetry — without this the
-            // "Updating branches" pill never goes away. Both are idempotent if a
-            // COMPLETE does follow. Buffers stay: the SDK normally emits
-            // COMPLETE(status 1) after ERROR, and it still needs them to land the
-            // partial history and report the branch loaded.
-            recordRevisionFetchCompleted(payload.commandId);
-            storeApi.dispatch(
-              parentFetchSettled({ commandId: payload.commandId })
-            );
-            const { location, branchId } =
-              partialRevisionEntries[payload.commandId];
-            if (branchId) {
-              storeApi.dispatch(branchRefreshFailed({ location, branchId }));
-            }
-            if (
-              currentBranchCommandId &&
-              payload.commandId === currentBranchCommandId &&
-              awaitingCurrentBranchCutoff
-            ) {
-              releaseHeldWalks();
-            }
           }
         }
       } else if (isPlatformEvent(payload)) {

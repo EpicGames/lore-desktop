@@ -565,23 +565,6 @@ describe("record fields", () => {
       "cold",
     ]);
   });
-
-  it("takes errorCode from an ERROR event when no COMPLETE sets one", () => {
-    const h = harness();
-    h.start("a");
-    h.timeline.event(
-      "a",
-      ev(LoreEventTag.ERROR, { errorType: 80, errorInner: "x" })
-    );
-    h.timeline.event(
-      "a",
-      ev(LoreEventTag.ERROR, { errorType: 3, errorInner: "y" })
-    );
-    h.timeline.end("a", { status: 1, cancelled: false });
-    h.timeline.handled("a", h.now());
-
-    expect(h.commands()[0].errorCode).toBe("ADDRESS_NOT_FOUND");
-  });
 });
 
 describe("write phases", () => {

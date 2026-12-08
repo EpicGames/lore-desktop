@@ -27,8 +27,6 @@ export const MAX_ARGS_SUMMARY_LENGTH = 2000;
 // rare error tags do any work beyond a tag comparison.
 export function isErrorEvent(event: LoreEvent): boolean {
   switch (event.tag) {
-    case LoreEventTag.ERROR:
-      return true;
     case LoreEventTag.COMPLETE:
       return event.data.status !== 0;
     case LoreEventTag.LOG:
@@ -64,8 +62,6 @@ export function summarizeArgs(
 
 function errorDetail(event: LoreEvent): string {
   switch (event.tag) {
-    case LoreEventTag.ERROR:
-      return `ERROR errorType=${event.data.errorType} ${event.data.errorInner}`;
     case LoreEventTag.LOG:
       return `LOG ${event.data.location}: ${event.data.message}`;
     case LoreEventTag.COMPLETE:

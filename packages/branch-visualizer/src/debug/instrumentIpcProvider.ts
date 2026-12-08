@@ -23,7 +23,7 @@ const UNRECORDED_LORE_TAGS: ReadonlySet<number> = new Set([
 const recordIpcPayload = (payload: IpcCallbackPayload): void => {
   if (isLoreEvent(payload)) {
     const tag = payload.event.tag as number;
-    if (tag === LoreEventTag.COMPLETE || tag === LoreEventTag.ERROR) {
+    if (tag === LoreEventTag.COMPLETE) {
       completePendingRequest(payload.commandId);
     }
     if (UNRECORDED_LORE_TAGS.has(tag)) return;

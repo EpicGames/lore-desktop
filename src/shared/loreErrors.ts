@@ -19,10 +19,10 @@ export function stripLocationSuffix(message: string): string {
 //   - "deserializing current and staged state: Failed to read state data"
 //   - "...encountered an Oodle compressed fragment but this client was built
 //      without Oodle support"
-// Detection is by message string because there's no SDK error-code enum for
-// this: the ERROR event only has { errorType, errorInner }, and errorType is a
-// generic 0xFFFFFFFF sentinel shared with unrelated failures. Matches how the
-// codebase discriminates other lore errors (auth, clone-abort).
+// Detection is by message string because there's no SDK error code for this:
+// COMPLETE.error.errorCode is the generic LoreErrorCode.INTERNAL (-1), shared
+// with unrelated failures. Matches how the codebase discriminates other lore
+// errors (auth, clone-abort).
 const UEFN_ERROR_FINGERPRINTS = ["oodle", "failed to read state data"] as const;
 
 // Extracts a message from any thrown/rejected value. RTK's .unwrap() rejects

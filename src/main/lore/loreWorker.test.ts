@@ -277,7 +277,7 @@ describe("loreWorker invoke", () => {
     expect(result.errorMessage).toContain("Repository already exists");
   });
 
-  it("prefers the ERROR-level LOG message over ERROR.errorInner", async () => {
+  it("reports the ERROR-level LOG message", async () => {
     const stream = controllableStream();
     loreCallMock.mockReturnValue(stream.iterable);
     await importWorker();
@@ -285,10 +285,6 @@ describe("loreWorker invoke", () => {
     send({ type: "invoke", args: invokeArgs(), correlationId: "corr-1" });
     await flush();
 
-    stream.push({
-      tag: LoreEventTag.ERROR,
-      data: { errorInner: "terse inner" },
-    });
     stream.push({
       tag: LoreEventTag.LOG,
       data: { level: LoreLogLevel.ERROR, message: "rich log message" },

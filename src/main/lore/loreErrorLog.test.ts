@@ -14,12 +14,6 @@ import {
 
 import type { LoreEvent } from "@lore-vcs/sdk/types/events";
 
-const errorEvent = {
-  tag: LoreEventTag.ERROR,
-  tagName: "error",
-  data: { errorType: 3, errorInner: "internal failure" },
-} as unknown as LoreEvent;
-
 const logErrorEvent = {
   tag: LoreEventTag.LOG,
   tagName: "log",
@@ -63,10 +57,6 @@ const progressEvent = {
 } as unknown as LoreEvent;
 
 describe("isErrorEvent", () => {
-  it("returns true for an ERROR event", () => {
-    expect(isErrorEvent(errorEvent)).toBe(true);
-  });
-
   it("returns true for a LOG event at ERROR level", () => {
     expect(isErrorEvent(logErrorEvent)).toBe(true);
   });
@@ -152,16 +142,10 @@ describe("formatLoreError", () => {
   };
 
   it("includes command, commandId, and params", () => {
-    const line = formatLoreError(context, errorEvent);
+    const line = formatLoreError(context, completeFailEvent);
     expect(line).toContain("branchMerge");
     expect(line).toContain("cmd-1");
     expect(line).toContain('{"branchId":"main"}');
-  });
-
-  it("renders ERROR detail with errorType and errorInner", () => {
-    const line = formatLoreError(context, errorEvent);
-    expect(line).toContain("internal failure");
-    expect(line).toContain("3");
   });
 
   it("renders LOG detail with location and message", () => {

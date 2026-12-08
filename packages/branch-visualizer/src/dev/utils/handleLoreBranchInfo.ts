@@ -25,11 +25,7 @@ export const handleLoreBranchInfo = (correlationId: string, args: string) => {
 
   const branch = mockBranches[branchId];
   if (parsed.Remote && (!branch || !branch.latestRemote)) {
-    send(correlationId, {
-      tag: LoreEventTag.ERROR,
-      tagName: "error",
-      data: { errorType: LORE_NOT_FOUND, errorInner: "Not found" },
-    } as Parameters<typeof send>[1]);
+    sendComplete(correlationId, LORE_NOT_FOUND);
     return;
   }
   if (branch) {

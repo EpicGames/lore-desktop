@@ -483,7 +483,7 @@ describe("initLoreIPC", () => {
     expect(result).toEqual({ status: 0, errorMessage: undefined });
   });
 
-  it("prefers ERROR-level LOG over ERROR.errorInner", async () => {
+  it("reports the ERROR-level LOG message", async () => {
     const sender = makeSender();
     const event = makeIpcEvent(sender);
     const args = makeArgs();
@@ -491,10 +491,6 @@ describe("initLoreIPC", () => {
     vi.mocked(lore).branchInfo = vi.fn().mockReturnValue({
       asyncIter: () =>
         asyncIterFromEvents([
-          {
-            tag: LoreEventTag.ERROR,
-            data: { errorInner: "inner error" },
-          },
           {
             tag: LoreEventTag.LOG,
             data: { level: LoreLogLevel.ERROR, message: "richer log error" },
@@ -505,26 +501,6 @@ describe("initLoreIPC", () => {
 
     const result = await handler(event, args);
     expect(result).toEqual({ status: 1, errorMessage: "richer log error" });
-  });
-
-  it("falls back to ERROR.errorInner when no ERROR-level LOG", async () => {
-    const sender = makeSender();
-    const event = makeIpcEvent(sender);
-    const args = makeArgs();
-
-    vi.mocked(lore).branchInfo = vi.fn().mockReturnValue({
-      asyncIter: () =>
-        asyncIterFromEvents([
-          {
-            tag: LoreEventTag.ERROR,
-            data: { errorInner: "inner error" },
-          },
-          { tag: LoreEventTag.COMPLETE, data: { status: 1 } },
-        ]),
-    });
-
-    const result = await handler(event, args);
-    expect(result).toEqual({ status: 1, errorMessage: "inner error" });
   });
 
   it("strips variant suffix from ERROR-level LOG messages", async () => {

@@ -167,10 +167,12 @@ const notAuthenticated = lookup(16, [complete(16)]);
 const notAuthorized = lookup(17, [token("svc.account"), complete(17)]);
 const authless = lookup(1, [
   {
-    tag: LoreEventTag.ERROR,
-    data: { errorInner: "no auth endpoint available" },
+    tag: LoreEventTag.COMPLETE,
+    data: {
+      status: 1,
+      error: { errorCode: 1, message: "no auth endpoint available" },
+    },
   },
-  complete(1),
 ]);
 
 const loginAs =

@@ -59,7 +59,6 @@ async function run(args: InvokeArguments, correlationId: string) {
   }
 
   let status = 1;
-  let errorInnerMessage: string | undefined;
   let errorLogMessage: string | undefined;
   const batcher = createWorkerEventBatcher((events) =>
     post({ type: "events", commandId, events })
@@ -85,8 +84,6 @@ async function run(args: InvokeArguments, correlationId: string) {
 
       if (event.tag === LoreEventTag.COMPLETE) {
         status = event.data.status;
-      } else if (event.tag === LoreEventTag.ERROR) {
-        errorInnerMessage = event.data.errorInner;
       } else if (
         event.tag === LoreEventTag.LOG &&
         event.data.level === LoreLogLevel.ERROR
@@ -105,14 +102,13 @@ async function run(args: InvokeArguments, correlationId: string) {
 
   const cancelled = cancelRequested.delete(commandId);
 
-  // Prefer the richer ERROR-level LOG message; fall back to ERROR.errorInner.
   // A cancel that raced a natural COMPLETE still reports cancelled — the
   // caller decides which wins based on status (0 = the work finished anyway).
   post({
     type: "result",
     commandId,
     status,
-    errorMessage: errorLogMessage ?? errorInnerMessage,
+    errorMessage: errorLogMessage,
     ...(cancelled ? { cancelled } : {}),
   });
 }

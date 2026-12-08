@@ -459,12 +459,11 @@ export const loreLoadRepository = createAsyncThunk<
           },
           onEvent: (event) => {
             // Bound the buffer to events interpretAuthEvents consumes: COMPLETE
-            // (status), AUTH_USER_TOKEN (token), ERROR (no-auth-endpoint), and the
-            // gRPC LOG for the silent authless case.
+            // (status, no-auth-endpoint), AUTH_USER_TOKEN (token), and the gRPC LOG
+            // for the silent authless case.
             if (
               event.tag === LoreEventTag.COMPLETE ||
               event.tag === LoreEventTag.AUTH_USER_TOKEN ||
-              event.tag === LoreEventTag.ERROR ||
               isGrpcTransportLog(event)
             ) {
               authEvents.push(event);
