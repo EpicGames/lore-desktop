@@ -9,6 +9,7 @@ import log from "electron-log";
 import { debounce } from "radash";
 
 import type { FsChangeSet } from "@shared/fs";
+import type { FSWatcher } from "fs";
 
 type EntryInfo = { mtimeMs: number; size: number; isDir: boolean };
 
@@ -21,6 +22,9 @@ export const FLUSH_MAX_WAIT_MS = 10_000;
 // The index only tells added from modified and skips unchanged entries, so
 // dropping it costs extra reports, never missed ones.
 export const MAX_INDEX_ENTRIES = 200_000;
+
+export const WATCH_RESTART_DELAY_MS = 1_000;
+export const MAX_WATCH_RESTARTS = 3;
 
 // Deepest folder holding both paths, by whole path segments.
 export function commonAncestor(a: string, b: string): string {
@@ -317,8 +321,21 @@ export function watchRepo(
       })
     : undefined;
 
-  const watcher = watch(repoAbs, { recursive: true }, (_event, fileName) => {
-    if (!fileName) return;
+  const rescanRepository = () => {
+    overflowFolder = repoAbs;
+    pending.clear();
+    scheduleFlush();
+  };
+
+  let failedRestarts = 0;
+  const onWatchEvent = (_event: string, fileName: string | null) => {
+    failedRestarts = 0;
+    // Windows sends no name when its change buffer overflows, so anything in
+    // the repository may have changed; rescan it.
+    if (!fileName) {
+      rescanRepository();
+      return;
+    }
 
     const full = resolve(repoAbs, fileName);
     if (isStaticExcluded(full)) {
@@ -333,9 +350,43 @@ export function watchRepo(
 
     addPending(full);
     scheduleFlush();
-  });
+  };
 
-  watcher.on("error", (err) => log.error("Repository watch error:", err));
+  let closed = false;
+  let restartTimer: ReturnType<typeof setTimeout> | undefined;
+  // Capped so a watcher that fails on every start can't rescan in a loop.
+  const scheduleRestart = () => {
+    if (closed || failedRestarts >= MAX_WATCH_RESTARTS) return;
+    failedRestarts += 1;
+    restartTimer = setTimeout(() => {
+      try {
+        watcher = startWatcher();
+        // Picks up changes made while nothing was watching.
+        rescanRepository();
+      } catch (restartErr) {
+        log.error("Repository watch restart failed:", restartErr);
+        scheduleRestart();
+      }
+    }, WATCH_RESTART_DELAY_MS);
+  };
+
+  const startWatcher = (): FSWatcher => {
+    const next = watch(repoAbs, { recursive: true }, onWatchEvent);
+    let failed = false;
+    // Node stops a watcher after an error, so rescan and watch again.
+    next.on("error", (err) => {
+      // Handle only a watcher's first error, and none after close: a repeat
+      // would schedule a second restart and leak a watcher close() can't stop.
+      if (closed || failed) return;
+      failed = true;
+      log.error("Repository watch error:", err);
+      next.close();
+      rescanRepository();
+      scheduleRestart();
+    });
+    return next;
+  };
+  let watcher = startWatcher();
 
   const setExcludedPaths = (paths: string[]) => {
     // Replaces the dynamic set only; static excludes are untouched.
@@ -348,6 +399,8 @@ export function watchRepo(
   return {
     close: () => {
       // A pending flush would report this repo's state after a switch.
+      closed = true;
+      clearTimeout(restartTimer);
       cancelFlush();
       debouncedMetaFlush?.cancel();
       watcher.close();

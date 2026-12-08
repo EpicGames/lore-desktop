@@ -98,6 +98,14 @@ describe("loreRepositoryScan", () => {
     });
   });
 
+  it("waits for the streamed COMPLETE so every file event is collected", async () => {
+    resolveWith([]);
+
+    await run();
+
+    expect(awaitLoreInvokeMock.mock.calls[0][0].resolveOnComplete).toBe(true);
+  });
+
   it("returns an empty statusFiles array when no file events are present", async () => {
     resolveWith([]);
 

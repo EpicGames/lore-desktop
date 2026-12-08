@@ -103,6 +103,9 @@ export const loreRepositoryScan = createAsyncThunk<
             const collectedIgnored: string[] = [];
             const collectedOutOfView: string[] = [];
             await awaitLoreInvoke<LoreRepositoryStatusArgs>({
+              // The invoke reply can beat the streamed events; resolving on it
+              // drops the tail of a large scan.
+              resolveOnComplete: true,
               enqueuedAt: context?.enqueuedAt,
               args: {
                 commandId,
