@@ -38,11 +38,12 @@ export const loreResolveRepoLastUpdated = createAsyncThunk<
     // loreQueue's concurrency cap.
     const lookup = enqueueLoreCall<number | null>(
       `repoLastUpdated:${entryKey}:${revision}`,
-      async () => {
+      async (context) => {
         let value: number | null = null;
 
         try {
           await awaitLoreInvoke<LoreRevisionInfoArgs>({
+            enqueuedAt: context?.enqueuedAt,
             args: {
               commandId: ulid(),
               loreLibCall: "revisionInfo",

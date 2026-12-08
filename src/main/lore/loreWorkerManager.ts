@@ -26,6 +26,7 @@
 //
 // See usesDedicatedWorker / usesRevisionHistoryWorker in @shared/loreWorker.
 
+import { randomUUID } from "crypto";
 import { join } from "node:path";
 
 import {
@@ -250,7 +251,8 @@ export function recycleWorkers(): void {
 
 export function runInWorker(
   args: InvokeArguments,
-  onEvent: (event: LoreEvent) => void
+  onEvent: (event: LoreEvent) => void,
+  correlationId: string = randomUUID()
 ): Promise<LoreInvokeResult> {
   // Main's own callers mint their ids too; a second command under a live id
   // would take over the first one's pending result and stream.
@@ -268,7 +270,7 @@ export function runInWorker(
         : ensureSharedWorker();
     pending[args.commandId] = { resolve, onEvent };
     ownerWorker[args.commandId] = child;
-    child.postMessage({ type: "invoke", args } as WorkerInbound);
+    child.postMessage({ type: "invoke", args, correlationId } as WorkerInbound);
   });
 }
 

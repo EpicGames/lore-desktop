@@ -25,6 +25,8 @@ import { conflictBranchTrackingMiddleware } from "./middlewares/conflictBranchTr
 import { conflictFileWriteMiddleware } from "./middlewares/conflictFileWriteMiddleware";
 import { filesTreeMiddleware } from "./middlewares/filesTreeMiddleware";
 import { loreMiddleware } from "./middlewares/loreMiddleware";
+import { observabilityConsentMiddleware } from "./middlewares/observabilityConsentMiddleware";
+import { observabilityContextMiddleware } from "./middlewares/observabilityContextMiddleware";
 import { pendingViewApplyPersistMiddleware } from "./middlewares/pendingViewApplyPersistMiddleware";
 import { pluginPageActivationMiddleware } from "./middlewares/pluginPageActivationMiddleware";
 import { getRendererPluginRuntime } from "../plugins/RendererPluginRuntime";
@@ -62,6 +64,7 @@ import confirmationDialogReducer, {
 } from "./slices/confirmationDialogSlice";
 import filesTreeSlice from "./slices/filesTreeSlice";
 import globalReducer from "./slices/globalSlice";
+import observabilityReducer from "./slices/observabilitySlice";
 import orgsReducer from "./slices/orgsSlice";
 import pendingViewApplyReducer from "./slices/pendingViewApplySlice";
 import pluginContributionsReducer from "./slices/pluginContributionsSlice";
@@ -114,6 +117,7 @@ const combinedReducer = combineReducers({
   pluginsScreen: pluginsScreenReducer,
   uefnDialog: uefnDialogReducer,
   workspaceViewRequest: workspaceViewRequestReducer,
+  observability: observabilityReducer,
   // add other reducers here
 });
 
@@ -246,6 +250,8 @@ export const store = configureStore({
         pluginsScreenMiddleware,
         orgPluginLifecycleMiddleware,
         pendingViewApplyPersistMiddleware,
+        observabilityConsentMiddleware,
+        observabilityContextMiddleware,
         // Plugin runtime: bridge-registry, contributions, and host-event
         // bridge (the single source of plugin-event emit).
         ...pluginRuntime.middlewares,

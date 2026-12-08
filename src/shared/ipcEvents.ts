@@ -67,6 +67,16 @@ export enum ipcEvent {
   LOAD_APP_SETTINGS = "app:load-settings",
   LOAD_RUNTIME_SETTINGS = "app:load-runtime-settings",
 
+  // Renderer -> main, fire-and-forget (ipcRenderer.send): measurements must
+  // never hold up the UI. Payload is ObservabilityRecordPayload
+  // (src/shared/observability.ts); main validates it, as plugins can send too.
+  OBSERVABILITY_RECORD = "observability:record",
+  OBSERVABILITY_CAPABILITIES = "observability:capabilities",
+  // Consent has its own channels because SAVE_APP_SETTINGS strips the consent
+  // keys: only these can record a choice.
+  OBSERVABILITY_CONSENT_GET = "observability:consent-get",
+  OBSERVABILITY_CONSENT_SET = "observability:consent-set",
+
   LORE_INVOKE = "lore:invoke",
   LORE_INVOKE_END = "lore:invoke:end",
   LORE_EVENT = "lore:event",

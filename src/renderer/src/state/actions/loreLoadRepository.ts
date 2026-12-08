@@ -188,7 +188,7 @@ async function runRepositoryStatus(
 
   return enqueueLoreCall<RepositoryStatusResult>(
     key,
-    async () => {
+    async (context) => {
       // A read can sit queued behind a saturated loreQueue, invisible to
       // cancelSupersededStatusReads (it registers only once started). Re-check
       // here, at start: a doomed read exits before invoking lore and frees its
@@ -226,6 +226,7 @@ async function runRepositoryStatus(
         // failure rejects.
         try {
           await awaitLoreInvoke<LoreRepositoryStatusArgs>({
+            enqueuedAt: context?.enqueuedAt,
             signal: controller.signal,
             // The invoke reply can beat the streamed events; resolving on it
             // would read statusRevision before REPOSITORY_STATUS_REVISION lands.

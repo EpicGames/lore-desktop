@@ -5,6 +5,8 @@ const config = {
   urls: {
     privacyPolicy: "https://legal.epicgames.com/epicgames/privacy-policy",
     discord: "https://discord.gg/E4SFJKRPbg",
+    diagnosticsData:
+      "https://epicgames.github.io/lore-desktop/explanation/diagnostics-data/",
   },
   paths: {
     frontend: {

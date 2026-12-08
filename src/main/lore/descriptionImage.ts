@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
+import { randomUUID } from "crypto";
+
 import { lore } from "@lore-vcs/sdk";
 import { LoreErrorCode, LoreEventTag } from "@lore-vcs/sdk/types/enums";
 import {
@@ -12,7 +14,9 @@ import {
 import { ipcEvent } from "@shared/ipcEvents";
 import log from "electron-log";
 
+import type { CommandObservability } from "../observability/wiring";
 import type {
+  LoreEvent,
   LoreRepositoryDataEventData,
   LoreStorageGetDataEventData,
   LoreStorageGetHeaderEventData,
@@ -35,6 +39,9 @@ const MAX_CONCURRENT_READS = 3;
 const MAX_QUEUED_READS = 32;
 
 const GET_ITEM_ID = 1;
+
+// Same clock as the command timeline.
+const epochNow = () => performance.timeOrigin + performance.now();
 
 interface RepositoryRemote {
   repositoryPath: string;
@@ -184,8 +191,84 @@ function createContentAssembler() {
   };
 }
 
-export function createDescriptionImageReader(sdk: DescriptionImageSdk) {
+// Diagnostics must never break the read they observe.
+function observe(fn: () => void) {
+  try {
+    fn();
+  } catch {
+    // A recorder fault only costs the record.
+  }
+}
+
+interface DirectCall {
+  globals: { repositoryPath: string; correlationId?: string };
+  event(event: LoreEvent): void;
+  // The COMPLETE status, 1 when none arrived.
+  end(): number;
+}
+
+// One timeline record per direct SDK call, so description image reads show up
+// next to invoked commands. Without a recorder the call is left exactly as before.
+function startDirectCall(
+  recorder: CommandObservability | undefined,
+  command: string,
+  repositoryPath: string
+): DirectCall {
+  if (!recorder) {
+    return { globals: { repositoryPath }, event: () => {}, end: () => 1 };
+  }
+  const { timeline } = recorder;
+  const correlationId = randomUUID();
+  // Not a renderer id: these calls never pass through LORE_INVOKE.
+  const commandId = `main-direct-${correlationId}`;
+  let status = 1;
+  observe(() => {
+    timeline.start(commandId, {
+      command,
+      lane: "main-direct",
+      correlationId,
+      repositoryRoot: repositoryPath,
+      receivedAt: epochNow(),
+    });
+    timeline.mark(commandId, "dispatched");
+  });
+  return {
+    globals: { repositoryPath, correlationId },
+    event(event) {
+      observe(() => timeline.event(commandId, event));
+      if (event.tag === LoreEventTag.COMPLETE) status = event.data.status;
+    },
+    end() {
+      observe(() => {
+        timeline.end(commandId, { status, cancelled: false });
+        // No renderer settles these calls, so emit now instead of after the
+        // handled timeout, which a quit inside that window would lose.
+        timeline.handled(commandId, epochNow());
+      });
+      return status;
+    },
+  };
+}
+
+export function createDescriptionImageReader(
+  sdk: DescriptionImageSdk,
+  recorder?: CommandObservability
+) {
   let cachedRemote: RepositoryRemote | null = null;
+
+  const trackHandle = (handleId: number, repositoryPath: string) =>
+    observe(() =>
+      recorder?.handles.add({
+        handleId,
+        kind: "store",
+        repositoryRoot: repositoryPath,
+        command: "storageOpen",
+        lane: "main-direct",
+        openedAt: epochNow(),
+      })
+    );
+  const untrackHandle = (handleId: number) =>
+    observe(() => recorder?.handles.remove(handleId));
 
   const resolveRemote = async (
     repositoryPath: string
@@ -193,12 +276,18 @@ export function createDescriptionImageReader(sdk: DescriptionImageSdk) {
     if (cachedRemote?.repositoryPath === repositoryPath) return cachedRemote;
 
     let data: LoreRepositoryDataEventData | undefined;
-    for await (const event of sdk
-      .repositoryInfo({ repositoryPath }, {})
-      .asyncIter()) {
-      if (event.tag === LoreEventTag.REPOSITORY_DATA) {
-        data = event.data as LoreRepositoryDataEventData;
+    const call = startDirectCall(recorder, "repositoryInfo", repositoryPath);
+    try {
+      for await (const event of sdk
+        .repositoryInfo(call.globals, {})
+        .asyncIter()) {
+        call.event(event);
+        if (event.tag === LoreEventTag.REPOSITORY_DATA) {
+          data = event.data as LoreRepositoryDataEventData;
+        }
       }
+    } finally {
+      call.end();
     }
     const repositoryId = data ? String(data.id) : "";
     const remoteUrl = data ? String(data.remoteUrl) : "";
@@ -221,19 +310,23 @@ export function createDescriptionImageReader(sdk: DescriptionImageSdk) {
     let handleId: number | undefined;
 
     try {
-      for await (const event of sdk
-        .storageOpen(
-          { repositoryPath },
-          {
+      const open = startDirectCall(recorder, "storageOpen", repositoryPath);
+      try {
+        for await (const event of sdk
+          .storageOpen(open.globals, {
             repositoryPath,
             hasRemoteConfig: true,
             remoteConfig: { remoteUrl: remote.remoteUrl },
+          })
+          .asyncIter()) {
+          open.event(event);
+          if (event.tag === LoreEventTag.STORAGE_OPENED) {
+            handleId = (event.data as LoreStorageOpenedEventData).handleId;
+            trackHandle(handleId, repositoryPath);
           }
-        )
-        .asyncIter()) {
-        if (event.tag === LoreEventTag.STORAGE_OPENED) {
-          handleId = (event.data as LoreStorageOpenedEventData).handleId;
         }
+      } finally {
+        open.end();
       }
       if (handleId === undefined) {
         throw new DescriptionImageRefused(
@@ -244,10 +337,10 @@ export function createDescriptionImageReader(sdk: DescriptionImageSdk) {
 
       const content = createContentAssembler();
       let itemError: { errorCode: number; message: string } | undefined;
-      const iterable = sdk
-        .storageGet(
-          { repositoryPath },
-          {
+      const get = startDirectCall(recorder, "storageGet", repositoryPath);
+      try {
+        const iterable = sdk
+          .storageGet(get.globals, {
             handle: { handleId },
             items: [
               {
@@ -264,25 +357,31 @@ export function createDescriptionImageReader(sdk: DescriptionImageSdk) {
                 dataOut: { ptr: new Uint8Array(0), len: 0 },
               },
             ],
-          }
-        )
-        .asyncIter();
+          })
+          .asyncIter();
 
-      // Throwing out of the loop returns the iterator, which stops delivery;
-      // the native read itself cannot be cancelled.
-      for await (const event of iterable) {
-        if (event.tag === LoreEventTag.STORAGE_GET_HEADER) {
-          const { sizeContent } = event.data as LoreStorageGetHeaderEventData;
-          content.reserve(sizeContent);
-        } else if (event.tag === LoreEventTag.STORAGE_GET_DATA) {
-          const { offset, bytes } = event.data as LoreStorageGetDataEventData;
-          content.write(offset, bytes);
-        } else if (event.tag === LoreEventTag.STORAGE_GET_ITEM_COMPLETE) {
-          const { error } = event.data as LoreStorageGetItemCompleteEventData;
-          if (error.errorCode !== LoreErrorCode.NONE) {
-            itemError = { errorCode: error.errorCode, message: error.message };
+        // Throwing out of the loop returns the iterator, which stops delivery;
+        // the native read itself cannot be cancelled.
+        for await (const event of iterable) {
+          get.event(event);
+          if (event.tag === LoreEventTag.STORAGE_GET_HEADER) {
+            const { sizeContent } = event.data as LoreStorageGetHeaderEventData;
+            content.reserve(sizeContent);
+          } else if (event.tag === LoreEventTag.STORAGE_GET_DATA) {
+            const { offset, bytes } = event.data as LoreStorageGetDataEventData;
+            content.write(offset, bytes);
+          } else if (event.tag === LoreEventTag.STORAGE_GET_ITEM_COMPLETE) {
+            const { error } = event.data as LoreStorageGetItemCompleteEventData;
+            if (error.errorCode !== LoreErrorCode.NONE) {
+              itemError = {
+                errorCode: error.errorCode,
+                message: error.message,
+              };
+            }
           }
         }
+      } finally {
+        get.end();
       }
 
       if (itemError) {
@@ -296,14 +395,18 @@ export function createDescriptionImageReader(sdk: DescriptionImageSdk) {
       return content.finish();
     } finally {
       if (handleId !== undefined) {
+        const close = startDirectCall(recorder, "storageClose", repositoryPath);
         try {
-          for await (const _event of sdk
-            .storageClose({ repositoryPath }, { handle: { handleId } })
+          for await (const event of sdk
+            .storageClose(close.globals, { handle: { handleId } })
             .asyncIter()) {
-            // Drained only so the close completes.
+            // Drained so the close completes; observed only for the record.
+            close.event(event);
           }
         } catch (error) {
           log.warn("Failed to close the description image store", error);
+        } finally {
+          if (close.end() === 0) untrackHandle(handleId);
         }
       }
     }
@@ -406,9 +509,10 @@ let currentIpcMain: Electron.IpcMain | null = null;
 export function initDescriptionImageIPC(
   ipcMain: Electron.IpcMain,
   getRepositoryPath: () => string,
-  sdk: DescriptionImageSdk = lore
+  sdk: DescriptionImageSdk = lore,
+  recorder?: CommandObservability
 ) {
-  const read = createDescriptionImageReader(sdk);
+  const read = createDescriptionImageReader(sdk, recorder);
   currentIpcMain = ipcMain;
   // The renderer supplies only the address; the repository is always main's
   // currently loaded one.

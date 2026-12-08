@@ -13,7 +13,9 @@ import {
 } from "@renderer/state/slices/repositoriesSlice";
 import { cacheRepositories } from "@renderer/state/slices/serversSlice";
 import { awaitLoreInvoke } from "@renderer/utils/awaitLoreInvoke";
+import { hiResNow } from "@renderer/utils/hiResNow";
 import { subscribeToCommand } from "@renderer/utils/loreEventDispatcher";
+import { recordCommandHandled } from "@renderer/utils/recordCommandHandled";
 import { buildRemoteRepositoryUrlWithOrg } from "@renderer/utils/urlHelpers";
 import { isGrpcTransportLog } from "@shared/loreLogRelevance";
 import { ulid } from "ulid";
@@ -71,12 +73,17 @@ async function lookupServerAuth(serverUrl: string): Promise<AuthResult> {
     // Bypasses awaitLoreInvoke, which unsubscribes on the reply: authless and
     // rejected lookups reply non-zero, and that reply can beat the token and
     // COMPLETE that interpretAuthEvents needs.
-    await window.api.loreInvoke<LoreAuthLocalUserInfoArgs>({
-      commandId,
-      loreLibCall: "authLocalUserInfo",
-      repositoryPath: "",
-      loreLibArgs: { withIdentityToken: true, authEndpoint: serverUrl },
-    });
+    try {
+      await window.api.loreInvoke<LoreAuthLocalUserInfoArgs>({
+        commandId,
+        loreLibCall: "authLocalUserInfo",
+        repositoryPath: "",
+        loreLibArgs: { withIdentityToken: true, authEndpoint: serverUrl },
+        requestedAt: hiResNow(),
+      });
+    } finally {
+      recordCommandHandled(commandId);
+    }
     await invokeEnd.ended;
   } catch {
     // The invoke itself failed, so no stream end is coming.

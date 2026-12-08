@@ -27,6 +27,13 @@ import type {
   LoreInvokeResult,
 } from "@shared/invoke";
 import type {
+  ObservabilityCapabilities,
+  ObservabilityConsentChoice,
+  ObservabilityConsentSetResult,
+  ObservabilityConsentState,
+  ObservabilityRecordPayload,
+} from "@shared/observability";
+import type {
   PluginMgmtChangedPayload,
   PluginMgmtInstallArgs,
   PluginMgmtInstallProgressPayload,
@@ -107,6 +114,14 @@ export interface Api {
   loadAppSettings(): Promise<AppSettings>;
   loadRuntimeSettings(): Promise<RuntimeSettings>;
   saveAppSettings(appSettings: AppSettings): Promise<void>;
+
+  // Fire-and-forget (ipcRenderer.send): recording must never block the UI.
+  recordObservability(payload: ObservabilityRecordPayload): void;
+  getObservabilityCapabilities(): Promise<ObservabilityCapabilities>;
+  getObservabilityConsent(): Promise<ObservabilityConsentState>;
+  setObservabilityConsent(
+    choice: ObservabilityConsentChoice
+  ): Promise<ObservabilityConsentSetResult>;
 
   setConsoleHeight(height: number): void;
   onConsoleReplayInProgress(
@@ -328,6 +343,16 @@ const api: Api = {
   loadAppSettings: () => ipcRenderer.invoke(ipcEvent.LOAD_APP_SETTINGS),
   saveAppSettings: (appSettings: AppSettings) =>
     ipcRenderer.invoke(ipcEvent.SAVE_APP_SETTINGS, appSettings),
+
+  // Observability
+  recordObservability: (payload) =>
+    ipcRenderer.send(ipcEvent.OBSERVABILITY_RECORD, payload),
+  getObservabilityCapabilities: () =>
+    ipcRenderer.invoke(ipcEvent.OBSERVABILITY_CAPABILITIES),
+  getObservabilityConsent: () =>
+    ipcRenderer.invoke(ipcEvent.OBSERVABILITY_CONSENT_GET),
+  setObservabilityConsent: (choice) =>
+    ipcRenderer.invoke(ipcEvent.OBSERVABILITY_CONSENT_SET, choice),
 
   // Console commands
   setConsoleHeight: (height) =>

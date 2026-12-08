@@ -1,13 +1,20 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
+import { randomUUID } from "crypto";
+
 import { lore } from "@lore-vcs/sdk";
 import { LoreEventTag, LoreLogLevel } from "@lore-vcs/sdk/types/enums";
 import { buildLoreGlobalArgs } from "@shared/invoke";
 import { ipcEvent } from "@shared/ipcEvents";
 import { stripLocationSuffix, stripVariantSuffix } from "@shared/loreErrors";
 import { isCallerRelevantEvent } from "@shared/loreLogRelevance";
-import { isCancellable, mutatesCredentials } from "@shared/loreWorker";
+import {
+  isCancellable,
+  mutatesCredentials,
+  usesDedicatedWorker,
+  usesRevisionHistoryWorker,
+} from "@shared/loreWorker";
 import { app, type IpcMainInvokeEvent, type WebContents } from "electron";
 import log from "electron-log";
 
@@ -51,12 +58,38 @@ import {
 } from "../lore-allowlist";
 import { broadCastEventToViews } from "../utils/broadcastEventToViews";
 
+import type { Lane } from "../observability/types";
+import type { CommandObservability } from "../observability/wiring";
 import type { LoreEvent } from "@lore-vcs/sdk/types/events";
 import type {
   InvokeArguments,
   IpcLoreEventBatch,
   LoreInvokeResult,
 } from "@shared/invoke";
+
+// Same clock as the renderer's enqueuedAt/requestedAt marks.
+const epochNow = () => performance.timeOrigin + performance.now();
+
+// Diagnostics must never break the command they observe.
+function observe(fn: () => void) {
+  try {
+    fn();
+  } catch {
+    // Nothing to do: a recorder fault only costs the record.
+  }
+}
+
+function laneOf(args: InvokeArguments): Lane {
+  if (!isCancellable(args)) return "in-process";
+  if (usesDedicatedWorker(args)) return "dedicated-worker";
+  if (usesRevisionHistoryWorker(args)) return "revision-history-worker";
+  return "shared-worker";
+}
+
+function handleIdOf(value: unknown): number | undefined {
+  const id = (value as { handleId?: unknown } | undefined)?.handleId;
+  return typeof id === "number" && Number.isFinite(id) ? id : undefined;
+}
 
 // Prevent dead/torn-down renderer from aborting the caller.
 function safeSend(
@@ -113,7 +146,8 @@ export function initLoreIPC(
   onCommandEvents?: (commandId: string, events: LoreEvent[]) => void,
   // Asks the user, in main's own dialog, to approve a clone or create target
   // that no main-issued capability covers. Omitted means such targets are refused.
-  confirmUnpickedTarget?: (target: string) => Promise<boolean>
+  confirmUnpickedTarget?: (target: string) => Promise<boolean>,
+  observability?: CommandObservability
 ) {
   lore.logConfigure({
     file: true,
@@ -131,6 +165,7 @@ export function initLoreIPC(
   ipcMain.handle(
     ipcEvent.LORE_INVOKE,
     async (event, rawArgs: InvokeArguments): Promise<LoreInvokeResult> => {
+      const receivedAt = epochNow();
       // Policy check before anything starts: refused calls run nothing.
       if (!isLoreCommandName(rawArgs.loreLibCall)) {
         log.warn(
@@ -149,7 +184,7 @@ export function initLoreIPC(
       // released however the command ends, a throw included.
       commandCallers[rawArgs.commandId] = event.sender.id;
       try {
-        return await invokeClaimed(event, rawArgs, loreLibCall);
+        return await invokeClaimed(event, rawArgs, loreLibCall, receivedAt);
       } finally {
         delete commandCallers[rawArgs.commandId];
       }
@@ -159,8 +194,27 @@ export function initLoreIPC(
   const invokeClaimed = async (
     event: IpcMainInvokeEvent,
     rawArgs: InvokeArguments,
-    loreLibCall: LoreCommandName
+    loreLibCall: LoreCommandName,
+    receivedAt: number
   ): Promise<LoreInvokeResult> => {
+    // One per command, minted here: a renderer-supplied one is stripped.
+    const correlationId = randomUUID();
+    const commandId = rawArgs.commandId;
+    const timeline = observability?.timeline;
+    const handles = observability?.handles;
+    const startTimeline = (lane: Lane, repositoryRoot: string | undefined) =>
+      observe(() =>
+        timeline?.start(commandId, {
+          command: loreLibCall,
+          lane,
+          correlationId,
+          repositoryRoot,
+          receivedAt,
+          enqueuedAt: rawArgs.enqueuedAt,
+          requestedAt: rawArgs.requestedAt,
+        })
+      );
+
     // Confine repository and paths to main's roots before dispatch.
     let args: InvokeArguments;
     try {
@@ -178,13 +232,29 @@ export function initLoreIPC(
       const reason =
         refusal instanceof Error ? refusal.message : String(refusal);
       log.warn(`Refused lore invoke: ${JSON.stringify(reason)}`);
+      // No root: the renderer's path was not accepted, so it keys nothing.
+      observe(() => {
+        startTimeline(laneOf(rawArgs), undefined);
+        timeline?.end(commandId, {
+          status: 1,
+          cancelled: false,
+          refused: true,
+        });
+      });
       throw refusal;
     }
+
+    const lane = laneOf(args);
+    // The policy's resolved root; "" (remote-only, clone before it exists) is none.
+    const repositoryRoot = args.repositoryPath || undefined;
+    startTimeline(lane, repositoryRoot);
 
     broadcast<InvokeArguments>(ipcEvent.LORE_INVOKE, args);
     onCommandStart?.(args);
 
-    log.info(`Invoke into Lore (${args.loreLibCall}) ${args.commandId}`);
+    log.info(
+      `Invoke into Lore (${args.loreLibCall}) ${args.commandId} [${correlationId}]`
+    );
     const invokeStartedAt = performance.now();
 
     // Serialize args only once, on first error.
@@ -193,6 +263,7 @@ export function initLoreIPC(
       cachedArgsSummary ??= summarizeArgs(args.loreLibArgs);
       return {
         commandId: args.commandId,
+        correlationId,
         loreLibCall: args.loreLibCall,
         argsSummary: cachedArgsSummary,
       };
@@ -229,13 +300,37 @@ export function initLoreIPC(
           });
         }
       }
+      // Each ship overwrites it, so the last one is the delivered mark.
+      observe(() => timeline?.mark(commandId, "delivered"));
     });
+
+    const addHandle = (loreEvent: LoreEvent, kind: "store" | "tree") =>
+      observe(() => {
+        const handleId = handleIdOf(loreEvent.data);
+        if (handleId === undefined) return;
+        handles?.add({
+          handleId,
+          kind,
+          repositoryRoot: repositoryRoot ?? "",
+          command: loreLibCall,
+          lane,
+          openedAt: epochNow(),
+        });
+      });
 
     // Single funnel for both in-process and worker paths.
     const deliver = (loreEvent: LoreEvent) => {
       // Cheap per-event gate; only error-type events do any logging work.
       if (isErrorEvent(loreEvent)) {
         log.error(formatLoreError(errorContext(), loreEvent));
+      }
+      if (observability) {
+        observe(() => timeline?.event(commandId, loreEvent));
+        if (loreEvent.tag === LoreEventTag.STORAGE_OPENED) {
+          addHandle(loreEvent, "store");
+        } else if (loreEvent.tag === LoreEventTag.REVISION_TREE_LOADED) {
+          addHandle(loreEvent, "tree");
+        }
       }
       batcher.push(redactLoreEvent(loreEvent));
     };
@@ -251,13 +346,20 @@ export function initLoreIPC(
     if (isClone || args.loreLibCall === "repositoryCreate") {
       heldParentCapability = claimParentCapability(args.repositoryPath);
       if (!heldParentCapability && !isScratchClonePath(args.repositoryPath)) {
+        let confirmed = false;
+        if (confirmUnpickedTarget) {
+          observe(() => timeline?.mark(commandId, "dialogStart"));
+          confirmed =
+            (await confirmUnpickedTarget(args.repositoryPath).catch(
+              (error: unknown) => {
+                log.error("Clone/create target confirmation failed:", error);
+                return false;
+              }
+            )) === true;
+          observe(() => timeline?.mark(commandId, "dialogEnd"));
+        }
         heldParentCapability =
-          (await confirmUnpickedTarget?.(args.repositoryPath).catch(
-            (error: unknown) => {
-              log.error("Clone/create target confirmation failed:", error);
-              return false;
-            }
-          )) === true && claimConfirmedTarget(args.repositoryPath);
+          confirmed && claimConfirmedTarget(args.repositoryPath);
         if (!heldParentCapability) {
           targetRefusal = `Not cloned or created: ${args.repositoryPath} is not in a folder chosen for it`;
         }
@@ -295,15 +397,20 @@ export function initLoreIPC(
         errorLogMessage = refusal;
       } else if (isCancellable(args)) {
         // Run cancellable calls in a worker so they can be killed on quit.
-        const result = await runInWorker(args, deliver);
+        observe(() => timeline?.mark(commandId, "dispatched"));
+        const result = await runInWorker(args, deliver, correlationId);
         status = result.status;
         errorLogMessage = result.errorMessage;
         cancelled = Boolean(result.cancelled);
       } else {
-        const iterable = lore[loreLibCall](buildLoreGlobalArgs(args), {
-          // @ts-expect-error TS interpolation loreLib methods that not always have args
-          ...args.loreLibArgs,
-        }).asyncIter();
+        observe(() => timeline?.mark(commandId, "dispatched"));
+        const iterable = lore[loreLibCall](
+          buildLoreGlobalArgs(args, correlationId),
+          {
+            // @ts-expect-error TS interpolation loreLib methods that not always have args
+            ...args.loreLibArgs,
+          }
+        ).asyncIter();
 
         for await (const loreEvent of iterable) {
           deliver(loreEvent);
@@ -331,6 +438,27 @@ export function initLoreIPC(
       if (mutatesCredentials(args)) recycleWorkers();
       // Flush before LORE_INVOKE_END so renderer can drop per-command buffers.
       batcher.flush();
+      if (observability) {
+        observe(() =>
+          timeline?.end(commandId, {
+            status,
+            cancelled,
+            ...(refusal ? { refused: true } : {}),
+          })
+        );
+        if (
+          status === 0 &&
+          (loreLibCall === "storageClose" ||
+            loreLibCall === "revisionTreeClose")
+        ) {
+          observe(() => {
+            const handleId = handleIdOf(
+              (args.loreLibArgs as { handle?: unknown } | undefined)?.handle
+            );
+            if (handleId !== undefined) handles?.remove(handleId);
+          });
+        }
+      }
       broadcast<InvokeArguments>(ipcEvent.LORE_INVOKE_END, args);
       onCommandEnd?.(args.commandId);
       log.info(
@@ -378,6 +506,7 @@ export function initLoreIPC(
       log.warn("Refused lore cancel: not the caller of that command");
       return;
     }
+    observe(() => observability?.timeline.cancelRequested(commandId));
     cancel(commandId);
   });
 

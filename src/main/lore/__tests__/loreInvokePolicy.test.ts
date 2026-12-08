@@ -734,7 +734,7 @@ describe("untrusted global args", () => {
   ];
 
   describe.each(lanes)("on %s", (_label, overrides) => {
-    it.each(["trustRemote", "identityToken", "accessToken"])(
+    it.each(["trustRemote", "identityToken", "accessToken", "correlationId"])(
       "drops %s",
       async (key) => {
         const value = key === "trustRemote" ? true : "secret";
@@ -815,16 +815,19 @@ describe("untrusted global args", () => {
     );
   });
 
-  it.each(["trustRemote", "identityToken", "accessToken", "workingDirectory"])(
-    "logs the drop of %s, since nothing in the app sets one",
-    async (key) => {
-      await globals({ [key]: "x" });
+  it.each([
+    "trustRemote",
+    "identityToken",
+    "accessToken",
+    "workingDirectory",
+    "correlationId",
+  ])("logs the drop of %s, since nothing in the app sets one", async (key) => {
+    await globals({ [key]: "x" });
 
-      expect(log.warn).toHaveBeenCalledWith(
-        expect.stringContaining(`supplied ${key}`)
-      );
-    }
-  );
+    expect(log.warn).toHaveBeenCalledWith(
+      expect.stringContaining(`supplied ${key}`)
+    );
+  });
 
   it("names every dropped field in one log line", async () => {
     await globals({ trustRemote: true, accessToken: "a", force: true });

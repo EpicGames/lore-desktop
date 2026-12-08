@@ -186,8 +186,9 @@ export const loreRevisionHistory = createAsyncThunk<
   try {
     await enqueueLoreCall(
       key,
-      () =>
+      (context) =>
         awaitLoreInvoke<LoreRevisionHistoryArgs>({
+          enqueuedAt: context?.enqueuedAt,
           // Resolve on the COMPLETE event, not the invoke reply: the caller
           // reads the revisions slice on resolve, and the reply can outrace
           // the streamed entries' ingestion (returning a partial history).

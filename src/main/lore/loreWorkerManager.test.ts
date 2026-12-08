@@ -44,6 +44,12 @@ vi.mock("electron-log", () => ({
   default: { warn: vi.fn(), error: vi.fn(), info: vi.fn() },
 }));
 
+// Every invoke carries a fresh main-minted id; freshness and pass-through are
+// pinned in __tests__/correlationId.test.ts.
+const ANY_CORRELATION_ID = expect.stringMatching(
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+);
+
 // Shared-worker call: cheap, graceful cancel, worker reused across commands.
 function listArgs(over: Partial<InvokeArguments> = {}): InvokeArguments {
   return {
@@ -179,10 +185,12 @@ describe("recycleWorkers", () => {
     const second = getChildren()[1];
     expect(second.postMessage).toHaveBeenCalledWith({
       type: "invoke",
+      correlationId: ANY_CORRELATION_ID,
       args: listArgs({ commandId: "b" }),
     });
     expect(first.postMessage).not.toHaveBeenCalledWith({
       type: "invoke",
+      correlationId: ANY_CORRELATION_ID,
       args: listArgs({ commandId: "b" }),
     });
   });
@@ -250,10 +258,12 @@ describe("recycleWorkers", () => {
     // The replacement, not the retired worker, must serve the new read.
     expect(getChildren()[1].postMessage).toHaveBeenCalledWith({
       type: "invoke",
+      correlationId: ANY_CORRELATION_ID,
       args: revisionArgs({ commandId: "r2" }),
     });
     expect(first.postMessage).not.toHaveBeenCalledWith({
       type: "invoke",
+      correlationId: ANY_CORRELATION_ID,
       args: revisionArgs({ commandId: "r2" }),
     });
 
@@ -304,6 +314,7 @@ describe("recycleWorkers", () => {
     expect(forkMock).toHaveBeenCalledTimes(2);
     expect(getChildren()[1].postMessage).toHaveBeenCalledWith({
       type: "invoke",
+      correlationId: ANY_CORRELATION_ID,
       args: revisionArgs({ commandId: "r3" }),
     });
   });
@@ -366,6 +377,7 @@ describe("runInWorker — shared worker (list/info/count)", () => {
 
     expect(child.postMessage).toHaveBeenCalledWith({
       type: "invoke",
+      correlationId: ANY_CORRELATION_ID,
       args: listArgs(),
     });
 
@@ -467,10 +479,12 @@ describe("runInWorker — revisionHistory (single dedicated worker)", () => {
     expect(forkMock).toHaveBeenCalledTimes(2);
     expect(shared.postMessage).not.toHaveBeenCalledWith({
       type: "invoke",
+      correlationId: ANY_CORRELATION_ID,
       args: revisionArgs({ commandId: "r" }),
     });
     expect(getChildren()[1].postMessage).toHaveBeenCalledWith({
       type: "invoke",
+      correlationId: ANY_CORRELATION_ID,
       args: revisionArgs({ commandId: "r" }),
     });
   });
@@ -487,6 +501,7 @@ describe("runInWorker — revisionHistory (single dedicated worker)", () => {
     for (const id of ["r1", "r2", "r3"]) {
       expect(child.postMessage).toHaveBeenCalledWith({
         type: "invoke",
+        correlationId: ANY_CORRELATION_ID,
         args: revisionArgs({ commandId: id }),
       });
     }
@@ -536,6 +551,7 @@ describe("runInWorker — revisionHistory (single dedicated worker)", () => {
     expect(forkMock).toHaveBeenCalledTimes(1);
     expect(child.postMessage).toHaveBeenCalledWith({
       type: "invoke",
+      correlationId: ANY_CORRELATION_ID,
       args: revisionArgs({ commandId: "r3" }),
     });
     expect(child.kill).not.toHaveBeenCalled();
@@ -559,6 +575,7 @@ describe("runInWorker — revisionHistory (single dedicated worker)", () => {
     expect(forkMock).toHaveBeenCalledTimes(2);
     expect(getChildren()[1].postMessage).toHaveBeenCalledWith({
       type: "invoke",
+      correlationId: ANY_CORRELATION_ID,
       args: revisionArgs({ commandId: "r3" }),
     });
   });
@@ -583,10 +600,12 @@ describe("runInWorker — revisionHistory (single dedicated worker)", () => {
     expect(forkMock).toHaveBeenCalledTimes(2);
     expect(getChildren()[1].postMessage).toHaveBeenCalledWith({
       type: "invoke",
+      correlationId: ANY_CORRELATION_ID,
       args: revisionArgs({ commandId: "r3" }),
     });
     expect(child.postMessage).not.toHaveBeenCalledWith({
       type: "invoke",
+      correlationId: ANY_CORRELATION_ID,
       args: revisionArgs({ commandId: "r3" }),
     });
   });
@@ -695,6 +714,7 @@ describe("runInWorker — revisionHistory (single dedicated worker)", () => {
     expect(forkMock).toHaveBeenCalledTimes(1);
     expect(child.postMessage).toHaveBeenCalledWith({
       type: "invoke",
+      correlationId: ANY_CORRELATION_ID,
       args: revisionArgs({ commandId: "r3" }),
     });
   });
@@ -710,6 +730,7 @@ describe("runInWorker — revisionHistory (single dedicated worker)", () => {
     expect(forkMock).toHaveBeenCalledTimes(2);
     expect(getChildren()[1].postMessage).toHaveBeenCalledWith({
       type: "invoke",
+      correlationId: ANY_CORRELATION_ID,
       args: revisionArgs({ commandId: "r2" }),
     });
   });

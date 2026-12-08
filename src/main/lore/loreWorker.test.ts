@@ -160,7 +160,7 @@ describe("loreWorker invoke", () => {
     loreCallMock.mockReturnValue(stream.iterable);
     await importWorker();
 
-    send({ type: "invoke", args: invokeArgs() });
+    send({ type: "invoke", args: invokeArgs(), correlationId: "corr-1" });
     await flush();
 
     stream.push({ tag: LoreEventTag.REPOSITORY_STATUS_FILE, data: {} });
@@ -190,6 +190,7 @@ describe("loreWorker invoke", () => {
 
     send({
       type: "invoke",
+      correlationId: "corr-1",
       args: {
         ...invokeArgs(),
         loreGlobalArgs: { repositoryPath: "/evil" },
@@ -209,6 +210,7 @@ describe("loreWorker invoke", () => {
 
     send({
       type: "invoke",
+      correlationId: "corr-1",
       args: {
         ...invokeArgs(),
         loreGlobalArgs: {
@@ -216,6 +218,7 @@ describe("loreWorker invoke", () => {
           trustRemote: true,
           identityToken: "id-token",
           accessToken: "access-token",
+          correlationId: "renderer-corr",
           offline: true,
         },
       } as ReturnType<typeof invokeArgs>,
@@ -224,6 +227,7 @@ describe("loreWorker invoke", () => {
 
     expect(loreCallMock.mock.calls[0][0]).toEqual({
       offline: true,
+      correlationId: "corr-1",
       repositoryPath: "/repo",
     });
   });
@@ -237,6 +241,7 @@ describe("loreWorker invoke", () => {
 
     send({
       type: "invoke",
+      correlationId: "corr-1",
       args: { ...invokeArgs(), repositoryPath: "" } as ReturnType<
         typeof invokeArgs
       >,
@@ -253,7 +258,7 @@ describe("loreWorker invoke", () => {
     loreCallMock.mockReturnValue(stream.iterable);
     await importWorker();
 
-    send({ type: "invoke", args: invokeArgs() });
+    send({ type: "invoke", args: invokeArgs(), correlationId: "corr-1" });
     await flush();
 
     stream.push({
@@ -277,7 +282,7 @@ describe("loreWorker invoke", () => {
     loreCallMock.mockReturnValue(stream.iterable);
     await importWorker();
 
-    send({ type: "invoke", args: invokeArgs() });
+    send({ type: "invoke", args: invokeArgs(), correlationId: "corr-1" });
     await flush();
 
     stream.push({
@@ -305,7 +310,7 @@ describe("loreWorker invoke", () => {
     });
     await importWorker();
 
-    send({ type: "invoke", args: invokeArgs() });
+    send({ type: "invoke", args: invokeArgs(), correlationId: "corr-1" });
     await flush();
 
     expect(posted.at(-1)).toEqual({
@@ -337,6 +342,7 @@ describe("loreWorker command allow-list", () => {
 
     send({
       type: "invoke",
+      correlationId: "corr-1",
       args: { ...invokeArgs(), loreLibCall } as ReturnType<typeof invokeArgs>,
     });
     await flush();
@@ -361,7 +367,7 @@ describe("loreWorker cancel", () => {
     loreCallMock.mockReturnValue(stream.iterable);
     await importWorker();
 
-    send({ type: "invoke", args: invokeArgs() });
+    send({ type: "invoke", args: invokeArgs(), correlationId: "corr-1" });
     await flush();
     stream.push({ tag: LoreEventTag.REPOSITORY_STATUS_FILE, data: {} });
     await flush();
@@ -386,7 +392,7 @@ describe("loreWorker cancel", () => {
     loreCallMock.mockReturnValue(stream.iterable);
     await importWorker();
 
-    send({ type: "invoke", args: invokeArgs() });
+    send({ type: "invoke", args: invokeArgs(), correlationId: "corr-1" });
     await flush();
     stream.push({ tag: LoreEventTag.COMPLETE, data: { status: 0 } });
     stream.end();
@@ -410,7 +416,7 @@ describe("loreWorker cancel", () => {
     const unhandled = vi.fn();
     process.on("unhandledRejection", unhandled);
     try {
-      send({ type: "invoke", args: invokeArgs() });
+      send({ type: "invoke", args: invokeArgs(), correlationId: "corr-1" });
       await flush();
 
       send({ type: "cancel", commandId: "cmd-1" });
@@ -429,7 +435,7 @@ describe("loreWorker cancel", () => {
     loreCallMock.mockReturnValue(stream.iterable);
     await importWorker();
 
-    send({ type: "invoke", args: invokeArgs() });
+    send({ type: "invoke", args: invokeArgs(), correlationId: "corr-1" });
     await flush();
     const before = posted.length;
 

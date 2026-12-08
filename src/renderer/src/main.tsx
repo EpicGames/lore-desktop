@@ -14,8 +14,10 @@ import { AlertBannerConnected } from "./components/connected/AlertBannerConnecte
 import { AppShellConnected } from "./components/connected/AppShellConnected";
 import { BackgroundProcessesToastConnected } from "./components/connected/BackgroundProcessesToastConnected";
 import { ConfirmationDialogConnected } from "./components/connected/ConfirmationDialogConnected";
+import { ConsentDialogConnected } from "./components/connected/ConsentDialogConnected";
 import { InstallPluginModalConnected } from "./components/connected/InstallPluginModalConnected";
 import { PluginsScreenConnected } from "./components/connected/PluginsScreenConnected";
+import { PrivacySettingsModalConnected } from "./components/connected/PrivacySettingsModalConnected";
 import { UefnUnsupportedDialogConnected } from "./components/connected/UefnUnsupportedDialogConnected";
 import { UpdatesModalConnected } from "./components/connected/UpdatesModalConnected";
 import { WorkspaceViewRequestModalConnected } from "./components/connected/WorkspaceViewRequestModalConnected";
@@ -61,6 +63,8 @@ createRoot(rootElement).render(
         <PluginsScreenConnected />
         <InstallPluginModalConnected />
         <WorkspaceViewRequestModalConnected />
+        <ConsentDialogConnected />
+        <PrivacySettingsModalConnected />
       </main>
     </Router>
   </Provider>

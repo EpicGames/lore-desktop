@@ -117,7 +117,7 @@ export const loreBranchList = createAsyncThunk<
     try {
       await enqueueLoreCall(
         key,
-        () => {
+        (context) => {
           dispatch(
             loreBranchListStarted({
               repositoryId,
@@ -126,6 +126,7 @@ export const loreBranchList = createAsyncThunk<
             })
           );
           const invoke = awaitLoreInvoke<LoreBranchListArgs>({
+            enqueuedAt: context?.enqueuedAt,
             signal: controller.signal,
             // Settling retires the stream in branchesSlice and may open the
             // list gate, so it must follow BRANCH_LIST_END's prune.

@@ -21,6 +21,10 @@ export type InvokeArguments<T = unknown> = {
   // sets `view` from it — renderer-supplied `view` is never trusted
   // directly (see writeViewFile in src/main/lore/viewFile.ts).
   viewRules?: readonly string[];
+  // Renderer marks in high-resolution epoch ms (performance.timeOrigin +
+  // performance.now()). Diagnostic only: main never trusts them for decisions.
+  enqueuedAt?: number;
+  requestedAt?: number;
 };
 
 // Global args the renderer may not choose, dropped from every invoke whatever
@@ -37,6 +41,9 @@ export type InvokeArguments<T = unknown> = {
 //   identityToken / accessToken — run the call with a credential the caller
 //     supplied instead of the one in the secure token store.
 //
+//   correlationId — ties the SDK's log lines to one command; main mints it per
+//     command, so a renderer value could forge or merge another command's trail.
+//
 // The key is deleted rather than set falsy: a zero-initialized field is the
 // SDK's "do not trust / no external credential" case.
 export const UNTRUSTED_GLOBAL_ARGS = [
@@ -44,6 +51,7 @@ export const UNTRUSTED_GLOBAL_ARGS = [
   "trustRemote",
   "identityToken",
   "accessToken",
+  "correlationId",
 ] as const;
 
 // Single source of the SDK's global args for both forwarders (in-process
@@ -60,12 +68,21 @@ export const UNTRUSTED_GLOBAL_ARGS = [
 // which fails and logs a spurious "Repository not found". Callers with no
 // repository context yet (remote repository list, clone, authUserInfo before a
 // repository is loaded) pass "", which is never a real path.
-export function buildLoreGlobalArgs(args: InvokeArguments): LoreGlobalArgs {
+//
+// correlationId arrives as its own parameter, never through loreGlobalArgs,
+// so the strip above it cannot remove main's value.
+export function buildLoreGlobalArgs(
+  args: InvokeArguments,
+  correlationId?: string
+): LoreGlobalArgs {
   const globalArgs: Record<string, unknown> = {
     ...(args.loreGlobalArgs || {}),
   };
   for (const key of UNTRUSTED_GLOBAL_ARGS) {
     delete globalArgs[key];
+  }
+  if (correlationId) {
+    globalArgs.correlationId = correlationId;
   }
   return {
     ...globalArgs,

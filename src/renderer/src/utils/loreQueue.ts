@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { createAbortError } from "./awaitLoreInvoke";
+import { hiResNow } from "./hiResNow";
 
 // Dedup + short-lived cache for read-only lore calls. An identical key reuses
 // the in-flight call, then a result cached within minIntervalMs. This avoids
@@ -28,9 +29,18 @@ import { createAbortError } from "./awaitLoreInvoke";
 // independently. isSoleAwaiter lets such a trigger cancel only a run nobody
 // else joined.
 
+// Optional so existing zero-argument fns stay assignable.
+export interface LoreQueueCallContext {
+  // When the item entered the queue; forwarded to awaitLoreInvoke so main can
+  // tell queue wait apart from IPC and SDK time.
+  enqueuedAt: number;
+}
+
+type LoreQueueFn<T> = (context?: LoreQueueCallContext) => Promise<T>;
+
 interface QueueItem {
   key: string;
-  fn: () => Promise<unknown>;
+  fn: LoreQueueFn<unknown>;
   resolve: (value: unknown) => void;
   reject: (reason?: unknown) => void;
   // Captured at enqueue time so a queued dupe that was waiting behind an
@@ -38,6 +48,7 @@ interface QueueItem {
   // fn(). force items opt out of this coalescing and always run their own fn().
   minIntervalMs: number;
   force: boolean;
+  enqueuedAt: number;
   scope?: string;
   priority: LoreQueuePriority;
 }
@@ -171,13 +182,22 @@ function processQueue() {
   for (const item of toRun) {
     queue.splice(queue.indexOf(item), 1);
 
-    const { key, fn, resolve, reject, minIntervalMs, scope, priority } = item;
+    const {
+      key,
+      fn,
+      resolve,
+      reject,
+      minIntervalMs,
+      enqueuedAt,
+      scope,
+      priority,
+    } = item;
 
     // Register the in-flight promise synchronously (before any await) so a
     // fast-settling fn() can't delete the slot before it's assigned.
     const runItem = async (): Promise<unknown> => {
       try {
-        const result = await fn();
+        const result = await fn({ enqueuedAt });
         // Only cache for callers that can actually be served from it. A
         // minIntervalMs of 0 never reads the cache, and path-scoped status reads
         // mint a fresh key per path set — storing those would grow unbounded
@@ -228,7 +248,7 @@ function processQueue() {
 
 export function enqueueLoreCall<T>(
   key: string,
-  fn: () => Promise<T>,
+  fn: LoreQueueFn<T>,
   options?: {
     minIntervalMs?: number;
     force?: boolean;
@@ -275,7 +295,7 @@ export function enqueueLoreCall<T>(
     };
     const item: QueueItem = {
       key,
-      fn: fn as () => Promise<unknown>,
+      fn: fn as LoreQueueFn<unknown>,
       resolve: (value: unknown) => {
         signal?.removeEventListener("abort", onAbort);
         resolve(value as T);
@@ -286,6 +306,7 @@ export function enqueueLoreCall<T>(
       },
       minIntervalMs,
       force,
+      enqueuedAt: hiResNow(),
       scope,
       priority,
     };

@@ -29,8 +29,9 @@ export const loreUserInfo = createAsyncThunk<void, UserInfoArgs>(
 
     await enqueueLoreCall(
       key,
-      () =>
+      (context) =>
         awaitLoreInvoke<LoreAuthUserInfoArgs>({
+          enqueuedAt: context?.enqueuedAt,
           args: {
             commandId: ulid(),
             loreLibCall: "authUserInfo",

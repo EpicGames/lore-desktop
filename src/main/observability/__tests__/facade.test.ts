@@ -1,0 +1,218 @@
+// SPDX-FileCopyrightText: 2026 Epic Games, Inc.
+// SPDX-License-Identifier: MIT
+
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { installedProvider } from "../installedProvider";
+import { createObservability } from "../observability";
+
+import type { ObservabilityProvider } from "../provider";
+import type { JournalDropRecord, ObservabilityRecord } from "../types";
+
+const record: JournalDropRecord = {
+  kind: "journalDrop",
+  schemaVersion: 1,
+  timestamp: new Date(0).toISOString(),
+  dropped: 3,
+};
+
+function fakeProvider(remote: boolean) {
+  return {
+    capabilities: { remote, crashUpload: false },
+    startSession: vi.fn(),
+    endSession: vi.fn(),
+    event: vi.fn(),
+    metric: vi.fn(),
+    reportError: vi.fn(),
+    record: vi.fn(),
+    crashReporterOptions: vi.fn(() => undefined),
+    setEnabled: vi.fn(),
+    flush: vi.fn(() => Promise.resolve()),
+    shutdown: vi.fn(() => Promise.resolve()),
+  } satisfies ObservabilityProvider;
+}
+
+function setup(opts: { remote: boolean; consent: boolean }) {
+  const journal = { append: vi.fn() };
+  const provider = fakeProvider(opts.remote);
+  const log = { warn: vi.fn() };
+  let consent = opts.consent;
+  const observability = createObservability({
+    journal,
+    provider,
+    isConsentGranted: () => consent,
+    log,
+  });
+  return {
+    journal,
+    provider,
+    log,
+    observability,
+    setGranted: (granted: boolean) => {
+      consent = granted;
+    },
+  };
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe("consent gate", () => {
+  it("journals but does not forward when consent is off", () => {
+    const { journal, provider, observability } = setup({
+      remote: true,
+      consent: false,
+    });
+    observability.record(record);
+    expect(journal.append).toHaveBeenCalledWith(record);
+    expect(provider.record).not.toHaveBeenCalled();
+  });
+
+  it("journals and forwards when consent is on", () => {
+    const { journal, provider, observability } = setup({
+      remote: true,
+      consent: true,
+    });
+    observability.record(record);
+    expect(journal.append).toHaveBeenCalledWith(record);
+    expect(provider.record).toHaveBeenCalledWith(record);
+  });
+
+  it("never forwards to a provider without remote capability", () => {
+    const { journal, provider, observability } = setup({
+      remote: false,
+      consent: true,
+    });
+    observability.record(record);
+    expect(journal.append).toHaveBeenCalledWith(record);
+    expect(provider.record).not.toHaveBeenCalled();
+  });
+
+  it("reads consent on every record", () => {
+    const { provider, observability, setGranted } = setup({
+      remote: true,
+      consent: true,
+    });
+    observability.record(record);
+    setGranted(false);
+    observability.record(record);
+    expect(provider.record).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("consent off", () => {
+  it("disables the provider synchronously, once", () => {
+    const { provider, observability } = setup({ remote: true, consent: true });
+    observability.setConsent(false);
+    expect(provider.setEnabled).toHaveBeenCalledTimes(1);
+    expect(provider.setEnabled).toHaveBeenCalledWith(false);
+  });
+
+  it("swallows a throwing setEnabled", () => {
+    const { provider, observability, log } = setup({
+      remote: true,
+      consent: true,
+    });
+    provider.setEnabled.mockImplementation(() => {
+      throw new Error("boom");
+    });
+    expect(() => observability.setConsent(false)).not.toThrow();
+    expect(log.warn).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("validation", () => {
+  it.each<[string, unknown]>([
+    ["unknown kind", { ...record, kind: "nope" }],
+    ["prototype kind", { ...record, kind: "toString" }],
+    ["wrong schema version", { ...record, schemaVersion: 2 }],
+    ["null", null],
+    ["a string", "command"],
+    ["an array", []],
+  ])("drops %s without throwing", (_label, bad) => {
+    const { journal, provider, observability, log } = setup({
+      remote: true,
+      consent: true,
+    });
+    expect(() =>
+      observability.record(bad as ObservabilityRecord)
+    ).not.toThrow();
+    expect(journal.append).not.toHaveBeenCalled();
+    expect(provider.record).not.toHaveBeenCalled();
+    expect(log.warn).toHaveBeenCalledTimes(1);
+  });
+
+  it("warns about malformed records at most once per minute", () => {
+    vi.useFakeTimers();
+    const { observability, log } = setup({ remote: true, consent: true });
+    const bad = { ...record, kind: "nope" } as unknown as ObservabilityRecord;
+    observability.record(bad);
+    observability.record(bad);
+    expect(log.warn).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(60_000);
+    observability.record(bad);
+    expect(log.warn).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("provider failures", () => {
+  it("catches a throwing provider.record and still journals", () => {
+    const { journal, provider, observability, log } = setup({
+      remote: true,
+      consent: true,
+    });
+    provider.record.mockImplementation(() => {
+      throw new Error("boom");
+    });
+    expect(() => observability.record(record)).not.toThrow();
+    expect(() => observability.record(record)).not.toThrow();
+    expect(journal.append).toHaveBeenCalledTimes(2);
+    expect(log.warn).toHaveBeenCalledTimes(1);
+  });
+
+  it("still forwards when the journal throws", () => {
+    const { journal, provider, observability } = setup({
+      remote: true,
+      consent: true,
+    });
+    journal.append.mockImplementation(() => {
+      throw new Error("disk full");
+    });
+    expect(() => observability.record(record)).not.toThrow();
+    expect(provider.record).toHaveBeenCalledWith(record);
+  });
+
+  it("does not await the provider inside record", () => {
+    const { provider, observability } = setup({ remote: true, consent: true });
+    provider.record.mockImplementation(() => new Promise<void>(() => {}));
+    expect(observability.record(record)).toBeUndefined();
+  });
+
+  it("never rejects from flush or shutdown", async () => {
+    const { provider, observability } = setup({ remote: true, consent: true });
+    provider.flush.mockRejectedValue(new Error("offline"));
+    provider.shutdown.mockImplementation(() => {
+      throw new Error("sync throw");
+    });
+    await expect(observability.flush(10)).resolves.toBeUndefined();
+    await expect(observability.shutdown(10)).resolves.toBeUndefined();
+    expect(provider.flush).toHaveBeenCalledWith(10);
+    expect(provider.shutdown).toHaveBeenCalledWith(10);
+  });
+});
+
+describe("default provider", () => {
+  it("uses the installed provider when none is given", () => {
+    const journal = { append: vi.fn() };
+    const observability = createObservability({
+      journal,
+      isConsentGranted: () => true,
+    });
+    // A distributor build replaces installedProvider, so assert it is the one
+    // used rather than what this build's copy happens to report.
+    expect(observability.capabilities).toEqual(installedProvider.capabilities);
+    observability.record(record);
+    expect(journal.append).toHaveBeenCalledWith(record);
+  });
+});

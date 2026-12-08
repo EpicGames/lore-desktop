@@ -434,6 +434,162 @@ describe("awaitLoreInvoke", () => {
       ).rejects.toMatchObject({ name: "AbortError" });
     });
   });
+
+  describe("observability marks", () => {
+    let mockRecordObservability: ReturnType<typeof vi.fn>;
+
+    beforeEach(() => {
+      mockRecordObservability = vi.fn();
+      (
+        window.api as unknown as { recordObservability: unknown }
+      ).recordObservability = mockRecordObservability;
+    });
+
+    function handledCalls() {
+      return mockRecordObservability.mock.calls.filter(
+        ([payload]) => payload.kind === "commandHandled"
+      );
+    }
+
+    it("sets requestedAt at or after the enqueuedAt passed in", async () => {
+      mockLoreInvoke.mockResolvedValue({ status: 0 });
+      const enqueuedAt = performance.timeOrigin + performance.now();
+
+      await awaitLoreInvoke({ args: makeArgs(), enqueuedAt });
+
+      const sent = mockLoreInvoke.mock.calls[0][0];
+      expect(sent.enqueuedAt).toBe(enqueuedAt);
+      expect(Number.isFinite(sent.requestedAt)).toBe(true);
+      expect(sent.requestedAt).toBeGreaterThanOrEqual(enqueuedAt);
+    });
+
+    it("leaves the caller's args object unmodified", async () => {
+      mockLoreInvoke.mockResolvedValue({ status: 0 });
+      const args = makeArgs();
+
+      await awaitLoreInvoke({ args, enqueuedAt: 1 });
+
+      expect(args).toEqual(makeArgs());
+    });
+
+    it("records commandHandled once on success with an unchanged result", async () => {
+      mockLoreInvoke.mockResolvedValue({ status: 0 });
+
+      await expect(
+        awaitLoreInvoke({ args: makeArgs("cmd-ok") })
+      ).resolves.toEqual({ status: 0 });
+
+      expect(handledCalls()).toEqual([
+        [
+          {
+            kind: "commandHandled",
+            commandId: "cmd-ok",
+            handledAt: expect.any(Number),
+          },
+        ],
+      ]);
+    });
+
+    it("records commandHandled once when a successTag resolves and the reply follows", async () => {
+      const deferred = makeDeferred<LoreInvokeResult>();
+      mockLoreInvoke.mockReturnValue(deferred.promise);
+
+      const promise = awaitLoreInvoke({
+        args: makeArgs("cmd-1"),
+        successTags: [LoreEventTag.BRANCH_CREATE],
+      });
+      emit(makeLoreEvent(LoreEventTag.BRANCH_CREATE));
+      await expect(promise).resolves.toEqual({ status: 0 });
+      deferred.resolve({ status: 0 });
+      await new Promise((r) => setTimeout(r, 0));
+
+      expect(handledCalls()).toHaveLength(1);
+    });
+
+    it("records commandHandled once on a resolveOnComplete COMPLETE", async () => {
+      const deferred = makeDeferred<LoreInvokeResult>();
+      mockLoreInvoke.mockReturnValue(deferred.promise);
+
+      const promise = awaitLoreInvoke({
+        args: makeArgs("cmd-1"),
+        resolveOnComplete: true,
+      });
+      emit(makeLoreEvent(LoreEventTag.COMPLETE, { status: 0 }));
+      await expect(promise).resolves.toEqual({ status: 0 });
+      deferred.resolve({ status: 0 });
+      await new Promise((r) => setTimeout(r, 0));
+
+      expect(handledCalls()).toHaveLength(1);
+    });
+
+    it("records commandHandled once on a non-zero reply with an unchanged error", async () => {
+      mockLoreInvoke.mockResolvedValue({ status: 1, errorMessage: "nope" });
+
+      await expect(awaitLoreInvoke({ args: makeArgs() })).rejects.toThrow(
+        "nope"
+      );
+
+      expect(handledCalls()).toHaveLength(1);
+    });
+
+    it("records commandHandled once when loreInvoke throws, rejecting with the same error", async () => {
+      const err = new Error("ipc down");
+      mockLoreInvoke.mockRejectedValue(err);
+
+      await expect(awaitLoreInvoke({ args: makeArgs() })).rejects.toBe(err);
+
+      expect(handledCalls()).toHaveLength(1);
+    });
+
+    it("records commandHandled once on abort, not again on the late reply", async () => {
+      const deferred = makeDeferred<LoreInvokeResult>();
+      mockLoreInvoke.mockReturnValue(deferred.promise);
+      const controller = new AbortController();
+
+      const promise = awaitLoreInvoke({
+        args: makeArgs("cmd-1"),
+        signal: controller.signal,
+      });
+      controller.abort();
+      await expect(promise).rejects.toMatchObject({ name: "AbortError" });
+      deferred.resolve({ status: 1, cancelled: true });
+      await new Promise((r) => setTimeout(r, 0));
+
+      expect(handledCalls()).toHaveLength(1);
+    });
+
+    it("records nothing when the signal is already aborted (no command ran)", async () => {
+      const controller = new AbortController();
+      controller.abort();
+
+      await expect(
+        awaitLoreInvoke({ args: makeArgs(), signal: controller.signal })
+      ).rejects.toMatchObject({ name: "AbortError" });
+
+      expect(mockRecordObservability).not.toHaveBeenCalled();
+    });
+
+    it("works unchanged when recordObservability is missing", async () => {
+      delete (window.api as unknown as { recordObservability?: unknown })
+        .recordObservability;
+      mockLoreInvoke.mockResolvedValue({ status: 0 });
+
+      await expect(awaitLoreInvoke({ args: makeArgs() })).resolves.toEqual({
+        status: 0,
+      });
+    });
+
+    it("swallows a throwing recordObservability", async () => {
+      mockRecordObservability.mockImplementation(() => {
+        throw new Error("preload broke");
+      });
+      mockLoreInvoke.mockResolvedValue({ status: 1, errorMessage: "real" });
+
+      await expect(awaitLoreInvoke({ args: makeArgs() })).rejects.toThrow(
+        "real"
+      );
+    });
+  });
 });
 
 describe("isCancellation", () => {

@@ -12,6 +12,10 @@ import {
   shutdownDescriptionImageIPC,
   type DescriptionImageSdk,
 } from "./descriptionImage";
+import { createCommandTimeline } from "../observability/commandTimeline";
+import { createHandleRegistry } from "../observability/handleRegistry";
+
+import type { CommandRecord } from "../observability/types";
 
 vi.mock("@lore-vcs/sdk", () => ({ lore: {} }));
 
@@ -619,6 +623,116 @@ describe("createDescriptionImageReader — concurrency", () => {
 
     expect(results.every((r) => !r.ok && r.reason === "failed")).toBe(true);
     expect(calls.filter((c) => c.name === "storageOpen")).toHaveLength(10);
+  });
+});
+
+describe("main-direct", () => {
+  const UUID_V4 =
+    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+  const SDK_CALLS = [
+    "repositoryInfo",
+    "storageOpen",
+    "storageGet",
+    "storageClose",
+  ];
+
+  function recorder() {
+    const records: CommandRecord[] = [];
+    const scheduled: Array<() => void> = [];
+    const handles = createHandleRegistry();
+    const timeline = createCommandTimeline({
+      emit: (r) => {
+        if (r.kind === "command") records.push(r);
+      },
+      now: () => 0,
+      nowIso: () => "2026-11-24T00:00:00.000Z",
+      context: () => ({ viewScope: "full", sharedStore: "no" }),
+      sharedStorePathOf: () => undefined,
+      handles,
+      schedule: (fn) => {
+        scheduled.push(fn);
+        return () => {};
+      },
+    });
+    const flush = () => scheduled.splice(0).forEach((fn) => fn());
+    return { records, handles, timeline, flush };
+  }
+
+  it("records each SDK call on the main-direct lane under its globals' correlationId", async () => {
+    const { sdk, calls } = fakeSdk({ chunks: [PNG] });
+    const { records, handles, timeline, flush } = recorder();
+    const add = vi.spyOn(handles, "add");
+
+    const result = await createDescriptionImageReader(sdk, {
+      timeline,
+      handles,
+    })(ADDRESS, REPOSITORY_PATH);
+    flush();
+
+    expect(result).toMatchObject({ ok: true, mimeType: "image/png" });
+    expect(calls.map((c) => c.name)).toEqual(SDK_CALLS);
+    const ids = calls.map(
+      (c) => (c.globals as { correlationId: string }).correlationId
+    );
+    for (const call of calls) {
+      expect(call.globals).toEqual({
+        repositoryPath: REPOSITORY_PATH,
+        correlationId: expect.stringMatching(UUID_V4),
+      });
+    }
+    expect(new Set(ids).size).toBe(SDK_CALLS.length);
+    expect(records.map((r) => [r.command, r.lane, r.status])).toEqual(
+      SDK_CALLS.map((command) => [command, "main-direct", 0])
+    );
+    expect(records.map((r) => r.correlationId)).toEqual(ids);
+    for (const r of records) {
+      expect(r.marks.dispatched).toEqual(expect.any(Number));
+      expect(r.marks.firstEvent).toEqual(expect.any(Number));
+    }
+    expect(add).toHaveBeenCalledWith(
+      expect.objectContaining({
+        handleId: 7,
+        kind: "store",
+        repositoryRoot: REPOSITORY_PATH,
+        lane: "main-direct",
+      })
+    );
+    expect(handles.list(REPOSITORY_PATH)).toEqual([]);
+  });
+
+  it("ends the record when a call throws", async () => {
+    const { sdk } = fakeSdk();
+    sdk.storageOpen = (() => {
+      throw new Error("native exploded");
+    }) as unknown as DescriptionImageSdk["storageOpen"];
+    const { records, handles, timeline, flush } = recorder();
+
+    const result = await createDescriptionImageReader(sdk, {
+      timeline,
+      handles,
+    })(ADDRESS, REPOSITORY_PATH);
+    flush();
+
+    expect(result).toEqual({ ok: false, reason: "failed" });
+    expect(timeline.inFlightCount()).toBe(0);
+    expect(records.map((r) => [r.command, r.status])).toEqual([
+      ["repositoryInfo", 0],
+      ["storageOpen", 1],
+    ]);
+  });
+
+  it("passes the same globals as before without a recorder", async () => {
+    const { sdk, calls } = fakeSdk({ chunks: [PNG] });
+
+    const result = await createDescriptionImageReader(sdk)(
+      ADDRESS,
+      REPOSITORY_PATH
+    );
+
+    expect(result).toMatchObject({ ok: true });
+    expect(calls.map((c) => c.globals)).toEqual(
+      SDK_CALLS.map(() => ({ repositoryPath: REPOSITORY_PATH }))
+    );
   });
 });
 

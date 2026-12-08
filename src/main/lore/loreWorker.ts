@@ -43,7 +43,7 @@ const inFlight: Record<string, AsyncIterator<unknown> | undefined> =
 // carry cancelled: true.
 const cancelRequested = new Set<string>();
 
-async function run(args: InvokeArguments) {
+async function run(args: InvokeArguments, correlationId: string) {
   const { commandId } = args;
 
   // Defence in depth: lore.ts refuses these before routing here, but the worker
@@ -66,10 +66,13 @@ async function run(args: InvokeArguments) {
   );
 
   try {
-    const iterable = lore[args.loreLibCall](buildLoreGlobalArgs(args), {
-      // @ts-expect-error loreLib methods that don't always have args
-      ...args.loreLibArgs,
-    }).asyncIter();
+    const iterable = lore[args.loreLibCall](
+      buildLoreGlobalArgs(args, correlationId),
+      {
+        // @ts-expect-error loreLib methods that don't always have args
+        ...args.loreLibArgs,
+      }
+    ).asyncIter();
 
     // Relies on asyncIter() being an `async *` generator: this is the same
     // iterator the for-await drains, so return() breaks it. A plain iterable
@@ -117,7 +120,7 @@ async function run(args: InvokeArguments) {
 process.parentPort.on("message", (e) => {
   const msg = e.data as WorkerInbound;
   if (msg.type === "invoke") {
-    void run(msg.args);
+    void run(msg.args, msg.correlationId);
   } else if (msg.type === "cancel") {
     // Breaks the command's for-await; run()'s finally posts the result.
     // asyncIter's finally throws on a non-zero exit (normal for a cancel), and

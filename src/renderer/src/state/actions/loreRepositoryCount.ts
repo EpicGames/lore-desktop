@@ -38,9 +38,10 @@ export const loreRepositoryCount = createAsyncThunk<
 
   const counts = await enqueueLoreCall<{ directories: number; files: number }>(
     repositoryStatusKey(repositoryPath, statusArgs),
-    async () => {
+    async (context) => {
       let countEvent: LoreRepositoryStatusCountEvent | null = null;
       await awaitLoreInvoke<LoreRepositoryStatusArgs>({
+        enqueuedAt: context?.enqueuedAt,
         args: {
           commandId: ulid(),
           loreLibCall: "repositoryStatus",

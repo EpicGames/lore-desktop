@@ -1756,6 +1756,7 @@ describe("initLoreIPC — untrusted global args", () => {
       trustRemote: true,
       identityToken: "id-token-secret",
       accessToken: "access-token-secret",
+      correlationId: "renderer-forged-id",
       offline: true,
     }) as unknown as InvokeArguments["loreGlobalArgs"];
 
@@ -1785,9 +1786,13 @@ describe("initLoreIPC — untrusted global args", () => {
     await handler(makeIpcEvent(), makeArgs({ loreGlobalArgs: untrusted() }));
 
     expect(broadcastGlobals()).toEqual({ offline: true });
+    // correlationId is main's own, never the renderer's forged one.
     expect(vi.mocked(lore).branchInfo.mock.calls[0][0]).toEqual({
       offline: true,
       repositoryPath: loadedRoot,
+      correlationId: expect.stringMatching(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+      ),
     });
   });
 

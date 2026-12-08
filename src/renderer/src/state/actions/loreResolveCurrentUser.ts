@@ -24,9 +24,10 @@ export const loreResolveCurrentUser = createAsyncThunk<
 >("lore/resolveCurrentUser", async ({ path, repositoryId }) =>
   enqueueLoreCall(
     `currentUserInfo:${repositoryId}`,
-    async () => {
+    async (context) => {
       let user: { id: string; name: string } | null = null;
       await awaitLoreInvoke<LoreAuthUserInfoArgs>({
+        enqueuedAt: context?.enqueuedAt,
         args: {
           commandId: ulid(),
           loreLibCall: "authUserInfo",

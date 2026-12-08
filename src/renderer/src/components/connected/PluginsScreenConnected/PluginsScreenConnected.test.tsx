@@ -6,6 +6,7 @@
 import { buttonClasses } from "@epicgames/eds-react";
 import { configureStore } from "@reduxjs/toolkit";
 import confirmationDialogReducer from "@renderer/state/slices/confirmationDialogSlice";
+import observabilityReducer from "@renderer/state/slices/observabilitySlice";
 import pluginsScreenReducer, {
   initialStateValue,
   openPluginsScreen,
@@ -857,6 +858,7 @@ describe("PluginsScreenConnected", () => {
         pluginsScreen: pluginsScreenReducer,
         confirmationDialog: confirmationDialogReducer,
         updates: updatesReducer,
+        observability: observabilityReducer,
       },
       preloadedState: {
         pluginsScreen: { ...initialStateValue, records: RECORDS },

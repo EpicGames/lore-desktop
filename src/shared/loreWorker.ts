@@ -7,7 +7,7 @@ import type { LoreEvent } from "@lore-vcs/sdk/types/events";
 // Messages between the main process and the lore utilityProcess worker.
 
 export type WorkerInbound =
-  | { type: "invoke"; args: InvokeArguments }
+  | { type: "invoke"; args: InvokeArguments; correlationId: string }
   | { type: "cancel"; commandId: string }
   | { type: "shutdown" };
 

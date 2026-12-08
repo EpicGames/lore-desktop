@@ -3,6 +3,7 @@
 
 // @vitest-environment jsdom
 
+import { openPrivacySettings } from "@renderer/state/slices/observabilitySlice";
 import { openPluginsScreen } from "@renderer/state/slices/pluginsScreenSlice";
 import { openUpdatesModal } from "@renderer/state/slices/updatesSlice";
 import i18n from "@renderer/utils/i18n";
@@ -14,11 +15,15 @@ import { SettingsMenuConnected } from "./SettingsMenuConnected";
 
 const mockDispatch = vi.fn();
 let mockUpdateStatus = "idle";
+let mockRemote = false;
 
 vi.mock("@renderer/state/hooks", () => ({
   useAppDispatch: () => mockDispatch,
   useAppSelector: (selector: (state: unknown) => unknown) =>
-    selector({ updates: { updateStatus: { status: mockUpdateStatus } } }),
+    selector({
+      updates: { updateStatus: { status: mockUpdateStatus } },
+      observability: { remote: mockRemote },
+    }),
 }));
 
 beforeAll(() => {
@@ -35,6 +40,7 @@ beforeAll(() => {
 beforeEach(() => {
   vi.clearAllMocks();
   mockUpdateStatus = "idle";
+  mockRemote = false;
 });
 
 const renderMenu = () =>
@@ -99,5 +105,34 @@ describe("SettingsMenuConnected", () => {
     renderMenu();
 
     expect(screen.queryByTestId("settings-update-dot")).toBeNull();
+  });
+
+  describe("privacy", () => {
+    const privacyLabel = () => i18n.t("settings.menu.privacy");
+
+    it("hides the Privacy item when diagnostics are not remote", async () => {
+      renderMenu();
+      await openMenu();
+
+      expect(screen.queryByText(privacyLabel())).toBeNull();
+    });
+
+    it("shows the Privacy item when diagnostics are remote", async () => {
+      mockRemote = true;
+      renderMenu();
+      await openMenu();
+
+      expect(screen.getByText(privacyLabel())).toBeTruthy();
+    });
+
+    it("dispatches openPrivacySettings for the Privacy item", async () => {
+      mockRemote = true;
+      renderMenu();
+      await openMenu();
+
+      fireEvent.click(screen.getByText(privacyLabel()));
+
+      expect(mockDispatch).toHaveBeenCalledWith(openPrivacySettings());
+    });
   });
 });

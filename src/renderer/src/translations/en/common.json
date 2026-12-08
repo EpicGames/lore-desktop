@@ -572,6 +572,7 @@
 
   "settings.menu.plugins": "Plugins",
   "settings.menu.about": "About / Updates",
+  "settings.menu.privacy": "Privacy",
   "settings.menu.aria.trigger": "Settings",
 
   "plugins.title": "Plugins",
@@ -639,5 +640,15 @@
   "plugins.aria.installModal": "Install plugin",
   "plugins.aria.installModalClose": "Close the install dialog",
   "plugins.aria.dropZone": "Drop a plugin package here",
-  "plugins.aria.dismissError": "Dismiss error"
+  "plugins.aria.dismissError": "Dismiss error",
+  "observability.consent.title": "Share diagnostics with Epic?",
+  "observability.consent.message": "Lore Desktop can send performance timings of Lore commands to help us find slow operations. Nothing is sent unless you choose to share, and no file names, paths, branch names or commit messages are ever included. You can change this at any time in Settings → Privacy.",
+  "observability.consent.deny": "Don't share",
+  "observability.consent.grant": "Share diagnostics",
+  "observability.whatIsCollected": "What is collected",
+  "observability.privacy.title": "Privacy",
+  "observability.privacy.shareSwitch": "Share diagnostics with Epic",
+  "observability.privacy.saveFailed": "Your choice couldn't be saved. Diagnostics stay off until it is.",
+  "observability.aria.closeConsent": "Close the diagnostics dialog",
+  "observability.aria.closePrivacy": "Close privacy settings"
 }

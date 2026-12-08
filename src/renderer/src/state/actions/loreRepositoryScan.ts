@@ -98,11 +98,12 @@ export const loreRepositoryScan = createAsyncThunk<
           outOfViewPaths: string[];
         }>(
           repositoryStatusKey(repositoryPath, statusArgs),
-          async () => {
+          async (context) => {
             const collected: LoreRepositoryStatusFileEventData[] = [];
             const collectedIgnored: string[] = [];
             const collectedOutOfView: string[] = [];
             await awaitLoreInvoke<LoreRepositoryStatusArgs>({
+              enqueuedAt: context?.enqueuedAt,
               args: {
                 commandId,
                 loreLibCall: "repositoryStatus",

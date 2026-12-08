@@ -6,6 +6,7 @@ Lore Desktop is a desktop client for Lore version control. These docs cover usin
 
 - [How-To guides](how-to/README.md) — step-by-step guides for repositories, commits, branches, conflicts, and plugins.
 - [Explanation](explanation/README.md) — how the app works, starting with an overview of its workflows.
+- [Diagnostics data](explanation/diagnostics-data.md) — what the app measures about Lore commands, what it never sends, and how to change your choice.
 
 ## Extending the app
 

@@ -70,6 +70,8 @@ import {
 import { initLoreIPC, shutdownLoreIPC } from "./lore/lore";
 import { shutdownLoreWorker } from "./lore/loreWorkerManager";
 import { buildApplicationMenu } from "./menu";
+import { startObservability } from "./observability/bootstrap";
+import { createGrantConfirmer } from "./observability/confirmGrant";
 import { handleOpenFile } from "./plugins/install/openFileDialog";
 import {
   initPluginManagementIPC,
@@ -118,6 +120,7 @@ import {
 } from "./utils/scrubLegacyLogCredentials";
 import icon from "../../resources/icon.png?asset";
 
+import type { ObservabilityHooks } from "./observability/bootstrap";
 import type { AppSettings, RuntimeSettings } from "@shared/appSettings";
 import type { WebContents } from "electron";
 import type { ParseArgsConfig } from "node:util";
@@ -145,6 +148,8 @@ let mainWindow: BrowserWindow;
 let consoleView: WebContentsView;
 let consoleHeight = CONSOLE_HEIGHT_MINIMIZED;
 let consoleExpanded = false;
+// Undefined until the app is ready; a quit before then has nothing to flush.
+let observabilityHooks: ObservabilityHooks | undefined;
 
 // Memoized broadcasting-views array for the lore event hot path. getBroadcasting-
 // Views() is called per streamed event, so we cache the array and only rebuild it
@@ -422,6 +427,9 @@ async function setRepositoryPathAndInitFS(newPath: string): Promise<boolean> {
       initFsIPC(ipcMain, repositoryPath, () => [mainWindow.webContents]);
     }
   }
+  // Here rather than in LOAD_REPOSITORY: command-line startup and opening into
+  // an empty instance activate a repository without the renderer asking.
+  if (isValidRepositoryPath) observabilityHooks?.onRepositoryLoaded(newPath);
   return isValidRepositoryPath;
 }
 
@@ -583,6 +591,18 @@ app
   .then(async () => {
     log.info("App ready.");
 
+    const observability = startObservability({
+      logsDir: app.getPath("logs"),
+      log,
+      confirmGrant: createGrantConfirmer({
+        showMessageBox: (opts) =>
+          mainWindow && !mainWindow.isDestroyed()
+            ? dialog.showMessageBox(mainWindow, opts)
+            : dialog.showMessageBox(opts),
+      }).confirm,
+    });
+    observabilityHooks = observability;
+
     ipcMain.handle(ipcEvent.LOAD_RUNTIME_SETTINGS, () => {
       return {
         token: parsedArgs.values?.token,
@@ -591,6 +611,9 @@ app
 
     ipcMain.handle(ipcEvent.UNLOAD_REPOSITORY, () => {
       shutdownFsIPC();
+      if (repositoryPath) {
+        observability.onRepositoryUnloaded(repositoryPath);
+      }
       repositoryPath = "";
     });
 
@@ -657,12 +680,18 @@ app
             "This location was not chosen with Browse. Continue only if you entered it yourself.",
         });
         return response === 0;
-      }
+      },
+      observability.loreObservability
     );
 
     // Initialize custom protocol handler for serving images
     initProtocolHandlers(() => repositoryPath);
-    initDescriptionImageIPC(ipcMain, () => repositoryPath);
+    initDescriptionImageIPC(
+      ipcMain,
+      () => repositoryPath,
+      undefined,
+      observability.descriptionImageRecorder
+    );
 
     initPluginProtocol(getPluginResolvedPath);
 
@@ -684,6 +713,8 @@ app
     const appSettings = await loadAppSettings();
 
     initDbIPC(ipcMain);
+    // After setupDatabase: it reads the stored consent choice.
+    observability.afterDatabaseReady(ipcMain);
     initAutoUpdaterIPC(ipcMain);
 
     const mainBrowserView = createWindow(appSettings);
@@ -925,6 +956,9 @@ setupShutDown(app, async () => {
   // Plugins first: their deactivation may still write to plugin_registry,
   // so the DB must remain open until every plugin has finished deactivating.
   await callAsync(shutdownPlugins);
+  // Before shutdownDbIPC: a consent save still accepted would hit a closed
+  // database. After the plugins, whose records go to the journal, not the DB.
+  observabilityHooks?.beforeDatabaseClose();
   await Promise.all([
     callAsync(shutdownFsIPC),
     callAsync(shutdownDescriptionImageIPC),
@@ -934,4 +968,6 @@ setupShutDown(app, async () => {
     callAsync(shutdownLoreIPC),
     callAsync(shutdownAutoUpdaterIPC),
   ]);
+  // After the workers stop, so their last records reach the journal.
+  await observabilityHooks?.afterWorkersStopped(1500);
 });

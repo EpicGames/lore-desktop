@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 import { LoreEventTag } from "@lore-vcs/sdk/types/enums";
+import { hiResNow } from "@renderer/utils/hiResNow";
 import { subscribeToCommand } from "@renderer/utils/loreEventDispatcher";
+import { recordCommandHandled } from "@renderer/utils/recordCommandHandled";
 
 import type { LoreEvent } from "@lore-vcs/sdk/types/events";
 import type { InvokeArguments, LoreInvokeResult } from "@shared/invoke";
@@ -47,6 +49,10 @@ export type AwaitLoreInvokeOptions<T> = {
   // duration, defeating the cancel. The late reply lands on a settled promise
   // and is ignored.
   signal?: AbortSignal;
+
+  // loreQueue's enqueue mark, passed through so main can split queue wait from
+  // the rest of the command's latency.
+  enqueuedAt?: number;
 };
 
 // Distinct, matchable cancellation rejection. Callers (and RTK reducers via
@@ -86,6 +92,7 @@ export async function awaitLoreInvoke<T>(
     errorFallback,
     resolveOnComplete,
     signal,
+    enqueuedAt,
   } = options;
 
   // Already-superseded call: don't start the invoke at all.
@@ -93,7 +100,24 @@ export async function awaitLoreInvoke<T>(
     return Promise.reject(createAbortError());
   }
 
-  return new Promise<LoreInvokeResult>((resolve, reject) => {
+  return new Promise<LoreInvokeResult>((settleResolve, settleReject) => {
+    // Every settle path funnels through these, so commandHandled is recorded
+    // exactly once whichever path wins.
+    let handledRecorded = false;
+    const markHandled = (): void => {
+      if (handledRecorded) return;
+      handledRecorded = true;
+      recordCommandHandled(args.commandId);
+    };
+    const resolve = (result: LoreInvokeResult): void => {
+      markHandled();
+      settleResolve(result);
+    };
+    const reject = (reason: unknown): void => {
+      markHandled();
+      settleReject(reason);
+    };
+
     // Set once the promise settles (via successTag, COMPLETE, abort, or the
     // reply).
     let settled = false;
@@ -149,7 +173,11 @@ export async function awaitLoreInvoke<T>(
     });
 
     window.api
-      .loreInvoke(args)
+      .loreInvoke({
+        ...args,
+        enqueuedAt: enqueuedAt ?? args.enqueuedAt,
+        requestedAt: hiResNow(),
+      })
       .then((result) => {
         if (settled) {
           teardown();

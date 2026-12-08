@@ -364,6 +364,51 @@ describe("isSoleAwaiter", () => {
   });
 });
 
+describe("enqueueLoreCall enqueuedAt context", () => {
+  it("hands fn a finite enqueuedAt taken at enqueue time", async () => {
+    const before = performance.timeOrigin + performance.now();
+    const fn = vi.fn(async () => "ok");
+
+    await enqueueLoreCall(uniqueKey("ctx"), fn);
+    const after = performance.timeOrigin + performance.now();
+
+    expect(fn).toHaveBeenCalledTimes(1);
+    const context = (fn.mock.calls[0] as unknown[])[0] as {
+      enqueuedAt: number;
+    };
+    expect(Number.isFinite(context.enqueuedAt)).toBe(true);
+    expect(context.enqueuedAt).toBeGreaterThanOrEqual(before);
+    expect(context.enqueuedAt).toBeLessThanOrEqual(after);
+  });
+
+  it("does not invoke fn for a joiner of an in-flight run", async () => {
+    const key = uniqueKey("ctx-joiner");
+    const d = makeDeferred<string>();
+    const first = vi.fn(() => d.promise);
+    const joiner = vi.fn(async () => "joiner");
+
+    const p1 = enqueueLoreCall(key, first);
+    await Promise.resolve();
+    const p2 = enqueueLoreCall(key, joiner);
+
+    d.resolve("shared");
+    await expect(Promise.all([p1, p2])).resolves.toEqual(["shared", "shared"]);
+    expect(first).toHaveBeenCalledTimes(1);
+    expect(joiner).not.toHaveBeenCalled();
+  });
+
+  it("does not invoke fn for a cache hit", async () => {
+    const key = uniqueKey("ctx-cache");
+    await enqueueLoreCall(key, async () => "cached", { minIntervalMs: 60_000 });
+    const cacheHit = vi.fn(async () => "fresh");
+
+    await expect(
+      enqueueLoreCall(key, cacheHit, { minIntervalMs: 60_000 })
+    ).resolves.toBe("cached");
+    expect(cacheHit).not.toHaveBeenCalled();
+  });
+});
+
 describe("enqueueLoreCall per-scope concurrency", () => {
   let scopeCounter = 0;
   const uniqueScope = () => `/repos/scope-${++scopeCounter}`;

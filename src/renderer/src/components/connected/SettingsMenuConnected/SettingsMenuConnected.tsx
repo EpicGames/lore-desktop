@@ -12,6 +12,7 @@ import {
   themeVars,
 } from "@epicgames/eds-react";
 import { useAppDispatch, useAppSelector } from "@renderer/state/hooks";
+import { openPrivacySettings } from "@renderer/state/slices/observabilitySlice";
 import { openPluginsScreen } from "@renderer/state/slices/pluginsScreenSlice";
 import { openUpdatesModal } from "@renderer/state/slices/updatesSlice";
 import { useCallback, useRef } from "react";
@@ -20,6 +21,25 @@ import { useTranslation } from "react-i18next";
 import { setPluginsScreenOpener } from "../PluginsScreenConnected/pluginsScreenOpener";
 
 import type { CssProps } from "@renderer/theme/styles";
+
+type SettingsMenuItem = { id: "plugins" | "privacy" | "about"; label: string };
+
+const PLUGINS_ITEM: SettingsMenuItem = {
+  id: "plugins",
+  label: "settings.menu.plugins",
+};
+const PRIVACY_ITEM: SettingsMenuItem = {
+  id: "privacy",
+  label: "settings.menu.privacy",
+};
+const ABOUT_ITEM: SettingsMenuItem = {
+  id: "about",
+  label: "settings.menu.about",
+};
+// MenuSection only accepts MenuItem children, so a hidden item is left out of
+// the list rather than rendered as null.
+const LOCAL_MENU_ITEMS = [PLUGINS_ITEM, ABOUT_ITEM];
+const REMOTE_MENU_ITEMS = [PLUGINS_ITEM, PRIVACY_ITEM, ABOUT_ITEM];
 
 const wrapperStyle: CssProps = {
   position: "relative",
@@ -46,6 +66,10 @@ export const SettingsMenuConnected = () => {
     (state) => state.updates.updateStatus.status
   );
   const hasUpdate = updateStatus === "available" || updateStatus === "ready";
+  const remoteObservability = useAppSelector(
+    (state) => state.observability.remote
+  );
+  const menuItems = remoteObservability ? REMOTE_MENU_ITEMS : LOCAL_MENU_ITEMS;
 
   const handleAction = useCallback(
     (id: string | number) => {
@@ -54,6 +78,8 @@ export const SettingsMenuConnected = () => {
         dispatch(openPluginsScreen());
       } else if (id === "about") {
         dispatch(openUpdatesModal());
+      } else if (id === "privacy") {
+        dispatch(openPrivacySettings());
       }
     },
     [dispatch]
@@ -77,8 +103,11 @@ export const SettingsMenuConnected = () => {
           onAction={handleAction}
         >
           <MenuSection>
-            <MenuItem id="plugins">{t("settings.menu.plugins")}</MenuItem>
-            <MenuItem id="about">{t("settings.menu.about")}</MenuItem>
+            {menuItems.map((item) => (
+              <MenuItem key={item.id} id={item.id}>
+                {t(item.label)}
+              </MenuItem>
+            ))}
           </MenuSection>
         </Menu>
       </EDSProvider>

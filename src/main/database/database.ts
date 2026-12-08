@@ -4,6 +4,7 @@
 import path from "path";
 
 import { ipcEvent } from "@shared/ipcEvents";
+import { OBSERVABILITY_CONSENT_SETTING_KEYS } from "@shared/observability";
 import Database from "better-sqlite3";
 import { app } from "electron";
 import log from "electron-log";
@@ -138,13 +139,34 @@ export const loadReduxState = () => {
   return {};
 };
 
+// Merges over the stored row: callers save only the keys they own (main's
+// window-size save would otherwise erase everything else, consent included).
+// Immediate, so a second instance cannot write between the read and the write.
 export const saveAppSettings = (settings: AppSettings) => {
-  const stmt = db.prepare(`
+  db.transaction(() => {
+    const merged = { ...loadAppSettings(), ...settings };
+    db.prepare(
+      `
     INSERT INTO app_settings (id, settings) VALUES (0, json(?))
     ON CONFLICT(id) DO UPDATE SET settings = excluded.settings
-  `);
-  stmt.run(JSON.stringify(settings));
+  `
+    ).run(JSON.stringify(merged));
+  }).immediate();
   log.debug("App settings saved");
+};
+
+const consentSettingKeys: readonly string[] =
+  OBSERVABILITY_CONSENT_SETTING_KEYS;
+
+// The renderer, plugins included, is untrusted: accept only a plain object and
+// drop the consent keys, which only the dedicated consent path may write.
+const sanitizeRendererAppSettings = (value: unknown): AppSettings | null => {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return null;
+  }
+  return Object.fromEntries(
+    Object.entries(value).filter(([key]) => !consentSettingKeys.includes(key))
+  ) as AppSettings;
 };
 
 export const loadAppSettings = () => {
@@ -368,8 +390,13 @@ export function initDbIPC(ipcMain: Electron.IpcMain) {
   });
 
   // App settings IPC
-  ipcMain.handle(ipcEvent.SAVE_APP_SETTINGS, (_event, appSettings) => {
-    saveAppSettings(appSettings);
+  ipcMain.handle(ipcEvent.SAVE_APP_SETTINGS, (_event, appSettings: unknown) => {
+    const settings = sanitizeRendererAppSettings(appSettings);
+    if (!settings) {
+      log.warn("Ignoring app settings save: payload is not a plain object");
+      return;
+    }
+    saveAppSettings(settings);
   });
 
   ipcMain.handle(ipcEvent.LOAD_APP_SETTINGS, () => {

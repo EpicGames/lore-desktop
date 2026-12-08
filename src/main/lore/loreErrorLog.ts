@@ -10,9 +10,14 @@ import type { LoreEvent } from "@lore-vcs/sdk/types/events";
 // Context shared by every error line for a single Lore invocation.
 export type LoreErrorContext = {
   commandId: string;
+  // Matches the command's diagnostics record, so its log lines can be found.
+  correlationId?: string;
   loreLibCall: string;
   argsSummary: string;
 };
+
+const correlationOf = (context: LoreErrorContext) =>
+  context.correlationId ? ` correlationId=${context.correlationId}` : "";
 
 // Cap the serialized params so a single log line never blows up, even if a
 // caller passes unexpectedly large args.
@@ -77,7 +82,7 @@ export function formatLoreError(
   event: LoreEvent
 ): string {
   return (
-    `Lore SDK error [${context.loreLibCall}] commandId=${context.commandId} ` +
+    `Lore SDK error [${context.loreLibCall}] commandId=${context.commandId}${correlationOf(context)} ` +
     `args=${context.argsSummary} | ${errorDetail(event)}`
   );
 }
@@ -92,6 +97,7 @@ export function formatLoreThrow(
     error instanceof Error ? error.stack || error.message : String(error);
   return (
     `Lore command stream terminated abnormally [${context.loreLibCall}] ` +
-    `commandId=${context.commandId} args=${context.argsSummary} | ${message}`
+    `commandId=${context.commandId}${correlationOf(context)} ` +
+    `args=${context.argsSummary} | ${message}`
   );
 }
