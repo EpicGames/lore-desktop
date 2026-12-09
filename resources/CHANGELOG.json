@@ -1,7 +1,7 @@
 [
   {
     "version": "0.15.0",
-    "date": "2026-12-08",
+    "date": "2026-12-09",
     "items": [
       "Add a local command timeline, journal and consent gate",
       "Fingerprint the SWFS relay-required refusal message",
@@ -14,6 +14,7 @@
       "Open a file in its default app on double-click",
       "Add open in explorer, open and open with to the file context menu",
       "Focus an empty branch on its own label",
+      "Fixed severe freezing when loading branches on repositories with thousands of branches",
       "Point the archive restore hint to the Branches page only",
       "Rescan the repository when the watcher drops changes or fails",
       "Retry when a virtualized-repository check times out",
