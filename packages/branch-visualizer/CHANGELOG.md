@@ -15,6 +15,7 @@ All notable changes to `@lore-vcs/branch-visualizer`. The format follows [Keep a
 
 ### Fixed
 
+- Fixed the graph freezing for more than a minute while a repository with thousands of branches loads. The branch list now lands in batches instead of one store update per branch, branches that finish loading together are marked loaded in one update, and a branch waiting for the current branch no longer checks every other waiting branch.
 - Fixed a floating branch label drawn over a revision that shows both the merge and the branch icon. A gap too narrow to hold a label next to such a revision now shows none.
 - Fixed the labels of empty branches running past the end of the date strip. A branch created on the strip's newest day now sits inside that day's panel; a branch created on any other day stays outside, as before.
 

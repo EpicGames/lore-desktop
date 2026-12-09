@@ -8,6 +8,7 @@ import {
   deleteBranch,
   loreBranchInfo,
   loreBranchListEntry,
+  loreBranchListEntries,
   branchCopyConfirmed,
 } from "./branchesSlice";
 import { isEmptyOrZeros } from "../../utils/isEmptyOrZeros";
@@ -149,6 +150,30 @@ const clearParentFetch = (state: IInitialStateType, commandId: string) => {
   }
 };
 
+const markBranchListEntryUnloaded = (
+  state: IInitialStateType,
+  { id, location }: { id: string; location: LoreBranchLocation }
+) => {
+  const locationString =
+    location === LoreBranchLocation.LOCAL ? "local" : "remote";
+  if (state.revisionsLoaded[locationString][id] === undefined) {
+    state.revisionsLoaded[locationString][id] = false;
+  }
+};
+
+const markRevisionsForBranchLoaded = (
+  state: IInitialStateType,
+  { location, branchId }: { location: LoreBranchLocation; branchId: string }
+) => {
+  if (!branchId) return;
+  const locationString =
+    location === LoreBranchLocation.LOCAL ? "local" : "remote";
+  if (state.revisionsLoaded[locationString][branchId] === false) {
+    state.revisionsLoaded[locationString][branchId] = true;
+  }
+  clearBranchRefresh(state, `${locationString}:${branchId}`);
+};
+
 const revisionsSlice = createSlice({
   name: "revisionsSlice",
   initialState,
@@ -224,16 +249,19 @@ const revisionsSlice = createSlice({
       state,
       action: PayloadAction<{ location: LoreBranchLocation; branchId: string }>
     ) => {
-      const { location, branchId } = action.payload;
-      const locationString =
-        location === LoreBranchLocation.LOCAL ? "local" : "remote";
-      if (
-        branchId &&
-        state.revisionsLoaded[locationString][branchId] === false
-      ) {
-        state.revisionsLoaded[locationString][branchId] = true;
+      markRevisionsForBranchLoaded(state, action.payload);
+    },
+    // One Immer pass per arrival flush: a dispatch per branch copies the
+    // whole `revisionsLoaded` map once per branch.
+    revisionsForBranchesLoaded: (
+      state,
+      action: PayloadAction<
+        { location: LoreBranchLocation; branchId: string }[]
+      >
+    ) => {
+      for (const loaded of action.payload) {
+        markRevisionsForBranchLoaded(state, loaded);
       }
-      if (branchId) clearBranchRefresh(state, `${locationString}:${branchId}`);
     },
     branchRefreshStarted: (
       state,
@@ -417,11 +445,11 @@ const revisionsSlice = createSlice({
         clearBranchRefresh(state, `remote:${branchId}`);
       })
       .addMatcher(loreBranchListEntry.match, (state, action) => {
-        const { id, location } = action.payload;
-        const locationString =
-          location === LoreBranchLocation.LOCAL ? "local" : "remote";
-        if (state.revisionsLoaded[locationString][id] === undefined) {
-          state.revisionsLoaded[locationString][id] = false;
+        markBranchListEntryUnloaded(state, action.payload);
+      })
+      .addMatcher(loreBranchListEntries.match, (state, action) => {
+        for (const entry of action.payload) {
+          markBranchListEntryUnloaded(state, entry);
         }
       })
       .addMatcher(branchCopyConfirmed.match, (state, action) => {
@@ -463,6 +491,7 @@ export const {
   loreRevisionHistoryEntry,
   loreRevisionHistoryBatch,
   revisionsForBranchLoaded,
+  revisionsForBranchesLoaded,
   branchRefreshStarted,
   branchRefreshFailed,
   parentFetchStarted,

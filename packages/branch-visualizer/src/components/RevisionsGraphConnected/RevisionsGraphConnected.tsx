@@ -956,14 +956,22 @@ export const RevisionsGraphConnected = ({
     return result;
   }, [users]);
 
+  // Read per node and label while rendering; a find() per call over thousands
+  // of branches made every render quadratic.
+  const branchesById = useMemo(() => {
+    const byId: Record<string, IBranchListEntry> = Object.create(null);
+    for (const branch of branches) byId[branch.id] = branch;
+    return byId;
+  }, [branches]);
+
   const isOtherUsersPersonalBranch = useCallback(
     (branchId: string): boolean => {
       if (!currentUser) return false;
-      const branch = branches.find((b) => b.id === branchId);
+      const branch = branchesById[branchId];
       if (!branch) return false;
       return isPersonal(branch) && branch.creator !== currentUser.id;
     },
-    [branches, currentUser]
+    [branchesById, currentUser]
   );
 
   const isSelectableBranch = useCallback(

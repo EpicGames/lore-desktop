@@ -43,10 +43,12 @@ import { selectAllBranchesFullyLoaded } from "../selectors/selectAllBranchesFull
 import {
   deleteBranch,
   hiddenArchivedParentRegistered,
+  loreBranchListEntries,
 } from "../slices/branchesSlice";
 import revisionsReducer, {
   branchRefreshStarted,
   revisionsForBranchLoaded,
+  revisionsForBranchesLoaded,
   setCurrentRevision,
   setGraphVisibility,
   setRewoundState,
@@ -515,7 +517,7 @@ describe("ipcMiddleware", () => {
     });
 
     describe("BRANCH_LIST_ENTRY", () => {
-      it("Should dispatch loreBranchListEntry and hold a non-current branch until the current branch cutoff is known", () => {
+      it("Should dispatch loreBranchListEntries and hold a non-current branch until the current branch cutoff is known", () => {
         const middleware =
           createIPCMiddleware(ipcProvider)(storeMock)(nextMock);
         void middleware(branchListRequested());
@@ -539,7 +541,7 @@ describe("ipcMiddleware", () => {
         expect(dispatchMock).toHaveBeenCalledTimes(1);
         expect(dispatchMock).toHaveBeenCalledWith(
           expect.objectContaining({
-            type: "branchesSlice/loreBranchListEntry",
+            type: "branchesSlice/loreBranchListEntries",
           })
         );
       });
@@ -811,8 +813,109 @@ describe("ipcMiddleware", () => {
       });
     });
 
+    describe("BRANCH_LIST_ENTRY batching", () => {
+      const listEntry = (id: string, isCurrent = false) =>
+        createLorePayload("cmd-list", LoreEventTag.BRANCH_LIST_ENTRY, {
+          location: LoreBranchLocation.LOCAL,
+          id,
+          name: id,
+          category: "default",
+          latest: `rev-${id}`,
+          stack: [],
+          creator: "user-1",
+          created: 1700000000,
+          isCurrent,
+        });
+      const listEnd = () =>
+        createLorePayload("cmd-list", LoreEventTag.BRANCH_LIST_END, {
+          location: LoreBranchLocation.LOCAL,
+          count: 3,
+        });
+      const dispatchedTypes = () =>
+        dispatchMock.mock.calls.map(
+          (call: unknown[]) => (call[0] as { type: string }).type
+        );
+      const entryBatches = () =>
+        dispatchMock.mock.calls
+          .map((call: unknown[]) => call[0] as UnknownAction)
+          .filter((action) => loreBranchListEntries.match(action))
+          .map((action) => action.payload.map((entry) => entry.id));
+
+      const startList = () => {
+        const middleware =
+          createIPCMiddleware(ipcProvider)(storeMock)(nextMock);
+        void middleware(branchListRequested());
+        dispatchMock.mockClear();
+        return middleware;
+      };
+
+      it("lands a list replayed in one task in two dispatches, the rest before loreBranchListEnd", () => {
+        startList();
+
+        ipcProvider.triggerCallback(listEntry("a"));
+        ipcProvider.triggerCallback(listEntry("b"));
+        ipcProvider.triggerCallback(listEntry("c"));
+        ipcProvider.triggerCallback(listEnd());
+
+        expect(entryBatches()).toEqual([["a"], ["b", "c"]]);
+        const types = dispatchedTypes();
+        expect(types.lastIndexOf("branchesSlice/loreBranchListEntries")).toBe(
+          types.indexOf("branches/loreBranchListEnd") - 1
+        );
+      });
+
+      it("starts the current branch's walk when its entry lands in a later batch", () => {
+        startList();
+
+        ipcProvider.triggerCallback(listEntry("a"));
+        ipcProvider.triggerCallback(listEntry("current", true));
+        expect(
+          dispatchMock.mock.calls.filter(
+            (call: unknown[]) =>
+              (call[0] as { type: string }).type ===
+              "revisions/revisionHistoryRequested"
+          )
+        ).toHaveLength(0);
+
+        ipcProvider.triggerCallback(listEnd());
+
+        const walks = dispatchMock.mock.calls
+          .map((call: unknown[]) => call[0] as UnknownAction)
+          .filter((action) => revisionHistoryRequested.match(action));
+        expect(walks).toHaveLength(1);
+        expect(walks[0].payload).toMatchObject({
+          branchId: "current",
+          onlyBranch: false,
+          length: INITIAL_LOAD_REVISION_COUNT,
+        });
+      });
+
+      it("flushes entries streamed without BRANCH_LIST_END after ARRIVAL_FLUSH_INTERVAL_MS", () => {
+        startList();
+
+        ipcProvider.triggerCallback(listEntry("a"));
+        ipcProvider.triggerCallback(listEntry("b"));
+        expect(entryBatches()).toEqual([["a"]]);
+
+        vi.advanceTimersByTime(ARRIVAL_FLUSH_INTERVAL_MS);
+
+        expect(entryBatches()).toEqual([["a"], ["b"]]);
+      });
+
+      it("drops buffered entries when a new branch list is requested", () => {
+        const middleware = startList();
+
+        ipcProvider.triggerCallback(listEntry("a"));
+        ipcProvider.triggerCallback(listEntry("stale"));
+        void middleware(branchListRequested());
+        vi.advanceTimersByTime(ARRIVAL_FLUSH_INTERVAL_MS);
+
+        expect(entryBatches()).toEqual([["a"]]);
+      });
+    });
+
     describe("BRANCH_LIST_ENTRY race-safe archive clearing", () => {
-      it("Should dispatch loreBranchListEntry once for an arriving branch that was previously archived (slice reducer enforces disjointness)", () => {
+      it("Should dispatch loreBranchListEntries once for an arriving branch that was previously archived (slice reducer enforces disjointness)", () => {
         mockedState.branchesSlice = {
           ...(mockedState.branchesSlice as Record<string, unknown>),
           archivedBranches: {
@@ -850,9 +953,9 @@ describe("ipcMiddleware", () => {
         const types = dispatchMock.mock.calls.map(
           (call: unknown[]) => (call[0] as { type: string }).type
         );
-        expect(types).toContain("branchesSlice/loreBranchListEntry");
+        expect(types).toContain("branchesSlice/loreBranchListEntries");
         // No explicit clearArchivedFromBranch dispatch is needed — the
-        // loreBranchListEntry reducer itself deletes archivedBranches[id]
+        // loreBranchListEntries reducer itself deletes archivedBranches[id]
         // and filters revealedArchivedBranchIds.
         expect(types).not.toContain("branchesSlice/clearArchivedFromBranch");
       });
@@ -3244,10 +3347,9 @@ describe("ipcMiddleware", () => {
           })
         );
         expect(dispatchMock).toHaveBeenCalledWith(
-          revisionsForBranchLoaded({
-            location: LoreBranchLocation.LOCAL,
-            branchId: "branch-1",
-          })
+          revisionsForBranchesLoaded([
+            { location: LoreBranchLocation.LOCAL, branchId: "branch-1" },
+          ])
         );
       });
 
@@ -4832,6 +4934,7 @@ describe("ipcMiddleware", () => {
             isCurrent: false,
           })
         );
+        vi.advanceTimersByTime(ARRIVAL_FLUSH_INTERVAL_MS);
 
         const revHistoryDispatches = dispatchMock.mock.calls.filter(
           (call: unknown[]) =>
@@ -6488,12 +6591,11 @@ describe("ipcMiddleware", () => {
       completeBranchFetch(middleware, "branch-2", "rev-2");
 
       expect(batchDispatches()).toHaveLength(0);
-      expect(dispatchMock).not.toHaveBeenCalledWith(
-        revisionsForBranchLoaded({
-          location: LoreBranchLocation.LOCAL,
-          branchId: "branch-1",
-        })
-      );
+      expect(
+        dispatchMock.mock.calls.filter(([action]) =>
+          revisionsForBranchesLoaded.match(action as UnknownAction)
+        )
+      ).toHaveLength(0);
 
       drainBranchArrivals();
 
@@ -6511,16 +6613,10 @@ describe("ipcMiddleware", () => {
         "rev-2",
       ]);
       expect(dispatchMock).toHaveBeenCalledWith(
-        revisionsForBranchLoaded({
-          location: LoreBranchLocation.LOCAL,
-          branchId: "branch-1",
-        })
-      );
-      expect(dispatchMock).toHaveBeenCalledWith(
-        revisionsForBranchLoaded({
-          location: LoreBranchLocation.LOCAL,
-          branchId: "branch-2",
-        })
+        revisionsForBranchesLoaded([
+          { location: LoreBranchLocation.LOCAL, branchId: "branch-1" },
+          { location: LoreBranchLocation.LOCAL, branchId: "branch-2" },
+        ])
       );
     });
 
@@ -7009,10 +7105,9 @@ describe("ipcMiddleware", () => {
       drainBranchArrivals();
 
       expect(dispatchMock).toHaveBeenCalledWith(
-        revisionsForBranchLoaded({
-          location: LoreBranchLocation.LOCAL,
-          branchId: "branch-1",
-        })
+        revisionsForBranchesLoaded([
+          { location: LoreBranchLocation.LOCAL, branchId: "branch-1" },
+        ])
       );
       expect(
         replayRevisionActions(pendingLocalRefresh("branch-1"))
@@ -7049,7 +7144,7 @@ describe("ipcMiddleware", () => {
 
     const loadedDispatches = () =>
       dispatchMock.mock.calls.filter(([action]) =>
-        revisionsForBranchLoaded.match(action as UnknownAction)
+        revisionsForBranchesLoaded.match(action as UnknownAction)
       );
 
     const revisionHistoryRequests = () =>
@@ -7289,7 +7384,7 @@ describe("local-only list mode", () => {
     );
 
     const types = dispatchMock.mock.calls.map(([a]) => a.type);
-    expect(types).toContain("branchesSlice/loreBranchListEntry");
+    expect(types).toContain("branchesSlice/loreBranchListEntries");
     expect(types).toContain(loreBranchListEnd.type);
     expect(types).not.toContain(remoteArchiveDetectionStarted.type);
     expect(types).not.toContain(branchInfoRequested.type);

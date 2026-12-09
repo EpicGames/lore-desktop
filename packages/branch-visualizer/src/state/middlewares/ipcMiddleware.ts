@@ -83,7 +83,7 @@ import {
   hiddenArchivedParentRegistered,
   loreBranchInfo,
   loreBranchListBegin,
-  loreBranchListEntry,
+  loreBranchListEntries,
   setCurrentBranchId,
 } from "../slices/branchesSlice";
 import {
@@ -94,6 +94,7 @@ import {
   parentFetchSettled,
   parentFetchStarted,
   revisionsForBranchLoaded,
+  revisionsForBranchesLoaded,
   setCurrentCutoffDate,
   setCurrentRevision,
   setInitialTimeSpan,
@@ -240,9 +241,23 @@ const parentRevisionProbes: Record<string, IParentRevisionProbe> = {};
 const parentWalkCategories = createParentWalkCategoryQueue();
 const branchInfoCommandBranchIds: Record<string, string> = Object.create(null);
 
-const isListedBranch = (state: RootState, branchId: string) =>
-  state.branchesSlice.list.local.some((b) => b.id === branchId) ||
-  state.branchesSlice.list.remote.some((b) => b.id === branchId);
+// Called per walk and per parent probe; a linear scan of a list of thousands
+// of branches each time dominated arrival flushes.
+const listedBranchIds = new WeakMap<
+  RootState["branchesSlice"]["list"],
+  Set<string>
+>();
+const isListedBranch = (state: RootState, branchId: string) => {
+  const list = state.branchesSlice.list;
+  let ids = listedBranchIds.get(list);
+  if (!ids) {
+    ids = new Set();
+    for (const b of list.local) ids.add(b.id);
+    for (const b of list.remote) ids.add(b.id);
+    listedBranchIds.set(list, ids);
+  }
+  return ids.has(branchId);
+};
 
 const remoteArchivedEntryFromInfo = (
   info: LoreBranchInfoEventData
@@ -645,10 +660,13 @@ export const createIPCMiddleware =
 
       const settled = arrivals.filter((arrival) => !arrival.deferred);
 
-      for (const { branchId, location } of settled) {
-        if (branchId) {
-          storeApi.dispatch(revisionsForBranchLoaded({ location, branchId }));
-        }
+      const loaded = settled.filter(({ branchId }) => branchId);
+      if (loaded.length > 0) {
+        storeApi.dispatch(
+          revisionsForBranchesLoaded(
+            loaded.map(({ branchId, location }) => ({ location, branchId }))
+          )
+        );
       }
 
       for (const { batch, location, branchId } of settled) {
@@ -661,7 +679,26 @@ export const createIPCMiddleware =
       );
     };
 
+    // Per-entry dispatches copy the growing list each time, O(n²) in the branch
+    // count. A host that replays the whole list in one task (Lore Desktop) lands
+    // in two dispatches: the leading entry, then the rest on BRANCH_LIST_END.
+    const branchListEntryBatches =
+      createBatchCoalescer<LoreBranchListEntryEventData>((entries) => {
+        storeApi.dispatch(loreBranchListEntries(entries));
+        for (const entry of entries) {
+          dispatchInitialCopyWalk(entry.id, entry.location, entry.isCurrent);
+        }
+      }, ARRIVAL_FLUSH_INTERVAL_MS);
+
     ipcProvider.on((payload: IpcCallbackPayload) => {
+      // Every other event may read the list (BRANCH_LIST_END does), so the
+      // buffered entries land first.
+      if (
+        !isLoreEvent(payload) ||
+        payload.event.tag !== LoreEventTag.BRANCH_LIST_ENTRY
+      ) {
+        branchListEntryBatches.flush();
+      }
       if (isLoreEvent(payload)) {
         // TODO: refactor the lore event handlers out of this callback
         if (payload.event.tag === LoreEventTag.BRANCH_LIST_BEGIN) {
@@ -682,9 +719,7 @@ export const createIPCMiddleware =
           return;
         }
         if (payload.event.tag === LoreEventTag.BRANCH_LIST_ENTRY) {
-          const entry = payload.event.data;
-          storeApi.dispatch(loreBranchListEntry(entry));
-          dispatchInitialCopyWalk(entry.id, entry.location, entry.isCurrent);
+          branchListEntryBatches.push([payload.event.data]);
         }
         if (payload.event.tag === LoreEventTag.BRANCH_LIST_END) {
           branchListEndsSeen.add(payload.event.data.location);
@@ -1215,6 +1250,7 @@ export const createIPCMiddleware =
       }
 
       if (branchListRequested.match(action)) {
+        branchListEntryBatches.reset();
         pendingBranchInfoRequests.clear();
         branchesWithKnownCategory.clear();
         detectionBranchInfoIds.clear();

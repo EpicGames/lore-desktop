@@ -81,6 +81,20 @@ describe("walkBounding", () => {
       expect(queue.release()).toEqual([]);
     });
 
+    it("holds a walk again after the queue was released", () => {
+      const queue = createHeldWalkQueue();
+      queue.hold({ branchId: "a" }, false);
+      queue.release();
+      expect(queue.hold({ branchId: "a" }, false)).toBe(true);
+    });
+
+    it("keeps a branch named like an Object.prototype key distinct", () => {
+      const queue = createHeldWalkQueue();
+      expect(queue.hold({ branchId: "__proto__" }, false)).toBe(true);
+      expect(queue.hold({ branchId: "__proto__" }, false)).toBe(false);
+      expect(queue.release()).toHaveLength(1);
+    });
+
     it("drops held walks on reset", () => {
       const queue = createHeldWalkQueue();
       queue.hold({ branchId: "a" }, false);

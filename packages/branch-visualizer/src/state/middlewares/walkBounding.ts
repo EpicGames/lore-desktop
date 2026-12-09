@@ -42,20 +42,26 @@ const heldWalkKey = ({
 
 export const createHeldWalkQueue = () => {
   let held: IHeldWalk[] = [];
+  // Every branch of the list is held until the cutoff lands; a scan per hold
+  // is O(n²) over thousands of branches. Keys carry branch ids.
+  let heldKeys: Record<string, true> = Object.create(null);
   return {
     hold(payload: RevisionHistoryPayload, isParentResolution: boolean) {
       const key = heldWalkKey(payload);
-      if (held.some((walk) => heldWalkKey(walk.payload) === key)) return false;
+      if (heldKeys[key]) return false;
+      heldKeys[key] = true;
       held.push({ payload, isParentResolution });
       return true;
     },
     release(): IHeldWalk[] {
       const released = held;
       held = [];
+      heldKeys = Object.create(null);
       return released;
     },
     reset() {
       held = [];
+      heldKeys = Object.create(null);
     },
   };
 };

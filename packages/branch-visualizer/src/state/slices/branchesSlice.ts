@@ -20,7 +20,7 @@ import type {
   LoreBranchInfoEventData,
   LoreBranchListEntryEventData,
 } from "@lore-vcs/sdk/types/events";
-import type { PayloadAction } from "@reduxjs/toolkit";
+import type { Draft, PayloadAction } from "@reduxjs/toolkit";
 
 export interface IInitialStateType {
   list: {
@@ -49,6 +49,41 @@ const initialState: IInitialStateType = {
   layoutAnchorNodeId: null,
   viewedBranchId: null,
 };
+const applyBranchListEntry = (
+  state: Draft<IInitialStateType>,
+  event: LoreBranchListEntryEventData
+) => {
+  const location =
+    event.location === LoreBranchLocation.LOCAL ? "local" : "remote";
+  state.list[location].push(event);
+
+  if (event.isCurrent) {
+    state.currentBranchId = event.id;
+  }
+
+  // Membership gate avoids unnecessary Immer reference churn on the archived state.
+  if (state.archivedBranches[event.id] !== undefined) {
+    delete state.archivedBranches[event.id];
+  }
+  if (state.hiddenArchivedParents[event.id] !== undefined) {
+    delete state.hiddenArchivedParents[event.id];
+  }
+  if (state.revealedArchivedBranchIds.includes(event.id)) {
+    state.revealedArchivedBranchIds = state.revealedArchivedBranchIds.filter(
+      (id) => id !== event.id
+    );
+  }
+  const confirmsActive =
+    event.location === LoreBranchLocation.REMOTE || isPersonal(event);
+  if (
+    confirmsActive &&
+    state.pendingVisibleArchivedBranchIds.includes(event.id)
+  ) {
+    state.pendingVisibleArchivedBranchIds =
+      state.pendingVisibleArchivedBranchIds.filter((id) => id !== event.id);
+  }
+};
+
 const branchesSlice = createSlice({
   name: "branchesSlice",
   initialState,
@@ -60,35 +95,16 @@ const branchesSlice = createSlice({
       state,
       action: PayloadAction<LoreBranchListEntryEventData>
     ) => {
-      const event = action.payload;
-      const location =
-        event.location === LoreBranchLocation.LOCAL ? "local" : "remote";
-      state.list[location].push(event);
-
-      if (event.isCurrent) {
-        state.currentBranchId = event.id;
-      }
-
-      // Membership gate avoids unnecessary Immer reference churn on the archived state.
-      if (state.archivedBranches[event.id] !== undefined) {
-        delete state.archivedBranches[event.id];
-      }
-      if (state.hiddenArchivedParents[event.id] !== undefined) {
-        delete state.hiddenArchivedParents[event.id];
-      }
-      if (state.revealedArchivedBranchIds.includes(event.id)) {
-        state.revealedArchivedBranchIds =
-          state.revealedArchivedBranchIds.filter((id) => id !== event.id);
-      }
-      const confirmsActive =
-        event.location === LoreBranchLocation.REMOTE || isPersonal(event);
-      if (
-        confirmsActive &&
-        state.pendingVisibleArchivedBranchIds.includes(event.id)
-      ) {
-        state.pendingVisibleArchivedBranchIds =
-          state.pendingVisibleArchivedBranchIds.filter((id) => id !== event.id);
-      }
+      applyBranchListEntry(state, action.payload);
+    },
+    // One Immer pass for a whole list: per-entry dispatches copy the growing
+    // list and rerun every list-keyed selector once per branch, O(n²) in the
+    // branch count.
+    loreBranchListEntries: (
+      state,
+      action: PayloadAction<LoreBranchListEntryEventData[]>
+    ) => {
+      for (const event of action.payload) applyBranchListEntry(state, event);
     },
     setCurrentBranchId: (state, action: PayloadAction<string | null>) => {
       state.currentBranchId = action.payload;
@@ -338,6 +354,7 @@ const branchesSlice = createSlice({
 export const {
   loreBranchListBegin,
   loreBranchListEntry,
+  loreBranchListEntries,
   setCurrentBranchId,
   loreBranchInfo,
   deleteBranch,
