@@ -243,6 +243,11 @@ const loadingStyle: CSSProperties = {
   pointerEvents: "none",
 };
 
+// Rendered outside the dimmed wrapper so the label itself stays legible.
+const loadingLabelStyle: CssProps = {
+  padding: spacing(1, 2),
+};
+
 const noOpCallback = (e: React.MouseEvent) => {
   e.preventDefault();
   e.stopPropagation();
@@ -639,6 +644,8 @@ export interface FilesTreeProps {
   selectionDisabled?: boolean;
   expandedByDefault?: boolean;
   isLoading?: boolean;
+  // Shown above the dimmed tree while isLoading.
+  loadingLabel?: string;
   // Out-of-view rows are hidden by default (ref 25652); this shows them
   // dimmed instead, same as an ignored row.
   showOutOfView?: boolean;
@@ -664,6 +671,7 @@ export const FilesTree = ({
   selectionDisabled = false,
   expandedByDefault = false,
   isLoading = false,
+  loadingLabel,
   showOutOfView = false,
   scrollElement,
   onFileClick,
@@ -776,34 +784,43 @@ export const FilesTree = ({
   };
 
   return (
-    <div
-      ref={rootRef}
-      css={fileTreeWrapperStyle}
-      style={isLoading ? loadingStyle : noPaddingStyle}
-    >
-      {rootHiddenCount > 0 ? (
-        // Every root-level entry is out of view and the toggle is off — the
-        // empty-view case (ref 25652), not a genuinely empty repository.
-        <FilesTreePlaceholderRow
-          level={0}
-          dimmed
-          text={t("filesTree.outOfView.hiddenChildren", {
-            count: rootHiddenCount,
-          })}
-        />
-      ) : scrollElement === undefined ? (
-        rows.map(renderRow)
-      ) : scrollElement ? (
-        // Virtualizer reads scrollRef once on mount, so mount it only after the
-        // scroll element exists. data + render function builds only rows in view.
-        <Virtualizer
-          data={rows}
-          scrollRef={scrollRef}
-          startMargin={startMargin}
-        >
-          {renderRow}
-        </Virtualizer>
-      ) : null}
-    </div>
+    <>
+      {isLoading && loadingLabel && (
+        <div role="status" css={loadingLabelStyle}>
+          <Text variant="paragraphMD" color="secondary">
+            {loadingLabel}
+          </Text>
+        </div>
+      )}
+      <div
+        ref={rootRef}
+        css={fileTreeWrapperStyle}
+        style={isLoading ? loadingStyle : noPaddingStyle}
+      >
+        {rootHiddenCount > 0 ? (
+          // Every root-level entry is out of view and the toggle is off — the
+          // empty-view case (ref 25652), not a genuinely empty repository.
+          <FilesTreePlaceholderRow
+            level={0}
+            dimmed
+            text={t("filesTree.outOfView.hiddenChildren", {
+              count: rootHiddenCount,
+            })}
+          />
+        ) : scrollElement === undefined ? (
+          rows.map(renderRow)
+        ) : scrollElement ? (
+          // Virtualizer reads scrollRef once on mount, so mount it only after the
+          // scroll element exists. data + render function builds only rows in view.
+          <Virtualizer
+            data={rows}
+            scrollRef={scrollRef}
+            startMargin={startMargin}
+          >
+            {renderRow}
+          </Virtualizer>
+        ) : null}
+      </div>
+    </>
   );
 };

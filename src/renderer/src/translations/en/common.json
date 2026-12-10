@@ -110,6 +110,7 @@
   "repository.errors.invalidPath": "The provided repository path is not valid.",
 
   "filesTree.loading": "Loading files tree...",
+  "filesTree.switchingBranch": "Switching branch…",
   "filesTree.file.breadcrumbs.copyPath": "Copy path",
   "filesTree.files": "Files",
   "filesTree.files.loading": "Loading file data...",
@@ -190,6 +191,7 @@
   "viewFilterTree.loadError": "Could not load this folder",
   "viewFilterTree.loadError.retry": "Retry",
 
+  "revisions.switchingBranch": "Switching branch…",
   "revisions.header.revision": "Revision",
   "revisions.header.user": "User",
   "revisions.header.date": "Date",

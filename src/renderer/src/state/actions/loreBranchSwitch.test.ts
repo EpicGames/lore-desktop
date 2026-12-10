@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { loreBranchSwitch } from "./loreBranchSwitch";
 import { subscribeToCommand } from "../../utils/loreEventDispatcher";
+import { setBackgroundProcessProgress } from "../slices/backgroundProcessesSlice";
 
 import type { LoreEventHandler } from "../../utils/loreEventDispatcher";
 import type { RootState } from "../store";
@@ -120,5 +121,61 @@ describe("loreBranchSwitch", () => {
       throw new Error("expected the thunk to reject");
     }
     expect(result.error.message).toBe("Address not found");
+  });
+
+  it("f26911-1: updates shown progress at most once per 250 ms, still reporting the final phase", async () => {
+    vi.useFakeTimers();
+    try {
+      mockLoreInvoke.mockReturnValue(new Promise(() => {}));
+      const dispatch = vi.fn();
+
+      const action = loreBranchSwitch({
+        repositoryPath: "/repo",
+        branch: "my-first-branch",
+        repositoryId: "repo-1",
+        showProgress: true,
+      })(dispatch, makeState, undefined);
+
+      const writing = (done: number) =>
+        makeEvent(LoreEventTag.REVISION_SYNC_PROGRESS, {
+          fileUpdate: done,
+          fileUpdateTotal: 100,
+          fileDelete: 0,
+          fileDeleteTotal: 0,
+          bytesUpdate: done,
+          bytesUpdateTotal: 100,
+          discoveryComplete: true,
+        });
+      const reported = () =>
+        dispatch.mock.calls
+          .map(([dispatched]) => dispatched)
+          .filter((dispatched) =>
+            setBackgroundProcessProgress.match(dispatched)
+          )
+          .map((dispatched) => dispatched.payload.progress);
+
+      for (let done = 1; done <= 20; done += 1) {
+        emit(writing(done));
+        vi.advanceTimersByTime(10);
+      }
+      expect(reported()).toEqual([
+        expect.objectContaining({ phase: "writing", value: 1 }),
+      ]);
+
+      vi.advanceTimersByTime(60);
+      emit(writing(30));
+      expect(reported()).toHaveLength(2);
+      expect(reported()[1]).toMatchObject({ phase: "writing", value: 30 });
+
+      emit(writing(40));
+      emit(makeEvent(LoreEventTag.BRANCH_SWITCH_END));
+      expect(reported()).toHaveLength(3);
+      expect(reported()[2]).toEqual({ phase: "finishing" });
+
+      emit(makeEvent(LoreEventTag.COMPLETE, { status: 0 }));
+      await action;
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

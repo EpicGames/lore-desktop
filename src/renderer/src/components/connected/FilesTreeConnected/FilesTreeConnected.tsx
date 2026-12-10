@@ -33,6 +33,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { useTranslation } from "react-i18next";
 import { push } from "redux-first-history";
 
 import { FilesTree } from "../../FilesTree";
@@ -71,6 +72,7 @@ export interface IFilesTreeConnectedProps {
 export const FilesTreeConnected = ({
   scrollElement,
 }: IFilesTreeConnectedProps) => {
+  const { t } = useTranslation();
   const dispatch = useAppDispatch();
 
   const repositoryId = useAppSelector(lastLoadedRepositoryIdSelector);
@@ -373,6 +375,7 @@ export const FilesTreeConnected = ({
         onAddToView={onAddToView}
         isAddingToView={isAddingToView}
         isLoading={isLoading}
+        loadingLabel={t("filesTree.switchingBranch")}
       />
       <FilesTreeContextMenuConnected />
       <RepositoryViewModalConnected

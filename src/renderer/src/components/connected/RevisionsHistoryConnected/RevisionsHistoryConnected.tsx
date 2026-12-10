@@ -92,6 +92,9 @@ const revisionItemRowStyle: CssProps = {
   position: "relative",
   width: "100%",
 };
+const switchingPlaceholderStyle: CssProps = {
+  padding: spacing(2, 0),
+};
 
 export interface IRevisionsHistoryConnectedProps {
   scrollElement?: HTMLDivElement | null;
@@ -124,6 +127,9 @@ export const RevisionsHistoryConnected = ({
     revisionsHistoryBranchPointUserSelector
   );
   const isLoadingMore = useAppSelector(revisionsIsLoadingMoreSelector);
+  const isSwitchingBranch = useAppSelector(
+    (state) => state.branches.isSwitchingBranch
+  );
   const [selectedRevision, setSelectedRevision] = useState<string | null>(null);
   // Load-more pages extend this list rather than open one of their own.
   const [historyOperation, setHistoryOperation] = useState<OperationHandle>();
@@ -161,8 +167,10 @@ export const RevisionsHistoryConnected = ({
     isLocalOnly?: boolean;
   } | null>(null);
   const selectedBranchIdRef = useRef(selectedRevisionsBranchId);
+  const isSwitchingBranchRef = useRef(isSwitchingBranch);
   useLayoutEffect(() => {
     isLoadingMoreRef.current = isLoadingMore;
+    isSwitchingBranchRef.current = isSwitchingBranch;
     revisionsRef.current = revisions;
     repositoryRef.current =
       repositoryId && repositoryPath
@@ -202,7 +210,10 @@ export const RevisionsHistoryConnected = ({
   }, [combinedBranches]);
 
   useLayoutEffect(() => {
+    // Mid-switch the selected branch is only the optimistic target and the
+    // switch has already cancelled revision reads; fetch once it settles.
     if (
+      isSwitchingBranch ||
       !repositoryId ||
       !repositoryPath ||
       !selectedRevisionsBranchId ||
@@ -285,10 +296,24 @@ export const RevisionsHistoryConnected = ({
     // currentBranchId excluded: a repo branch change must not clear the viewed
     // list (see refetchCadence test). isLocalOnly is immutable per repo.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dispatch, repositoryId, repositoryPath, selectedRevisionsBranchId]);
+  }, [
+    dispatch,
+    repositoryId,
+    repositoryPath,
+    selectedRevisionsBranchId,
+    isSwitchingBranch,
+  ]);
 
   const loadMoreIfNearBottom = useCallback(() => {
-    if (isLoadingMoreRef.current || !scrollElement) return;
+    // The switch cancels in-flight reads, ending isLoadingMore while the short
+    // placeholder leaves the scroller "near the bottom"; paging the old
+    // branch's revisions then would undo that cancel.
+    if (
+      isLoadingMoreRef.current ||
+      isSwitchingBranchRef.current ||
+      !scrollElement
+    )
+      return;
 
     const repo = repositoryRef.current;
     const currentRevisions = revisionsRef.current;
@@ -413,10 +438,17 @@ export const RevisionsHistoryConnected = ({
         </div>
         <div css={revisionsHistoryGridStyle}>
           <div css={revisionsContentWrapperStyle}>
+            {isSwitchingBranch && (
+              <div role="status" css={switchingPlaceholderStyle}>
+                <Text variant="listMD" color="secondary">
+                  {t("revisions.switchingBranch")}
+                </Text>
+              </div>
+            )}
             {/* Withheld until the scroll container exists: Virtualizer binds
                 to scrollRef once on mount, so mounting it earlier attaches it
                 to nothing and the list stays permanently empty. */}
-            {scrollElement && (
+            {scrollElement && !isSwitchingBranch && (
               <Virtualizer
                 scrollRef={scrollRef}
                 startMargin={LIST_START_MARGIN}

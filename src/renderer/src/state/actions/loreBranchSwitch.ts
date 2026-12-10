@@ -9,15 +9,11 @@ import {
   cancelReads,
   isSameRepositoryPath,
 } from "@renderer/utils/loreReadCancellation";
-import {
-  createSyncProgressReporter,
-  nextSyncProgress,
-} from "@renderer/utils/syncProgress";
+import { nextSyncProgress } from "@renderer/utils/syncProgress";
 import { ulid } from "ulid";
 
 import { createRowProgressReporter } from "./progressRow";
 import { repositoryIsLocalOnlySelector } from "../selectors/repositoryIsLocalOnlySelector";
-import { setBackgroundProcessProgress } from "../slices/backgroundProcessesSlice";
 
 import type { RootState } from "../store";
 import type { LoreBranchSwitchArgs } from "@lore-vcs/sdk/types/args";
@@ -77,17 +73,14 @@ export const loreBranchSwitch = createAsyncThunk<
       repositoryPath
     );
 
-    // The row exists only when asked for; the newer deferred path gets the
-    // 250 ms throttle, the shown path keeps its existing reporter.
-    const onEvent = showProgress
-      ? createSyncProgressReporter((progress) =>
-          dispatch(setBackgroundProcessProgress({ id: requestId, progress }))
-        )
-      : createRowProgressReporter(
-          dispatch,
-          showDeferredProgress ? requestId : undefined,
-          nextSyncProgress
-        );
+    // The row exists only when asked for. Throttled so a switch does not
+    // re-render the toast on every Core tick; phase changes, including the
+    // final one, still report at once.
+    const onEvent = createRowProgressReporter(
+      dispatch,
+      showProgress || showDeferredProgress ? requestId : undefined,
+      nextSyncProgress
+    );
 
     await awaitLoreInvoke<LoreBranchSwitchArgs>({
       onEvent,
