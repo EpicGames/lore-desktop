@@ -73,6 +73,7 @@ describe("revisionsSlice", () => {
       committingRepositoryId: null,
       isSyncing: false,
       isLoadingMore: false,
+      pendingFirstPageReads: 0,
       staleBranches: {},
       selectedRevisionsBranchId: null,
       selectedRevisionsRepositoryId: null,
@@ -123,6 +124,7 @@ describe("revisionsSlice", () => {
       committingRepositoryId: null,
       isSyncing: false,
       isLoadingMore: false,
+      pendingFirstPageReads: 0,
       staleBranches: {},
       selectedRevisionsBranchId: null,
       selectedRevisionsRepositoryId: null,
@@ -146,6 +148,7 @@ describe("revisionsSlice", () => {
       isCommitting: false,
       isSyncing: false,
       isLoadingMore: false,
+      pendingFirstPageReads: 0,
       staleBranches: {},
       selectedRevisionsBranchId: null,
       list: {
@@ -186,6 +189,7 @@ describe("revisionsSlice", () => {
       isCommitting: false,
       isSyncing: false,
       isLoadingMore: false,
+      pendingFirstPageReads: 0,
       staleBranches: {},
       selectedRevisionsBranchId: null,
       list: {

@@ -20,7 +20,7 @@ import { loreRevisionHistory } from "@renderer/state/actions/loreRevisionHistory
 import { useAppDispatch, useAppSelector } from "@renderer/state/hooks";
 import { anyRevisionFetchUnconfirmed } from "@renderer/state/middlewares/anyRevisionFetchUnconfirmed";
 import { revisionFetchOutcome } from "@renderer/state/middlewares/refreshRevisionsMiddleware";
-import { lastLoadedRepositoryCombinedBranchesSelector } from "@renderer/state/selectors/lastLoadedRepositoryCombinedBranches";
+import { branchNameByIdSelector } from "@renderer/state/selectors/branchNameByIdSelector";
 import { lastLoadedRepositoryRevisionsSelector } from "@renderer/state/selectors/lastLoadedRepositoryRevisionsSelector";
 import {
   lastLoadedRepositoryBranchIdSelector,
@@ -32,6 +32,7 @@ import {
 } from "@renderer/state/selectors/lastLoadedRepositorySelector";
 import { revisionsHistoryBranchPointUserSelector } from "@renderer/state/selectors/revisionsHistoryBranchPointUserSelector";
 import { revisionsHistorySelectedBranchIdSelector } from "@renderer/state/selectors/revisionsHistorySelectedBranchIdSelector";
+import { revisionsIsLoadingFirstPageSelector } from "@renderer/state/selectors/revisionsIsLoadingFirstPageSelector";
 import { revisionsIsLoadingMoreSelector } from "@renderer/state/selectors/revisionsIsLoadingMoreSelector";
 import {
   markBranchRevisionsStale,
@@ -120,8 +121,14 @@ export const RevisionsHistoryConnected = ({
     revisionsHistorySelectedBranchIdSelector
   );
   const revisions = useAppSelector(lastLoadedRepositoryRevisionsSelector);
-  const combinedBranches = useAppSelector(
-    lastLoadedRepositoryCombinedBranchesSelector
+  const oldestBranchId = revisions[revisions.length - 1]?.metadata.branch;
+  const branchPointBranchName = useAppSelector((state) =>
+    oldestBranchId && oldestBranchId !== selectedRevisionsBranchId
+      ? branchNameByIdSelector(state, oldestBranchId)
+      : undefined
+  );
+  const isLoadingFirstPage = useAppSelector(
+    revisionsIsLoadingFirstPageSelector
   );
   const branchPointUser = useAppSelector(
     revisionsHistoryBranchPointUserSelector
@@ -199,15 +206,6 @@ export const RevisionsHistoryConnected = ({
     }
     return conflicting;
   }, [revisions]);
-
-  // Branch id -> display name, for the "branched from" row's parent branch.
-  const branchNamesById = useMemo(() => {
-    const lookup: Record<string, string> = Object.create(null);
-    for (const branch of combinedBranches) {
-      if (branch.id) lookup[branch.id] = branch.name ?? "";
-    }
-    return lookup;
-  }, [combinedBranches]);
 
   useLayoutEffect(() => {
     // Mid-switch the selected branch is only the optimistic target and the
@@ -445,6 +443,15 @@ export const RevisionsHistoryConnected = ({
                 </Text>
               </div>
             )}
+            {isLoadingFirstPage &&
+              !isSwitchingBranch &&
+              revisions.length === 0 && (
+                <div role="status" css={switchingPlaceholderStyle}>
+                  <Text variant="listMD" color="secondary">
+                    {t("revisions.loading")}
+                  </Text>
+                </div>
+              )}
             {/* Withheld until the scroll container exists: Virtualizer binds
                 to scrollRef once on mount, so mounting it earlier attaches it
                 to nothing and the list stays permanently empty. */}
@@ -471,9 +478,6 @@ export const RevisionsHistoryConnected = ({
                     selectedRevisionsBranchId &&
                     item.metadata.branch !== selectedRevisionsBranchId
                   );
-                  const branchPointBranchName = isBranchPoint
-                    ? branchNamesById[item.metadata.branch]
-                    : undefined;
 
                   return (
                     <RevisionHistoryItem
@@ -488,7 +492,9 @@ export const RevisionsHistoryConnected = ({
                         conflictingRevisionNumbers.has(item.revisionNumber)
                       }
                       isBranchPoint={isBranchPoint}
-                      branchPointBranchName={branchPointBranchName}
+                      branchPointBranchName={
+                        isBranchPoint ? branchPointBranchName : undefined
+                      }
                       branchPointUser={
                         isBranchPoint ? branchPointUser : undefined
                       }

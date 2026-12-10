@@ -51,6 +51,9 @@ export interface IInitialStateType {
   committingRepositoryId?: string | null;
   isSyncing: boolean;
   isLoadingMore: boolean;
+  // In-flight first-page reads of the revisions page (any branch/side); the
+  // list shows a loading row while this is above zero and it has no rows yet.
+  pendingFirstPageReads: number;
 }
 
 export const initialState: IInitialStateType = {
@@ -62,6 +65,17 @@ export const initialState: IInitialStateType = {
   committingRepositoryId: null,
   isSyncing: false,
   isLoadingMore: false,
+  pendingFirstPageReads: 0,
+};
+
+const isFirstPageRead = (arg: { surface?: string; fromRevision?: string }) =>
+  arg.surface === "revisionsPage" && !arg.fromRevision;
+
+const settleFirstPageRead = (state: IInitialStateType) => {
+  state.pendingFirstPageReads = Math.max(
+    0,
+    (state.pendingFirstPageReads ?? 0) - 1
+  );
 };
 
 const revisionsSlice = createSlice({
@@ -225,16 +239,20 @@ const revisionsSlice = createSlice({
       if (action.meta.arg.showProgress) {
         state.isLoadingMore = true;
       }
+      if (isFirstPageRead(action.meta.arg))
+        state.pendingFirstPageReads = (state.pendingFirstPageReads ?? 0) + 1;
     });
     builder.addMatcher(loreRevisionHistory.fulfilled.match, (state, action) => {
       if (action.meta.arg.showProgress) {
         state.isLoadingMore = false;
       }
+      if (isFirstPageRead(action.meta.arg)) settleFirstPageRead(state);
     });
     builder.addMatcher(loreRevisionHistory.rejected.match, (state, action) => {
       if (action.meta.arg.showProgress) {
         state.isLoadingMore = false;
       }
+      if (isFirstPageRead(action.meta.arg)) settleFirstPageRead(state);
     });
   },
 });

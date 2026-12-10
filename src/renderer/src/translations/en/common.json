@@ -191,6 +191,7 @@
   "viewFilterTree.loadError": "Could not load this folder",
   "viewFilterTree.loadError.retry": "Retry",
 
+  "revisions.loading": "Loading revisions…",
   "revisions.switchingBranch": "Switching branch…",
   "revisions.header.revision": "Revision",
   "revisions.header.user": "User",
