@@ -170,6 +170,152 @@ describe("selectPersistableState", () => {
     expect(repo.lastFetchedBranchesIds).toEqual({ local: ["b1"], remote: [] });
   });
 
+  it("f26626-1: saves only each branch's immediate parent when it is saved, and every other field unchanged", () => {
+    const state = stateWithRepo({
+      repositoryPath: "/repo",
+      statusFiles: [],
+      ignoredPaths: [],
+    });
+    const entry = {
+      id: "b1",
+      name: "feature/x",
+      location: 0,
+      category: "feature",
+      latest: "rev-latest",
+      stack: [
+        { branch: "parent", revision: "rev-1" },
+        { branch: "grandparent", revision: "rev-2" },
+        { branch: "main", revision: "rev-3" },
+      ],
+      creator: "user-hash",
+      created: 1_728_900_000_000,
+      isCurrent: true,
+    };
+    state.branches.list = {
+      "repo-1": {
+        local: { b1: entry, parent: { id: "parent", name: "parent" } },
+        remote: { b1: { ...entry, location: 1 } },
+        isListingBranches: false,
+        hasCompletedBranchList: true,
+      },
+    } as unknown as RootState["branches"]["list"];
+
+    const persisted = selectPersistableState(state).branches.list["repo-1"];
+
+    const { stack: _stack, ...rest } = entry;
+    expect(persisted.local.b1).toEqual({
+      ...rest,
+      stack: [{ branch: "parent", revision: "rev-1" }],
+    });
+    expect(persisted.remote.b1).toEqual({
+      ...rest,
+      location: 1,
+      stack: [{ branch: "parent", revision: "rev-1" }],
+    });
+    expect(persisted.hasCompletedBranchList).toBe(true);
+    // The live slice keeps the whole chain.
+    expect(state.branches.list["repo-1"].local.b1.stack).toHaveLength(3);
+  });
+
+  it("f26626-1: saves an empty stack for an entry that has none", () => {
+    const state = stateWithRepo({
+      repositoryPath: "/repo",
+      statusFiles: [],
+      ignoredPaths: [],
+    });
+    state.branches.list = {
+      "repo-1": {
+        local: { b1: { id: "b1", name: "main" } },
+        remote: {},
+        isListingBranches: false,
+      },
+    } as unknown as RootState["branches"]["list"];
+
+    const persisted = selectPersistableState(state).branches.list["repo-1"];
+
+    expect(persisted.local.b1).toEqual({ id: "b1", name: "main", stack: [] });
+  });
+
+  const persistedStackOf = (
+    local: Record<string, unknown>,
+    remote: Record<string, unknown>,
+    loc: "local" | "remote",
+    id: string
+  ) => {
+    const state = stateWithRepo({
+      repositoryPath: "/repo",
+      statusFiles: [],
+      ignoredPaths: [],
+    });
+    state.branches.list = {
+      "repo-1": { local, remote, isListingBranches: false },
+    } as unknown as RootState["branches"]["list"];
+    return selectPersistableState(state).branches.list["repo-1"][loc][id].stack;
+  };
+
+  it("f26626-1: keeps the chain up to the nearest saved ancestor when the parent is not saved", () => {
+    // B is archived, so only main and C (stacked on B) are saved.
+    const stack = [
+      { branch: "B", revision: "rev-b" },
+      { branch: "main", revision: "rev-main" },
+    ];
+    const local = {
+      main: { id: "main", name: "main", stack: [] },
+      C: { id: "C", name: "C", stack },
+    };
+
+    expect(persistedStackOf(local, {}, "local", "C")).toEqual(stack);
+  });
+
+  it("f26626-1: stops at the nearest saved ancestor, dropping the ancestors above it", () => {
+    const stack = [
+      { branch: "B", revision: "rev-b" },
+      { branch: "main", revision: "rev-main" },
+      { branch: "root", revision: "rev-root" },
+    ];
+    const local = {
+      main: { id: "main", name: "main", stack: [] },
+      root: { id: "root", name: "root", stack: [] },
+      C: { id: "C", name: "C", stack },
+    };
+
+    expect(persistedStackOf(local, {}, "local", "C")).toEqual(
+      stack.slice(0, 2)
+    );
+  });
+
+  it("f26626-1: keeps the whole chain when no ancestor is saved", () => {
+    const stack = [
+      { branch: "B", revision: "rev-b" },
+      { branch: "main", revision: "rev-main" },
+    ];
+    const local = { C: { id: "C", name: "C", stack } };
+
+    expect(persistedStackOf(local, {}, "local", "C")).toEqual(stack);
+  });
+
+  it("f26626-1: counts a parent saved only in the other location as saved", () => {
+    const stack = [
+      { branch: "B", revision: "rev-b" },
+      { branch: "main", revision: "rev-main" },
+    ];
+    const savedRemotely = {
+      local: { C: { id: "C", name: "C", stack } },
+      remote: { B: { id: "B", name: "B", location: 1, stack: [] } },
+    };
+    const savedLocally = {
+      local: { B: { id: "B", name: "B", stack: [] } },
+      remote: { C: { id: "C", name: "C", location: 1, stack } },
+    };
+
+    expect(
+      persistedStackOf(savedRemotely.local, savedRemotely.remote, "local", "C")
+    ).toEqual([stack[0]]);
+    expect(
+      persistedStackOf(savedLocally.local, savedLocally.remote, "remote", "C")
+    ).toEqual([stack[0]]);
+  });
+
   it("never persists looked-up branches", () => {
     const state = stateWithRepo({
       repositoryPath: "/repo",

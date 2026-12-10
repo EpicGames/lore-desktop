@@ -4,6 +4,8 @@
 import { hashRepositoryPath } from "@renderer/utils/hashRepositoryPath";
 import { normalizeRepositoryPath } from "@renderer/utils/normalizeRepositoryPath";
 
+import { savedBranchIds, trimBranchStacks } from "./selectPersistableState";
+
 import type { SliceRepository } from "./slices/repositoriesSlice";
 import type { RootState } from "./store";
 
@@ -140,6 +142,18 @@ const dropPersistedRevisions = (state: MigrationState): MigrationState => {
   return state;
 };
 
+// Branch entries now save their chain only up to the nearest saved ancestor;
+// trim an older row's full chains before they are hydrated.
+const trimPersistedBranchStacks = (state: MigrationState): MigrationState => {
+  for (const repo of Object.values(state.branches?.list ?? {})) {
+    if (!repo) continue;
+    const savedIds = savedBranchIds(repo.local, repo.remote);
+    if (repo.local) repo.local = trimBranchStacks(repo.local, savedIds);
+    if (repo.remote) repo.remote = trimBranchStacks(repo.remote, savedIds);
+  }
+  return state;
+};
+
 // Ordered list. Versions must be monotonically increasing. Each migration
 // must be safe to run on already-migrated state (idempotent), since existing
 // installs upgrading to a versioned migration system will start at version 0
@@ -152,6 +166,7 @@ const migrations: Migration[] = [
   { version: 5, apply: dedupeNormalizedPath },
   { version: 6, apply: clearPersistedOrgNames },
   { version: 7, apply: dropPersistedRevisions },
+  { version: 8, apply: trimPersistedBranchStacks },
 ];
 
 export const LATEST_MIGRATION_VERSION =

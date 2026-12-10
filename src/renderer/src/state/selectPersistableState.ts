@@ -6,6 +6,44 @@
 
 import type { SliceRepository } from "./slices/repositoriesSlice";
 import type { RootState } from "./store";
+import type { LoreBranchListEntryEventData } from "@lore-vcs/sdk/types/events";
+
+export const savedBranchIds = (
+  ...lists: (Record<string, unknown> | undefined)[]
+): Record<string, true> => {
+  const ids: Record<string, true> = Object.create(null);
+  for (const list of lists) {
+    for (const id of Object.keys(list ?? {})) ids[id] = true;
+  }
+  return ids;
+};
+
+// Saves the chain only up to the nearest ancestor that is itself saved; the
+// live listing brings the full chain back. Restored entries reach plugins
+// before the first relist, so stopping at an archived or otherwise unsaved
+// parent would leave the branch with no ancestor until then.
+export const trimBranchStacks = (
+  entries: Record<string, LoreBranchListEntryEventData>,
+  savedIds: Record<string, true>
+): Record<string, LoreBranchListEntryEventData> =>
+  Object.fromEntries(
+    Object.entries(entries).map(([id, entry]) => {
+      if (!Array.isArray(entry.stack)) return [id, { ...entry, stack: [] }];
+      const nearestSaved = entry.stack.findIndex(
+        (point) => point.branch in savedIds
+      );
+      return [
+        id,
+        {
+          ...entry,
+          stack:
+            nearestSaved === -1
+              ? entry.stack
+              : entry.stack.slice(0, nearestSaved + 1),
+        },
+      ];
+    })
+  );
 
 export const selectPersistableState = (state: RootState) => ({
   global: {
@@ -31,7 +69,15 @@ export const selectPersistableState = (state: RootState) => ({
           savedRemoteListIsBaseline: _baseline,
           ...coreRepo
         } = repo;
-        return [id, coreRepo];
+        const savedIds = savedBranchIds(coreRepo.local, coreRepo.remote);
+        return [
+          id,
+          {
+            ...coreRepo,
+            local: trimBranchStacks(coreRepo.local, savedIds),
+            remote: trimBranchStacks(coreRepo.remote, savedIds),
+          },
+        ];
       })
     ),
   },

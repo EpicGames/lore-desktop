@@ -189,6 +189,83 @@ describe("runMigrations", () => {
     expect(migrated.repositories?.list?.[HASH_A]?.repositoryPath).toBe(PATH_A);
   });
 
+  it("f26626-3: v8 trims every saved branch's chain to its nearest saved ancestor, and a second run is a no-op", () => {
+    const chain = [
+      { branch: "parent", revision: "rev-1" },
+      { branch: "grandparent", revision: "rev-2" },
+      { branch: "main", revision: "rev-3" },
+    ];
+    const parent = { id: "parent", name: "parent", stack: [] };
+    const grandparent = { id: "grandparent", name: "grandparent", stack: [] };
+    const state = {
+      branches: {
+        list: {
+          "repo-1": {
+            local: {
+              b1: { id: "b1", name: "feature/x", stack: chain },
+              parent,
+            },
+            remote: {
+              b1: { id: "b1", name: "feature/x", stack: chain },
+              b2: { id: "b2", name: "no-stack" },
+            },
+            isListingBranches: false,
+            hasCompletedBranchList: true,
+          },
+          // parent is archived here, so the chain runs on to grandparent.
+          "repo-2": {
+            local: {
+              b1: { id: "b1", name: "feature/x", stack: chain },
+              grandparent,
+            },
+            remote: {},
+            isListingBranches: false,
+          },
+          // No ancestor is saved: the whole chain stays.
+          "repo-3": {
+            local: { b1: { id: "b1", name: "feature/x", stack: chain } },
+            remote: {},
+            isListingBranches: false,
+          },
+        },
+      },
+    } as unknown as MigrationState;
+
+    // fromVersion=7 means only v8 runs
+    const { state: once } = runMigrations(state, 7);
+    const expected = {
+      "repo-1": {
+        local: {
+          b1: { id: "b1", name: "feature/x", stack: [chain[0]] },
+          parent,
+        },
+        remote: {
+          b1: { id: "b1", name: "feature/x", stack: [chain[0]] },
+          b2: { id: "b2", name: "no-stack", stack: [] },
+        },
+        isListingBranches: false,
+        hasCompletedBranchList: true,
+      },
+      "repo-2": {
+        local: {
+          b1: { id: "b1", name: "feature/x", stack: chain.slice(0, 2) },
+          grandparent,
+        },
+        remote: {},
+        isListingBranches: false,
+      },
+      "repo-3": {
+        local: { b1: { id: "b1", name: "feature/x", stack: chain } },
+        remote: {},
+        isListingBranches: false,
+      },
+    };
+    expect(once.branches?.list).toEqual(expected);
+
+    const { state: twice } = runMigrations(structuredClone(once), 7);
+    expect(twice).toEqual(once);
+  });
+
   it("skips already-applied migrations when fromVersion is set", () => {
     const state: MigrationState = {
       repositories: {
