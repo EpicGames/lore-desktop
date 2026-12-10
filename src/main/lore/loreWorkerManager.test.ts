@@ -798,6 +798,54 @@ describe("cancel", () => {
     });
   });
 
+  // A graceful cancel leaves the native read holding the repository lock, so a
+  // branch switch queued behind it would hang.
+  it("kills the shared worker when its only command is a cancelled status read", async () => {
+    const p = runInWorker(countArgs(), vi.fn());
+    const child = getChildren()[0];
+    cancel("cmd-1");
+    expect(child.kill).toHaveBeenCalledTimes(1);
+    child.emit("exit", 1);
+    await expect(p).resolves.toMatchObject({ status: 1, cancelled: true });
+
+    runInWorker(countArgs({ commandId: "cmd-2" }), vi.fn());
+    expect(getChildren()).toHaveLength(2);
+  });
+
+  it("spares the shared worker while another command on it is still wanted", () => {
+    runInWorker(countArgs(), vi.fn());
+    runInWorker(listArgs({ commandId: "other" }), vi.fn());
+    cancel("cmd-1");
+    expect(getChildren()[0].kill).not.toHaveBeenCalled();
+  });
+
+  it("kills the shared worker when a status read is cancelled first and its sibling second", async () => {
+    const p1 = runInWorker(countArgs({ commandId: "s1" }), vi.fn());
+    const p2 = runInWorker(listArgs({ commandId: "other" }), vi.fn());
+    const child = getChildren()[0];
+
+    cancel("s1");
+    expect(child.kill).not.toHaveBeenCalled();
+    cancel("other");
+    expect(child.kill).toHaveBeenCalledTimes(1);
+
+    child.emit("exit", 1);
+    await expect(p1).resolves.toMatchObject({ status: 1, cancelled: true });
+    await expect(p2).resolves.toMatchObject({ status: 1, cancelled: true });
+  });
+
+  it("kills the shared worker once a sibling finishes after a status read was cancelled", async () => {
+    runInWorker(countArgs({ commandId: "s1" }), vi.fn());
+    const p2 = runInWorker(listArgs({ commandId: "other" }), vi.fn());
+    const child = getChildren()[0];
+
+    cancel("s1");
+    expect(child.kill).not.toHaveBeenCalled();
+    child.emit("message", { type: "result", commandId: "other", status: 0 });
+    await expect(p2).resolves.toEqual({ status: 0, errorMessage: undefined });
+    expect(child.kill).toHaveBeenCalledTimes(1);
+  });
+
   it("is a no-op for an unknown command", () => {
     runInWorker(listArgs(), vi.fn());
     cancel("does-not-exist");

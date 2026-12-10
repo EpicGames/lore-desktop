@@ -5,10 +5,7 @@ import { createAsyncThunk } from "@reduxjs/toolkit";
 import { replaceActiveOperation } from "@renderer/observability/activeOperations";
 import { fromOperationRef } from "@renderer/observability/operationRefs";
 import { awaitLoreInvoke } from "@renderer/utils/awaitLoreInvoke";
-import {
-  cancelReads,
-  isSameRepositoryPath,
-} from "@renderer/utils/loreReadCancellation";
+import { cancelReadsForBranchSwitch } from "@renderer/utils/cancelReadsForBranchSwitch";
 import { nextSyncProgress } from "@renderer/utils/syncProgress";
 import { ulid } from "ulid";
 
@@ -60,12 +57,10 @@ export const loreBranchSwitch = createAsyncThunk<
       );
     }
 
-    // Switching branches supersedes this repository's in-flight revision
-    // reads — they'd keep streaming the old branch's history into a bucket the
-    // user is leaving while holding queue keys the new branch's reads need.
-    cancelReads("revisionHistory", (read) =>
-      isSameRepositoryPath(read.repositoryPath, repositoryPath)
-    );
+    // Switching branches supersedes this repository's in-flight reads and
+    // scans: they'd keep streaming the old branch into state the user is
+    // leaving while holding queue keys and the repository lock the switch needs.
+    cancelReadsForBranchSwitch(getState().repositories.list, repositoryPath);
 
     // branchSwitch acquires the remote resolving the target; skip it offline for local-only repos.
     const isLocalOnly = repositoryIsLocalOnlySelector(

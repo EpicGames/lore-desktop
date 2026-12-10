@@ -83,6 +83,10 @@ const retiring = new Set<Electron.UtilityProcess>();
 // pending, ownerWorker and cancelRequested for it — this marker is the only
 // surviving record that the process was ever cancelled.
 const tainted = new Set<Electron.UtilityProcess>();
+// Status reads on the shared worker. A graceful cancel leaves the native read
+// holding the repository lock, which stalls the write queued behind it (a
+// branch switch), so these cancels kill the worker when nothing else is wanted.
+const statusCommands = new Set<string>();
 // Workers a kill has been issued for, until their exit handler fires. treeKill
 // is best-effort (taskkill is async and a failed exit is unobserved), so
 // shutdown must still be able to await and re-kill them.
@@ -117,17 +121,20 @@ function reapIfRetired(child: Electron.UtilityProcess): void {
   killDetached(child);
 }
 
-// The sibling that spared a cancelled revisionHistory worker has now finished,
-// so nothing is left to protect the walks the cancel could not stop. Only a
-// worker that took a cancel qualifies — allCancelled is vacuously true of an
-// untouched idle one, and killing that would destroy reuse.
+// The sibling that spared a cancelled revisionHistory or shared-status worker
+// has now finished, so nothing is left to protect the reads the cancel could
+// not stop. Only a worker that took such a cancel qualifies — allCancelled is
+// vacuously true of an untouched idle one, and killing that would destroy reuse.
 function reapIfTaintedAndCancelled(child: Electron.UtilityProcess): void {
-  if (revisionHistoryWorker !== child) return;
   if (!tainted.has(child) || !allCancelled(child)) return;
+  if (revisionHistoryWorker === child) {
+    revisionHistoryWorker = undefined;
+  } else if (sharedWorker === child) {
+    sharedWorker = undefined;
+  } else {
+    return;
+  }
   tainted.delete(child);
-  // Clearing the handle before the kill is what makes the next invoke fork a
-  // replacement instead of posting to a dying process.
-  revisionHistoryWorker = undefined;
   killDetached(child);
 }
 
@@ -174,6 +181,7 @@ function createWorker(dedicated: boolean): Electron.UtilityProcess {
     } else if (msg.type === "result") {
       delete pending[msg.commandId];
       delete ownerWorker[msg.commandId];
+      statusCommands.delete(msg.commandId);
       // Either side may have observed the cancel first: the worker flags a
       // broken stream, the manager flags the request itself. The delete must
       // run unconditionally (not short-circuited behind msg.cancelled) or the
@@ -214,6 +222,7 @@ function createWorker(dedicated: boolean): Electron.UtilityProcess {
     for (const [commandId, owner] of Object.entries(ownerWorker)) {
       if (owner !== child) continue;
       delete ownerWorker[commandId];
+      statusCommands.delete(commandId);
       const p = pending[commandId];
       if (!p) continue;
       delete pending[commandId];
@@ -301,6 +310,9 @@ export function runInWorker(
     clearIdleTimer(child);
     pending[args.commandId] = { resolve, onEvent };
     ownerWorker[args.commandId] = child;
+    if (args.loreLibCall === "repositoryStatus") {
+      statusCommands.add(args.commandId);
+    }
     child.postMessage({ type: "invoke", args, correlationId } as WorkerInbound);
   });
 }
@@ -345,6 +357,23 @@ export function cancel(commandId: string): void {
     // A retired one has nothing left to protect once its last command is
     // cancelled, and its late result may never arrive to trigger the reap.
     reapIfRetired(owner);
+    const hasCancelledStatus =
+      statusCommands.has(commandId) ||
+      tainted.has(owner) ||
+      ownedCommands(owner).some(
+        (id) => statusCommands.has(id) && cancelRequested.has(id)
+      );
+    // Clearing the handle first makes the next invoke fork a replacement.
+    if (hasCancelledStatus && !terminating.has(owner)) {
+      if (allCancelled(owner)) {
+        if (sharedWorker === owner) sharedWorker = undefined;
+        retiring.delete(owner);
+        tainted.delete(owner);
+        killDetached(owner);
+      } else if (owner === sharedWorker) {
+        tainted.add(owner);
+      }
+    }
   }
 }
 

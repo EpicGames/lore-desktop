@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { loreBranchSwitch } from "./loreBranchSwitch";
 import { subscribeToCommand } from "../../utils/loreEventDispatcher";
+import { registerCancellableRead } from "../../utils/loreReadCancellation";
 import { setBackgroundProcessProgress } from "../slices/backgroundProcessesSlice";
 
 import type { LoreEventHandler } from "../../utils/loreEventDispatcher";
@@ -177,5 +178,92 @@ describe("loreBranchSwitch", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  describe("stale background work", () => {
+    const scanningState = (): RootState =>
+      ({
+        repositories: {
+          list: {
+            repo: { repositoryPath: "/repo", scanCommandId: "scan-1" },
+          },
+        },
+      }) as unknown as RootState;
+
+    it("cancels this repository's in-flight status reads and scan before invoking", async () => {
+      const abortStatus = vi.fn();
+      registerCancellableRead("repositoryStatus", {
+        abort: abortStatus,
+        repositoryPath: "/repo",
+        queueKey: "k",
+      });
+      const loreCancel = vi.fn();
+      window.api = {
+        loreInvoke: mockLoreInvoke,
+        loreCancel,
+      } as unknown as typeof window.api;
+      mockLoreInvoke.mockReturnValue(new Promise(() => {}));
+
+      const action = loreBranchSwitch({
+        repositoryPath: "/repo",
+        branch: "b",
+        repositoryId: "repo-1",
+      })(vi.fn(), scanningState, undefined);
+
+      expect(abortStatus).toHaveBeenCalledTimes(1);
+      expect(loreCancel).toHaveBeenCalledWith("scan-1");
+      expect(mockLoreInvoke).toHaveBeenCalledTimes(1);
+
+      emit(makeEvent(LoreEventTag.COMPLETE, { status: 0 }));
+      await action;
+    });
+
+    it("never starts a scan or status read of its own", async () => {
+      const dispatch = vi.fn();
+      mockLoreInvoke.mockReturnValue(new Promise(() => {}));
+      const action = loreBranchSwitch({
+        repositoryPath: "/repo",
+        branch: "b",
+        repositoryId: "repo-1",
+      })(dispatch, makeState, undefined);
+      emit(makeEvent(LoreEventTag.COMPLETE, { status: 0 }));
+      await action;
+
+      const calls = mockLoreInvoke.mock.calls.map(([args]) => args.loreLibCall);
+      expect(calls).toEqual(["branchSwitch"]);
+    });
+
+    it("completes two consecutive switches, cancelling the refresh the first left running", async () => {
+      window.api = {
+        loreInvoke: mockLoreInvoke,
+        loreCancel: vi.fn(),
+      } as unknown as typeof window.api;
+      mockLoreInvoke.mockReturnValue(new Promise(() => {}));
+
+      const run = async (branch: string) => {
+        const action = loreBranchSwitch({
+          repositoryPath: "/repo",
+          branch,
+          repositoryId: "repo-1",
+        })(vi.fn(), makeState, undefined);
+        emit(makeEvent(LoreEventTag.COMPLETE, { status: 0 }));
+        return action;
+      };
+
+      const first = await run("one");
+      expect(loreBranchSwitch.fulfilled.match(first)).toBe(true);
+
+      // The post-switch checkDirty refresh the first switch triggered.
+      const abortRefresh = vi.fn();
+      registerCancellableRead("repositoryStatus", {
+        abort: abortRefresh,
+        repositoryPath: "/repo",
+        queueKey: "k",
+      });
+
+      const second = await run("two");
+      expect(loreBranchSwitch.fulfilled.match(second)).toBe(true);
+      expect(abortRefresh).toHaveBeenCalledTimes(1);
+    });
   });
 });
