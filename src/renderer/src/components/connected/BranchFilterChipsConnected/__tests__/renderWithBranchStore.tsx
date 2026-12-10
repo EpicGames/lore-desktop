@@ -59,6 +59,8 @@ interface IRenderOptions {
   // Defaults to true while remoteStatus.listing is set.
   remoteStream?: boolean;
   remote?: Record<string, LoreBranchListEntryEventData>;
+  // Defaults to two local branches; pass `{}` to start with an empty list.
+  local?: Record<string, LoreBranchListEntryEventData>;
 }
 
 export const renderWithBranchStore = (
@@ -69,6 +71,10 @@ export const renderWithBranchStore = (
     remoteStatus,
     remoteStream = !!remoteStatus?.listing,
     remote = {},
+    local = {
+      "branch-main": testBranch("branch-main", "main"),
+      "branch-dev": testBranch("branch-dev", "dev"),
+    },
   }: IRenderOptions = {}
 ) => {
   repoCounter += 1;
@@ -97,10 +103,7 @@ export const renderWithBranchStore = (
         ...branchesInitialState,
         list: {
           [repositoryId]: {
-            local: {
-              "branch-main": testBranch("branch-main", "main"),
-              "branch-dev": testBranch("branch-dev", "dev"),
-            },
+            local,
             remote,
             isListingBranches: false,
             hasCompletedBranchList: true,

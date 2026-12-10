@@ -69,6 +69,10 @@ const branchesListGridStyle: CssProps = {
   alignItems: "center",
   overflow: "hidden",
 };
+const branchesLoadingStyle: CssProps = {
+  padding: spacing(4, 2),
+  textAlign: "center",
+};
 const branchHeaderCellStyle: CssProps = {
   padding: spacing(1, 2),
 };
@@ -146,6 +150,7 @@ export const BranchesListConnected = ({
       landedOperation ? () => setRowsRenderedFor(landedOperation) : undefined,
     [landedOperation]
   );
+  const [isRefreshing, setIsRefreshing] = useState(false);
   const resultLanded = !!listOperation && landedOperation === listOperation;
   useFirstVisible(
     listOperation,
@@ -157,6 +162,8 @@ export const BranchesListConnected = ({
 
     const operation = openOperation("branchesList", "user");
     setListOperation(operation);
+    setIsRefreshing(true);
+    let superseded = false;
     void Promise.resolve(
       dispatchBranchListRefresh(
         dispatch,
@@ -166,6 +173,7 @@ export const BranchesListConnected = ({
       )
     ).then(
       (finals) => {
+        if (!superseded) setIsRefreshing(false);
         const outcome = branchListRefreshOutcome(finals);
         if (outcome !== "ok") {
           operation.settle(outcome);
@@ -174,8 +182,14 @@ export const BranchesListConnected = ({
         setLandedOperation(operation);
         operation.settleWhenVisible("ok");
       },
-      () => operation.settle("error")
+      () => {
+        if (!superseded) setIsRefreshing(false);
+        operation.settle("error");
+      }
     );
+    return () => {
+      superseded = true;
+    };
   }, [dispatch, repositoryId, repositoryPath]);
 
   useEffect(() => {
@@ -259,6 +273,13 @@ export const BranchesListConnected = ({
       </div>
       <div css={branchesListGridStyle}>
         <div css={branchContentWrapperStyle}>
+          {isRefreshing && branches.length === 0 && (
+            <div role="status" css={branchesLoadingStyle}>
+              <Text variant="listMD" color="secondary">
+                {t("branches.loading")}
+              </Text>
+            </div>
+          )}
           <RowCommitContext.Provider value={onRowCommit}>
             <Virtualizer
               scrollRef={scrollRef}

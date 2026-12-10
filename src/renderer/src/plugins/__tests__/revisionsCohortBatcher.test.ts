@@ -16,7 +16,6 @@ import revisionsReducer, {
   loreRevisionHistoryEntries,
 } from "../../state/slices/revisionsSlice";
 import usersReducer from "../../state/slices/usersSlice";
-import { MAX_BACKGROUND_PER_SCOPE } from "../../utils/loreQueue";
 import {
   __resetReadScopesForTests,
   closeReadScope,
@@ -70,7 +69,7 @@ vi.mock("../../state/actions/loreRevisionHistory", async () => {
 });
 
 // Import the batcher AFTER mocks are installed.
-const { createRevisionsCohortBatcher } =
+const { HISTORY_WALK_CONCURRENCY, createRevisionsCohortBatcher } =
   await import("../domains/revisionsCohortBatcher");
 
 // ---------------------------------------------------------------------------
@@ -771,7 +770,7 @@ describe("revisionsCohortBatcher — abort forwarding to the thunk", () => {
 });
 
 describe("revisionsCohortBatcher — bounded dispatch", () => {
-  const BRANCHES = MAX_BACKGROUND_PER_SCOPE * 8;
+  const BRANCHES = HISTORY_WALK_CONCURRENCY * 8;
   const ids = Array.from({ length: BRANCHES }, (_, i) => `b${i}`);
 
   // Branch Explorer asks for every branch at once; each dispatched thunk costs
@@ -787,14 +786,14 @@ describe("revisionsCohortBatcher — bounded dispatch", () => {
     );
     await afterDispatch();
 
-    expect(revisionHistorySpy).toHaveBeenCalledTimes(MAX_BACKGROUND_PER_SCOPE);
+    expect(revisionHistorySpy).toHaveBeenCalledTimes(HISTORY_WALK_CONCURRENCY);
     for (const c of controllers) c.abort();
     const settled = await Promise.allSettled(requests);
     await afterDispatch();
 
     expect(settled.every((r) => r.status === "rejected")).toBe(true);
-    expect(revisionHistorySpy).toHaveBeenCalledTimes(MAX_BACKGROUND_PER_SCOPE);
-    expect(actions).toBeLessThanOrEqual(2 * MAX_BACKGROUND_PER_SCOPE);
+    expect(revisionHistorySpy).toHaveBeenCalledTimes(HISTORY_WALK_CONCURRENCY);
+    expect(actions).toBeLessThanOrEqual(2 * HISTORY_WALK_CONCURRENCY);
   });
 
   it("starts a waiting branch as soon as a slot frees, and resolves every branch", async () => {
@@ -807,12 +806,89 @@ describe("revisionsCohortBatcher — bounded dispatch", () => {
     batcher = createRevisionsCohortBatcher(makeDeps(store));
     const requests = ids.map((id) => batcher.request(id, { length: 100 }));
     await afterDispatch();
-    expect(revisionHistorySpy).toHaveBeenCalledTimes(MAX_BACKGROUND_PER_SCOPE);
+    expect(revisionHistorySpy).toHaveBeenCalledTimes(HISTORY_WALK_CONCURRENCY);
 
     release();
     const results = await Promise.all(requests);
     expect(results.map((r) => r.branchId)).toEqual(ids);
     expect(revisionHistorySpy).toHaveBeenCalledTimes(BRANCHES);
+  });
+});
+
+describe("revisionsCohortBatcher — concurrency cap and priority", () => {
+  it("caps in-flight walks at a small bound for thousands of branches", () => {
+    expect(HISTORY_WALK_CONCURRENCY).toBeGreaterThanOrEqual(4);
+    expect(HISTORY_WALK_CONCURRENCY).toBeLessThanOrEqual(6);
+  });
+
+  it("never exceeds the cap with 2000 branches in one cohort", async () => {
+    let inFlight = 0;
+    let peak = 0;
+    revisionHistoryImpl.mockImplementation(async () => {
+      inFlight++;
+      peak = Math.max(peak, inFlight);
+      await Promise.resolve();
+      inFlight--;
+      return { stoppedAtCache: false };
+    });
+    batcher = createRevisionsCohortBatcher(makeDeps(store));
+    const ids = Array.from({ length: 2000 }, (_, i) => `b${i}`);
+    await Promise.all(ids.map((id) => batcher.request(id, { length: 25 })));
+
+    expect(revisionHistorySpy).toHaveBeenCalledTimes(2000);
+    expect(peak).toBeLessThanOrEqual(HISTORY_WALK_CONCURRENCY);
+  });
+
+  it("caps in-flight walks globally across concurrent mixed-option cohorts", async () => {
+    let inFlight = 0;
+    let peak = 0;
+    revisionHistorySpy.mockImplementation(async () => {
+      inFlight++;
+      if (inFlight > peak) peak = inFlight;
+      await Promise.resolve();
+      inFlight--;
+      return { stoppedAtCache: false };
+    });
+    batcher = createRevisionsCohortBatcher(makeDeps(store));
+    const requests = [
+      ...Array.from({ length: 20 }, (_, i) =>
+        batcher.request(`a${i}`, { length: 25 })
+      ),
+      ...Array.from({ length: 20 }, (_, i) =>
+        batcher.request(`b${i}`, { length: 50 })
+      ),
+      ...Array.from({ length: 20 }, (_, i) =>
+        batcher.request(`c${i}`, { length: 25, onlyBranch: true })
+      ),
+    ];
+    await Promise.all(requests);
+
+    expect(revisionHistorySpy).toHaveBeenCalledTimes(60);
+    expect(peak).toBeLessThanOrEqual(HISTORY_WALK_CONCURRENCY);
+  });
+
+  it("starts the selected branch first even when requested last", async () => {
+    holdFetchInFlight();
+    const deps = makeDeps(store);
+    const state = store.getState();
+    batcher = createRevisionsCohortBatcher({
+      ...deps,
+      getState: () =>
+        ({
+          ...state,
+          branches: { ...state.branches, selectedBranchId: "current" },
+        }) as ReturnType<typeof store.getState>,
+    });
+    const ids = [...Array.from({ length: 20 }, (_, i) => `b${i}`), "current"];
+    for (const id of ids)
+      void batcher.request(id, { length: 25 }).catch(() => {});
+    await afterDispatch();
+
+    const firstArgs = revisionHistorySpy.mock.calls[0][0] as {
+      branchKey: string;
+    };
+    expect(firstArgs.branchKey).toBe("current");
+    expect(revisionHistorySpy).toHaveBeenCalledTimes(HISTORY_WALK_CONCURRENCY);
   });
 });
 

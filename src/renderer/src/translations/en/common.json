@@ -223,6 +223,7 @@
   "branches.archived": "Archived",
   "branches.remoteStale": "Couldn't refresh remote branches.",
   "branches.retry": "Retry",
+  "branches.loading": "Loading branches…",
   "branches.restore": "Restore",
   "branches.header.branch": "Branch",
   "branches.header.user": "Created by",

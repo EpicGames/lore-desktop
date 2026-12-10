@@ -19,12 +19,15 @@ import {
   loreRevisionHistory,
 } from "@renderer/state/actions/loreRevisionHistory";
 import { selectRevisionsForBranch } from "@renderer/state/selectors/lastLoadedRepositoryRevisionsSelector";
-import { MAX_BACKGROUND_PER_SCOPE } from "@renderer/utils/loreQueue";
 import { isReadScopeOpen } from "@renderer/utils/loreReadCancellation";
 import { getErrorMessage } from "@shared/loreErrors";
 
 import type { Revision } from "@lore-vcs/desktop-plugins-sdk";
 import type { AppDispatch, RootState } from "@renderer/state/store";
+
+// Each walk streams entries into Redux; more than a handful in flight
+// saturates the worker, IPC bridge and dispatch queue on 10k+ branch repos.
+export const HISTORY_WALK_CONCURRENCY = 6;
 
 // ---------------------------------------------------------------------------
 // Types
@@ -133,6 +136,28 @@ export function createRevisionsCohortBatcher(
   let pending: PendingRequest[] = [];
   let flushScheduled = false;
   let disposed = false;
+  let activeWalks = 0;
+  const walkQueue: Array<() => void> = [];
+
+  function runWithWalkSlot<T>(task: () => Promise<T>): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      const start = (): void => {
+        activeWalks += 1;
+        task()
+          .then(resolve, reject)
+          .finally(() => {
+            activeWalks -= 1;
+            const next = walkQueue.shift();
+            if (next) next();
+          });
+      };
+      if (activeWalks < HISTORY_WALK_CONCURRENCY) {
+        start();
+      } else {
+        walkQueue.push(start);
+      }
+    });
+  }
 
   function scheduleFlush(): void {
     if (flushScheduled || disposed) return;
@@ -368,7 +393,15 @@ export function createRevisionsCohortBatcher(
           continue;
         }
         try {
-          await runBranch(branchId);
+          await runWithWalkSlot(() => {
+            if (branchReqs.every((r) => r.signal?.aborted)) {
+              for (const req of branchReqs) {
+                req.reject(new DOMException("Aborted", "AbortError"));
+              }
+              return Promise.resolve();
+            }
+            return runBranch(branchId);
+          });
         } catch (err) {
           // A throw must not stop the worker, or every branch behind it hangs.
           for (const req of branchReqs) req.reject(err);
@@ -377,7 +410,7 @@ export function createRevisionsCohortBatcher(
     };
     await Promise.all(
       Array.from(
-        { length: Math.min(MAX_BACKGROUND_PER_SCOPE, order.length) },
+        { length: Math.min(HISTORY_WALK_CONCURRENCY, order.length) },
         worker
       )
     );

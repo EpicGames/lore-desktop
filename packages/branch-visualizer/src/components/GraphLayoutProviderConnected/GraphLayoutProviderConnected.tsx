@@ -56,6 +56,14 @@ export const GraphLayoutProviderConnected = ({
   const currentRevisionId = useAppSelector(
     (state: RootState) => state.revisionsSlice.currentRevision
   );
+  const repositoryId = useAppSelector(
+    (state: RootState) => state.revisionsSlice.repositoryId
+  );
+  const filters = useAppSelector((state: RootState) => state.filtersSlice);
+  const layoutSourceKey = useMemo(
+    () => ({ repositoryId, filters }),
+    [repositoryId, filters]
+  );
 
   const effectiveSyncedBranchId = useMemo(
     () =>
@@ -76,7 +84,8 @@ export const GraphLayoutProviderConnected = ({
     effectiveSyncedBranchId,
     currentRevisionId,
     reuseLanes,
-    layoutAnchorNodeId
+    layoutAnchorNodeId,
+    layoutSourceKey
   );
 
   return (
