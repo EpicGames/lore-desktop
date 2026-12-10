@@ -88,6 +88,7 @@ vi.mock("fs", async (importOriginal) => {
 let dir: string;
 let outsideDir: string;
 let plainOnlyDir: string;
+let swapDir: string;
 
 beforeAll(() => {
   dir = mkdtempSync(join(tmpdir(), "rdt-"));
@@ -139,6 +140,17 @@ beforeAll(() => {
   // symlink is the kind of entry that still gets one.
   symlinkSync(join(dir, "z-file.txt"), join(dir, "broken-link"), "file");
 
+  // Entries a listing reports as folders but that are symlinks on disk, as
+  // after a swap between readdir and recursion.
+  swapDir = mkdtempSync(join(tmpdir(), "rdt-swap-"));
+  mkdirSync(join(swapDir, "inside"));
+  writeFileSync(join(swapDir, "inside", "i.txt"), "i");
+  symlinkSync(outsideDir, join(swapDir, "swapped-out"), "dir");
+  symlinkSync(join(swapDir, "inside"), join(swapDir, "swapped-in"), "dir");
+  mkdirSync(join(swapDir, "real"));
+  writeFileSync(join(swapDir, "real", "r.txt"), "r");
+  writeFileSync(join(swapDir, "now-file"), "f");
+
   // Only plain files and folders, for counting lstat calls.
   plainOnlyDir = mkdtempSync(join(tmpdir(), "rdt-plain-"));
   mkdirSync(join(plainOnlyDir, "src"));
@@ -152,6 +164,7 @@ afterAll(() => {
   rmSync(dir, { recursive: true, force: true });
   rmSync(outsideDir, { recursive: true, force: true });
   rmSync(plainOnlyDir, { recursive: true, force: true });
+  rmSync(swapDir, { recursive: true, force: true });
 });
 
 afterEach(() => {
@@ -323,7 +336,7 @@ describe("readDirTree", () => {
 });
 
 describe("readDirTree entry types", () => {
-  it("f26625-1: types plain files and folders from the listing, with no lstat per entry", async () => {
+  it("f26625-1: types plain files and folders from the listing, re-checking only folders", async () => {
     const nodes = await readDirTree(plainOnlyDir, 2, plainOnlyDir);
 
     expect(nodes.map((n) => [n.name, n.type])).toEqual([
@@ -334,13 +347,13 @@ describe("readDirTree entry types", () => {
       ["deep", "directory"],
       ["b.txt", "file"],
     ]);
-    expect(entryLstatPaths()).toEqual([]);
+    expect(entryLstatPaths().map((p) => basename(p))).toEqual(["src", "deep"]);
     expect(vi.mocked(readdir)).toHaveBeenCalledWith(plainOnlyDir, {
       withFileTypes: true,
     });
   });
 
-  it("f26625-1: still lstats a symlink, and only the symlink", async () => {
+  it("f26625-1: lstats symlinks and folders, never plain files", async () => {
     await readDirTree(dir, 0, dir);
 
     expect(
@@ -353,8 +366,12 @@ describe("readDirTree entry types", () => {
       "escape-link",
       "file-link",
       "meta-link",
+      "nested",
+      "nested-legacy",
       "nested-link",
+      "plain",
       "plain-link",
+      "with-git",
     ]);
   });
 
@@ -387,6 +404,43 @@ describe("readDirTree entry types", () => {
     });
     expect(byName.vanished.type).toBe("other");
     expect(byName.vanished.error).toMatch(/ENOENT/);
+  });
+
+  it("re-checks a listed folder and never follows one swapped for a symlink", async () => {
+    vi.mocked(readdir).mockResolvedValueOnce([
+      fakeDirent("swapped-out", "directory"),
+      fakeDirent("swapped-in", "directory"),
+      fakeDirent("real", "directory"),
+      fakeDirent("now-file", "directory"),
+      fakeDirent("gone", "directory"),
+    ] as never);
+
+    const nodes = await readDirTree(swapDir, 2, swapDir);
+    const byName = Object.fromEntries(nodes.map((n) => [n.name, n]));
+
+    expect(byName["swapped-out"].type).toBe("symlink");
+    expect(byName["swapped-out"].symlinkTargetType).toBe("other");
+    expect(byName["swapped-out"].symlinkTarget).toBeUndefined();
+    expect(byName["swapped-out"].children).toBeUndefined();
+
+    expect(byName["swapped-in"]).toMatchObject({
+      type: "symlink",
+      symlinkTarget: "inside",
+      symlinkTargetType: "directory",
+    });
+    expect(byName["swapped-in"].children?.map((c) => c.name)).toEqual([
+      "i.txt",
+    ]);
+
+    expect(byName.real.type).toBe("directory");
+    expect(byName.real.children?.map((c) => c.name)).toEqual(["r.txt"]);
+
+    expect(byName["now-file"].type).toBe("file");
+    expect(byName["now-file"].children).toBeUndefined();
+
+    expect(byName.gone.type).toBe("other");
+    expect(byName.gone.error).toMatch(/ENOENT/);
+    expect(byName.gone.children).toBeUndefined();
   });
 
   it("f26625-2: keeps a per-entry error node when the typed listing fails on one entry", async () => {

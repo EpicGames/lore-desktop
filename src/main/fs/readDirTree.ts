@@ -70,6 +70,77 @@ async function entryType(
         : "other";
 }
 
+async function resolveSymlinkNode(
+  node: FsNode,
+  full: string,
+  maxDepth: number,
+  repositoryPath: string,
+  realRoot: string | null
+): Promise<void> {
+  try {
+    // Fail closed: null root (unresolvable) counts as escaping.
+    const realTarget = await realpathWithVfsFallback(full);
+    // Reconciled, not the raw pair: hasMetadataSegment's relative-path
+    // check needs consistent forms too, not just the escape check below
+    // (see reconcileRealPaths).
+    const reconciled =
+      realRoot === null
+        ? null
+        : await reconcileRealPaths(repositoryPath, realRoot, full, realTarget);
+    // A link into metadata is treated like an escape: no target, no
+    // listing of its contents.
+    const escapesRepo =
+      !reconciled ||
+      hasMetadataSegment(reconciled.realRoot, reconciled.realTarget);
+
+    // Omit symlinkTarget for escaping links so the renderer can't map the
+    // host filesystem.
+    if (!escapesRepo && reconciled) {
+      node.symlinkTarget = unifyPath(
+        path.relative(reconciled.realRoot, reconciled.realTarget)
+      );
+    }
+
+    if (escapesRepo) {
+      // "other", not "directory": an escaping dir-link marked expandable
+      // would offer an expand that only ever throws "Path escapes".
+      node.symlinkTargetType = "other";
+    } else {
+      // Determine what the symlink points to
+      const targetStats = await stat(full);
+      node.symlinkTargetType = targetStats.isDirectory()
+        ? "directory"
+        : targetStats.isFile()
+          ? "file"
+          : "other";
+
+      if (node.symlinkTargetType === "directory") {
+        if (await hasNestedRepositoryMarker(full)) {
+          // Same boundary as a physical directory: a symlink into a
+          // separate repository doesn't expose its contents either.
+          node.isNestedRepository = true;
+        } else if (maxDepth > 0) {
+          // Recurse into in-repo directory symlinks only.
+          try {
+            node.children = await readDirTree(
+              full,
+              maxDepth - 1,
+              repositoryPath,
+              true,
+              realRoot
+            );
+          } catch (err) {
+            node.error = (err as Error).message ?? String(err);
+          }
+        }
+      }
+    }
+  } catch {
+    // Dangling symlink or unresolvable target
+    node.symlinkTargetType = "other";
+  }
+}
+
 export async function readDirTree(
   root: string,
   depth: number,
@@ -117,6 +188,10 @@ export async function readDirTree(
     // detected by its marker, not by listing it.
     if (isMetadataDirName(name)) continue;
 
+    const typeFromListing =
+      typeof entry !== "string" &&
+      !entry.isSymbolicLink() &&
+      entry.isDirectory();
     let type: FsNode["type"];
     try {
       type = await entryType(entry, full);
@@ -142,75 +217,24 @@ export async function readDirTree(
       node.isInsideSymlink = true;
     }
 
-    // Resolve symlink target
-    if (node.type === "symlink") {
+    // Re-check before recursing so a directory swapped for a symlink between
+    // readdir and traversal goes through symlink validation. Node's fs API has
+    // no portable openat-style directory-handle walk, so a same-user swap
+    // between lstat and readdir remains an accepted narrow race.
+    if (node.type === "directory" && typeFromListing) {
       try {
-        // Fail closed: null root (unresolvable) counts as escaping.
-        const realTarget = await realpathWithVfsFallback(full);
-        // Reconciled, not the raw pair: hasMetadataSegment's relative-path
-        // check needs consistent forms too, not just the escape check below
-        // (see reconcileRealPaths).
-        const reconciled =
-          realRoot === null
-            ? null
-            : await reconcileRealPaths(
-                repositoryPath,
-                realRoot,
-                full,
-                realTarget
-              );
-        // A link into metadata is treated like an escape: no target, no
-        // listing of its contents.
-        const escapesRepo =
-          !reconciled ||
-          hasMetadataSegment(reconciled.realRoot, reconciled.realTarget);
-
-        // Omit symlinkTarget for escaping links so the renderer can't map the
-        // host filesystem.
-        if (!escapesRepo && reconciled) {
-          node.symlinkTarget = unifyPath(
-            path.relative(reconciled.realRoot, reconciled.realTarget)
-          );
-        }
-
-        if (escapesRepo) {
-          // "other", not "directory": an escaping dir-link marked expandable
-          // would offer an expand that only ever throws "Path escapes".
-          node.symlinkTargetType = "other";
-        } else {
-          // Determine what the symlink points to
-          const targetStats = await stat(full);
-          node.symlinkTargetType = targetStats.isDirectory()
-            ? "directory"
-            : targetStats.isFile()
-              ? "file"
-              : "other";
-
-          if (node.symlinkTargetType === "directory") {
-            if (await hasNestedRepositoryMarker(full)) {
-              // Same boundary as a physical directory: a symlink into a
-              // separate repository doesn't expose its contents either.
-              node.isNestedRepository = true;
-            } else if (maxDepth > 0) {
-              // Recurse into in-repo directory symlinks only.
-              try {
-                node.children = await readDirTree(
-                  full,
-                  maxDepth - 1,
-                  repositoryPath,
-                  true,
-                  realRoot
-                );
-              } catch (err) {
-                node.error = (err as Error).message ?? String(err);
-              }
-            }
-          }
-        }
-      } catch {
-        // Dangling symlink or unresolvable target
-        node.symlinkTargetType = "other";
+        const lst = await lstat(full);
+        if (lst.isSymbolicLink()) node.type = "symlink";
+        else if (!lst.isDirectory())
+          node.type = lst.isFile() ? "file" : "other";
+      } catch (err) {
+        node.type = "other";
+        node.error = (err as Error).message ?? String(err);
       }
+    }
+
+    if (node.type === "symlink") {
+      await resolveSymlinkNode(node, full, maxDepth, repositoryPath, realRoot);
     }
 
     // Recurse into directories, unless this one is its own repository.
