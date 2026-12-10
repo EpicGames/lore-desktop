@@ -187,6 +187,7 @@ export const backgroundProcessesMiddleware: Middleware = (
           id: requestId,
           baseType,
           status: ProcessStatus.RUNNING,
+          startedAt: Date.now(),
           ...message,
           // Spread, not shared: immer freezes whatever lands in state.
           ...(PROGRESS_REPORTING_TYPES.has(baseType)

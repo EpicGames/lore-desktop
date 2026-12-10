@@ -12,17 +12,25 @@ import {
   zIndexes,
 } from "@epicgames/eds-react";
 import { useAppDispatch, useAppSelector } from "@renderer/state/hooks";
+import { LONG_RUNNING_THRESHOLD_MS } from "@renderer/state/middlewares/longRunningOperationsMiddleware";
 import { visibleBackgroundProcessesSelector } from "@renderer/state/selectors/visibleBackgroundProcessesSelector";
 import {
   ProcessStatus,
   setExpanded,
 } from "@renderer/state/slices/backgroundProcessesSlice";
+import {
+  COUNTED_LORE_CALLS,
+  selectLongRunningOperationRows,
+} from "@renderer/state/slices/longRunningOperationsSlice";
 import { spacing } from "@renderer/theme/spacing";
 import { cancelClone } from "@renderer/utils/cloneCancellation";
 import { formatFileSize } from "@renderer/utils/formatFileSize";
 import { memo, useCallback, useEffect } from "react";
 import { useTranslation } from "react-i18next";
 
+import { ElapsedLabel } from "./ElapsedLabel";
+
+import type { ILongRunningOperationRow } from "@renderer/state/slices/longRunningOperationsSlice";
 import type { CssProps } from "@renderer/theme/styles";
 import type {
   ProgressCountKind,
@@ -167,6 +175,47 @@ const CancelProcessButton = memo(function CancelProcessButton({
   );
 });
 
+// Names what the call is doing; a call missing here falls back to a generic
+// label. No label offers cancel: some of these cannot be cancelled.
+const longRunningLabelKeys: Record<string, string> = {
+  revisionHistory: "longRunning.revisionHistory",
+  branchList: "longRunning.branchList",
+  repositoryStatus: "longRunning.repositoryStatus",
+  branchSwitch: "longRunning.branchSwitch",
+  revisionSync: "longRunning.revisionSync",
+  revisionCommit: "longRunning.revisionCommit",
+  branchPush: "longRunning.branchPush",
+};
+
+const longRunningLabelKey = ({ loreCall, count }: ILongRunningOperationRow) => {
+  const key = Object.hasOwn(longRunningLabelKeys, loreCall)
+    ? longRunningLabelKeys[loreCall]
+    : "longRunning.fallback";
+  return count !== undefined && COUNTED_LORE_CALLS.has(loreCall)
+    ? `${key}.loaded`
+    : key;
+};
+
+const LongRunningOperationRow = memo(function LongRunningOperationRow({
+  row,
+}: {
+  row: ILongRunningOperationRow;
+}) {
+  return (
+    <div css={processStyle}>
+      <ProgressIndicator
+        label={
+          <ElapsedLabel
+            since={row.startedAt}
+            messageKey={longRunningLabelKey(row)}
+            loaded={row.count}
+          />
+        }
+      />
+    </div>
+  );
+});
+
 export const BackgroundProcessesToastConnected = () => {
   const { t } = useTranslation();
   const dispatch = useAppDispatch();
@@ -174,6 +223,7 @@ export const BackgroundProcessesToastConnected = () => {
     (state) => state.backgroundProcesses.isExpanded
   );
   const processes = useAppSelector(visibleBackgroundProcessesSelector);
+  const longRunningRows = useAppSelector(selectLongRunningOperationRows);
 
   useEffect(() => {
     const unsubscribe = window.api.onSetProcessMonitorExpanded(
@@ -194,9 +244,13 @@ export const BackgroundProcessesToastConnected = () => {
       {processes.map((row) => {
         const { progress } = row;
         const isFailed = row.status === ProcessStatus.FAILED;
-        const isCancellable =
-          row.status === ProcessStatus.RUNNING &&
-          CANCELLABLE_TYPES.has(row.baseType);
+        const isRunning = row.status === ProcessStatus.RUNNING;
+        const isCancellable = isRunning && CANCELLABLE_TYPES.has(row.baseType);
+        const label = row.messageKey
+          ? t(row.messageKey, row.messageParams)
+          : t("toast.defaultText", {
+              processType: row.baseType.split("/").pop(),
+            });
         return (
           <div
             key={row.id}
@@ -208,11 +262,16 @@ export const BackgroundProcessesToastConnected = () => {
                 isCancellable && progressIndicatorCancellableStyle,
               ]}
               label={
-                row.messageKey
-                  ? t(row.messageKey, row.messageParams)
-                  : t("toast.defaultText", {
-                      processType: row.baseType.split("/").pop(),
-                    })
+                isRunning && row.startedAt !== undefined ? (
+                  <ElapsedLabel
+                    since={row.startedAt}
+                    messageKey="toast.elapsed"
+                    label={label}
+                    minSeconds={LONG_RUNNING_THRESHOLD_MS / 1000}
+                  />
+                ) : (
+                  label
+                )
               }
               value={isFailed ? 100 : progress?.value}
               valueFormatter={isFailed ? hideProgressValue : undefined}
@@ -240,6 +299,9 @@ export const BackgroundProcessesToastConnected = () => {
           </div>
         );
       })}
+      {longRunningRows.map((row) => (
+        <LongRunningOperationRow key={row.id} row={row} />
+      ))}
     </div>
   ) : null;
 };

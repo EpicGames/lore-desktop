@@ -9,10 +9,12 @@ import {
   branchListGlobalArgs,
   branchListQueueKey,
 } from "@renderer/utils/branchListScope";
+import { runProgressRowCommand } from "@renderer/utils/loreProgressRowCommands";
 import { enqueueLoreCall } from "@renderer/utils/loreQueue";
 import { registerCancellableRead } from "@renderer/utils/loreReadCancellation";
 import { ulid } from "ulid";
 
+import { progressRowIdFor } from "./progressRow";
 import { repositoryIsLocalOnlySelector } from "../selectors/repositoryIsLocalOnlySelector";
 
 import type { RootState } from "../store";
@@ -80,10 +82,14 @@ export const loreBranchList = createAsyncThunk<
   { state: RootState }
 >(
   "lore/branchList",
-  async (
-    { path, repositoryId, location, force = false, operation: operationRef },
-    { signal, requestId, getState, dispatch }
-  ) => {
+  async (request, { signal, requestId, getState, dispatch }) => {
+    const {
+      path,
+      repositoryId,
+      location,
+      force = false,
+      operation: operationRef,
+    } = request;
     const operation = fromOperationRef(operationRef);
     if (
       BRANCH_LIST_SPLIT_ENABLED &&
@@ -129,27 +135,35 @@ export const loreBranchList = createAsyncThunk<
               commandId: requestId,
             })
           );
-          const invoke = awaitLoreInvoke<LoreBranchListArgs>({
-            enqueuedAt: context?.enqueuedAt,
-            queueRun: context?.run,
-            operation,
-            signal: controller.signal,
-            // Settling retires the stream in branchesSlice and may open the
-            // list gate, so it must follow BRANCH_LIST_END's prune.
-            resolveOnComplete: true,
-            args: {
+          const invoke = runProgressRowCommand(
+            {
               commandId: requestId,
-              loreLibCall: "branchList",
-              loreGlobalArgs: BRANCH_LIST_SPLIT_ENABLED
-                ? branchListGlobalArgs(location)
-                : undefined,
-              loreLibArgs: {},
-              repositoryPath: path,
-              metadata: {
-                repositoryId,
-              },
+              ownsRow: progressRowIdFor(request, requestId) !== undefined,
+              signal: controller.signal,
             },
-          });
+            () =>
+              awaitLoreInvoke<LoreBranchListArgs>({
+                enqueuedAt: context?.enqueuedAt,
+                queueRun: context?.run,
+                operation,
+                signal: controller.signal,
+                // Settling retires the stream in branchesSlice and may open
+                // the list gate, so it must follow BRANCH_LIST_END's prune.
+                resolveOnComplete: true,
+                args: {
+                  commandId: requestId,
+                  loreLibCall: "branchList",
+                  loreGlobalArgs: BRANCH_LIST_SPLIT_ENABLED
+                    ? branchListGlobalArgs(location)
+                    : undefined,
+                  loreLibArgs: {},
+                  repositoryPath: path,
+                  metadata: {
+                    repositoryId,
+                  },
+                },
+              })
+          );
           return location === "remote"
             ? failOnTimeout(invoke, controller, REMOTE_BRANCH_LIST_TIMEOUT_MS)
             : invoke;

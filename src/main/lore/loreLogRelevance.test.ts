@@ -2,7 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 import { LoreEventTag, LoreLogLevel } from "@lore-vcs/sdk/types/enums";
-import { isCallerRelevantEvent } from "@shared/loreLogRelevance";
+import {
+  classifyLockWait,
+  isCallerRelevantEvent,
+  lockWaitedSeconds,
+} from "@shared/loreLogRelevance";
 
 import type { LoreEvent } from "@lore-vcs/sdk/types/events";
 
@@ -93,5 +97,101 @@ describe("isCallerRelevantEvent", () => {
         makeLog(LoreLogLevel.INFO, "path not found", "lorecore::error")
       )
     ).toBe(false);
+  });
+});
+
+const lockWaitMessage = (path: string, seconds = 5) =>
+  `Still waiting for lock "${path}" held by another process after ${seconds} seconds`;
+
+describe("classifyLockWait", () => {
+  const repo = "/Users/me/projects/game";
+
+  it("classifies the open repository's .lore lock as the repository", () => {
+    expect(
+      classifyLockWait(lockWaitMessage(`${repo}/.lore/immutable/lock`), repo)
+    ).toBe("repository");
+  });
+
+  it("classifies a legacy .urc lock as the repository, trailing slash or not", () => {
+    expect(
+      classifyLockWait(
+        lockWaitMessage(`${repo}/.urc/immutable/lock`),
+        `${repo}/`
+      )
+    ).toBe("repository");
+  });
+
+  it("classifies the shared store lock", () => {
+    expect(
+      classifyLockWait(
+        lockWaitMessage(
+          "/Users/me/Library/Application Support/com.epicgames.lore/shared_store/host/shared_store/immutable/lock"
+        ),
+        repo
+      )
+    ).toBe("shared-store");
+  });
+
+  it("classifies a Windows shared store lock written with backslashes", () => {
+    expect(
+      classifyLockWait(
+        lockWaitMessage(
+          "C:\\Users\\me\\AppData\\Roaming\\lore\\shared_store\\immutable\\lock"
+        ),
+        "C:\\work\\game"
+      )
+    ).toBe("shared-store");
+  });
+
+  it("classifies a Windows repository lock written with backslashes", () => {
+    expect(
+      classifyLockWait(
+        lockWaitMessage("C:\\work\\game\\.lore\\immutable\\lock"),
+        "C:\\work\\game"
+      )
+    ).toBe("repository");
+  });
+
+  it("prefers the repository when it sits under a shared_store folder", () => {
+    const nested = "/data/shared_store/game";
+    expect(
+      classifyLockWait(
+        lockWaitMessage(`${nested}/.lore/immutable/lock`),
+        nested
+      )
+    ).toBe("repository");
+  });
+
+  it("does not take a sibling repository sharing a name prefix for this one", () => {
+    expect(
+      classifyLockWait(
+        lockWaitMessage(`${repo}-other/.lore/immutable/lock`),
+        repo
+      )
+    ).toBe("unknown");
+  });
+
+  it("returns unknown for another path, no quoted path, or no message", () => {
+    expect(classifyLockWait(lockWaitMessage("/tmp/elsewhere/lock"), repo)).toBe(
+      "unknown"
+    );
+    expect(classifyLockWait("Waiting for lock on repository", repo)).toBe(
+      "unknown"
+    );
+    expect(classifyLockWait(undefined, repo)).toBe("unknown");
+    expect(
+      classifyLockWait(lockWaitMessage(`${repo}/.lore/immutable/lock`), "")
+    ).toBe("unknown");
+  });
+});
+
+describe("lockWaitedSeconds", () => {
+  it("reads how long Lore had already waited", () => {
+    expect(lockWaitedSeconds(lockWaitMessage("/x/lock", 5))).toBe(5);
+  });
+
+  it("is 0 when the message carries no duration", () => {
+    expect(lockWaitedSeconds("Waiting for lock")).toBe(0);
+    expect(lockWaitedSeconds(undefined)).toBe(0);
   });
 });

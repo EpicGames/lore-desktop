@@ -44,6 +44,40 @@ export function isRepositoryLockWaitLog(event: LoreEvent): boolean {
   );
 }
 
+export type LockWaitKind = "repository" | "shared-store" | "unknown";
+
+const LOCK_PATH_PATTERN = /lock "([^"]+)"/;
+const LOCK_WAITED_SECONDS_PATTERN = /after (\d+) seconds?/;
+
+const toForwardSlashes = (path: string) => path.replace(/\\/g, "/");
+
+// The quoted path is data only: it decides which message to show and is never
+// handed to the filesystem.
+export function classifyLockWait(
+  message: string | undefined,
+  repositoryPath: string | undefined
+): LockWaitKind {
+  const lockPath = message?.match(LOCK_PATH_PATTERN)?.[1];
+  if (!lockPath) return "unknown";
+  const path = toForwardSlashes(lockPath);
+  const root = toForwardSlashes(repositoryPath ?? "").replace(/\/+$/, "");
+  // Checked first: a repository can live under a folder named shared_store.
+  if (
+    root &&
+    (path.startsWith(`${root}/.lore/`) || path.startsWith(`${root}/.urc/`))
+  ) {
+    return "repository";
+  }
+  if (path.includes("/shared_store/")) return "shared-store";
+  return "unknown";
+}
+
+// The WARN arrives once the wait is already this old; 0 when unparseable.
+export function lockWaitedSeconds(message: string | undefined): number {
+  const seconds = Number(message?.match(LOCK_WAITED_SECONDS_PATTERN)?.[1]);
+  return Number.isFinite(seconds) ? seconds : 0;
+}
+
 export function isCallerRelevantEvent(event: LoreEvent): boolean {
   if (event.tag !== LoreEventTag.LOG) return true;
   return (

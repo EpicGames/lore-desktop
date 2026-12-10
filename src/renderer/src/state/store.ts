@@ -24,6 +24,7 @@ import { conflictAlertMiddleware } from "./middlewares/conflictAlertMiddleware";
 import { conflictBranchTrackingMiddleware } from "./middlewares/conflictBranchTrackingMiddleware";
 import { conflictFileWriteMiddleware } from "./middlewares/conflictFileWriteMiddleware";
 import { filesTreeMiddleware } from "./middlewares/filesTreeMiddleware";
+import { longRunningOperationsMiddleware } from "./middlewares/longRunningOperationsMiddleware";
 import { loreMiddleware } from "./middlewares/loreMiddleware";
 import { observabilityConsentMiddleware } from "./middlewares/observabilityConsentMiddleware";
 import { observabilityContextMiddleware } from "./middlewares/observabilityContextMiddleware";
@@ -64,6 +65,7 @@ import confirmationDialogReducer, {
 } from "./slices/confirmationDialogSlice";
 import filesTreeSlice from "./slices/filesTreeSlice";
 import globalReducer from "./slices/globalSlice";
+import longRunningOperationsReducer from "./slices/longRunningOperationsSlice";
 import observabilityReducer from "./slices/observabilitySlice";
 import orgsReducer from "./slices/orgsSlice";
 import pendingViewApplyReducer from "./slices/pendingViewApplySlice";
@@ -109,6 +111,7 @@ const combinedReducer = combineReducers({
   clone: cloneReducer,
   confirmationDialog: confirmationDialogReducer,
   backgroundProcesses: backgroundProcessesReducer,
+  longRunningOperations: longRunningOperationsReducer,
   submitFlow: submitFlowReducer,
   alertBanners: alertBannersReducer,
   updates: updatesReducer,
@@ -239,6 +242,7 @@ export const store = configureStore({
         signedOutAlertMiddleware,
         remoteBranchesAlertMiddleware,
         repositoryLockAlertMiddleware,
+        longRunningOperationsMiddleware,
         repositoryMetadataMissingAlertMiddleware,
         conflictAlertMiddleware,
         conflictBranchTrackingMiddleware,

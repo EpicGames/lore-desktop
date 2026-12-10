@@ -532,6 +532,25 @@ describe("backgroundProcessesSlice — lingering rows", () => {
     ).toHaveLength(1);
   });
 
+  it("f26887-2: a joined row keeps its oldest start; a lingering row restarts with the next page", () => {
+    let state = add(
+      initialState,
+      { ...loading("req-1"), startedAt: 1000 },
+      { ...loading("req-2"), startedAt: 2000 }
+    );
+    expect(state.processes[0].startedAt).toBe(1000);
+
+    state = reducer(state, removeBackgroundProcess({ id: "req-1" }));
+    state = reducer(
+      state,
+      removeBackgroundProcess({ id: "req-2", linger: true })
+    );
+    state = add(state, { ...loading("req-3"), startedAt: 9000 });
+
+    expect(state.processes).toHaveLength(1);
+    expect(state.processes[0].startedAt).toBe(9000);
+  });
+
   it("removes without lingering by default", () => {
     const state = reducer(
       add(initialState, loading("req-1")),

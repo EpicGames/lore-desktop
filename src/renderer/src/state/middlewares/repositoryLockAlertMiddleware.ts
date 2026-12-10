@@ -2,9 +2,14 @@
 // SPDX-License-Identifier: MIT
 
 import { LoreEventTag } from "@lore-vcs/sdk/types/enums";
-import i18nInstance from "@renderer/utils/i18n";
+import { ElapsedLabel } from "@renderer/components/connected/BackgroundProcessesToastConnected/ElapsedLabel";
 import { subscribeGlobalBatch } from "@renderer/utils/loreEventDispatcher";
-import { isRepositoryLockWaitLog } from "@shared/loreLogRelevance";
+import {
+  classifyLockWait,
+  isRepositoryLockWaitLog,
+  lockWaitedSeconds,
+} from "@shared/loreLogRelevance";
+import { createElement } from "react";
 
 import { addAlertBanner, removeAlertBanner } from "../slices/alertBannersSlice";
 
@@ -19,22 +24,37 @@ export const REPOSITORY_LOCKED_ALERT_ID = "repository-locked";
 // renderer means the command is past the lock and doing real work.
 const isPastLockEvent = (event: LoreEvent) => event.tag !== LoreEventTag.LOG;
 
+const logMessage = (event: LoreEvent | undefined) =>
+  event?.tag === LoreEventTag.LOG ? event.data?.message : undefined;
+
 // Lore waits on a held repository lock with no timeout, so without this the
-// app just looks frozen while the CLI shows a warning.
+// app just looks frozen while the CLI shows a warning. Shared-store waits are
+// left to the waiting operation's toast row: the repository is not what is
+// locked, so this banner would be wrong about it.
 export const repositoryLockAlertMiddleware: Middleware =
   (storeApi: MiddlewareAPI<AppDispatch, RootState>) => (next) => {
-    // Keyed by commandId (runtime-controlled ulid).
-    const waitingCommands: Record<string, true> = Object.create(null);
+    // Both keyed by commandId (runtime-controlled ulid).
+    const repositoryPaths: Record<string, string> = Object.create(null);
+    const waitingSince: Record<string, number> = Object.create(null);
 
     const stopWaiting = (commandId: string) => {
-      delete waitingCommands[commandId];
-      if (Object.keys(waitingCommands).length === 0) {
+      delete waitingSince[commandId];
+      if (Object.keys(waitingSince).length === 0) {
         storeApi.dispatch(removeAlertBanner(REPOSITORY_LOCKED_ALERT_ID));
       }
     };
 
+    window.api.onLoreInvoke((_ipcEvent, args) => {
+      if (
+        typeof args?.commandId === "string" &&
+        typeof args.repositoryPath === "string"
+      ) {
+        repositoryPaths[args.commandId] = args.repositoryPath;
+      }
+    });
+
     subscribeGlobalBatch((events, { commandId }) => {
-      if (waitingCommands[commandId]) {
+      if (waitingSince[commandId] !== undefined) {
         if (events.some(isPastLockEvent)) {
           stopWaiting(commandId);
         }
@@ -46,19 +66,33 @@ export const repositoryLockAlertMiddleware: Middleware =
       // The lock was already acquired within this flush; don't flash the banner.
       if (events.slice(lastWarnIndex + 1).some(isPastLockEvent)) return;
 
-      waitingCommands[commandId] = true;
+      const message = logMessage(events[lastWarnIndex]);
+      const kind = classifyLockWait(message, repositoryPaths[commandId]);
+      if (kind === "shared-store") return;
+
+      const since = Date.now() - lockWaitedSeconds(message) * 1000;
+      waitingSince[commandId] = since;
+      // The message ticks on its own, so the banner is added once rather than
+      // re-dispatched every second. A no-op while another wait already shows
+      // it: the slice dedupes by id, keeping the earliest wait's time.
       storeApi.dispatch(
         addAlertBanner({
           id: REPOSITORY_LOCKED_ALERT_ID,
           status: "warning",
-          message: i18nInstance.t("repositoryLock.banner.waiting"),
+          message: createElement(ElapsedLabel, {
+            since,
+            messageKey: "repositoryLock.banner.waiting",
+          }),
         })
       );
     });
 
     // Fallback for commands that finish without emitting a non-LOG event.
-    window.api.onLoreInvokeEnd((_ipcEvent, { commandId }) => {
-      if (!waitingCommands[commandId]) return;
+    window.api.onLoreInvokeEnd((_ipcEvent, args) => {
+      const commandId = args?.commandId;
+      if (typeof commandId !== "string") return;
+      delete repositoryPaths[commandId];
+      if (waitingSince[commandId] === undefined) return;
       stopWaiting(commandId);
     });
 

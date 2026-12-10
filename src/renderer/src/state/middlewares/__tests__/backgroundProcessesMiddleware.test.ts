@@ -162,6 +162,15 @@ describe("backgroundProcessesMiddleware — clone label", () => {
     });
   });
 
+  it("f26887-2: stamps a running row with its start, so the toast can show elapsed time", async () => {
+    vi.setSystemTime(1_700_000_000_000);
+    const { dispatch, invoke } = setup();
+
+    await invoke(pendingClone({}));
+
+    expect(addedRow(dispatch).startedAt).toBe(1_700_000_000_000);
+  });
+
   it("falls back to the generic label without a repository name", async () => {
     const { dispatch, invoke } = setup();
 

@@ -37,6 +37,9 @@ export interface IBackgroundProcess {
   // Kept on screen briefly after its last request settled, so a follow-up
   // request (the next revisions page) continues it instead of a new toast.
   isLingering?: boolean;
+  // Epoch ms, set by the middleware for running rows; the toast derives the
+  // elapsed time from it rather than having it dispatched.
+  startedAt?: number;
   // Every requestId this row stands for, `id` (the first one) included. See
   // addBackgroundProcess for why concurrent requests share a row.
   requestIds: string[];
@@ -113,11 +116,15 @@ const BackgroundProcessesSlice = createSlice({
         collapseInto.requestIds.push(id);
         // A request that wants to be seen right away reveals the row it joins.
         if (!isDeferred) delete collapseInto.isDeferred;
-        // Joining a lingering row starts the next page: same toast, new count.
+        // Joining a lingering row starts the next page: same toast, new count
+        // and new elapsed time.
         if (collapseInto.isLingering) {
           delete collapseInto.isLingering;
           delete collapseInto.requestCounts;
           delete collapseInto.progress;
+          if (action.payload.startedAt !== undefined) {
+            collapseInto.startedAt = action.payload.startedAt;
+          }
         }
         return;
       }

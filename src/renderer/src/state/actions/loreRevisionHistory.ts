@@ -5,6 +5,7 @@ import { LoreEventTag } from "@lore-vcs/sdk/types/enums";
 import { createAsyncThunk } from "@reduxjs/toolkit";
 import { fromOperationRef } from "@renderer/observability/operationRefs";
 import { awaitLoreInvoke, isAbortError } from "@renderer/utils/awaitLoreInvoke";
+import { runProgressRowCommand } from "@renderer/utils/loreProgressRowCommands";
 import { enqueueLoreCall } from "@renderer/utils/loreQueue";
 import {
   registerCancellableRead,
@@ -147,9 +148,10 @@ export const loreRevisionHistory = createAsyncThunk<
 
   // A concurrent local + remote pair reads the same page and shares one toast
   // row, which shows the higher of the two counts rather than their sum.
+  const progressRowId = progressRowIdFor(request, thunkAPI.requestId);
   const loadedCounter = createRowRequestCountReporter(
     thunkAPI.dispatch,
-    progressRowIdFor(request, thunkAPI.requestId),
+    progressRowId,
     "revisions"
   );
 
@@ -191,58 +193,73 @@ export const loreRevisionHistory = createAsyncThunk<
   try {
     await enqueueLoreCall(
       key,
-      (context) =>
-        awaitLoreInvoke<LoreRevisionHistoryArgs>({
-          enqueuedAt: context?.enqueuedAt,
-          queueRun: context?.run,
-          operation,
-          // Resolve on the COMPLETE event, not the invoke reply: the caller
-          // reads the revisions slice on resolve, and the reply can outrace
-          // the streamed entries' ingestion (returning a partial history).
-          resolveOnComplete: true,
-          signal: controller.signal,
-          args: {
-            commandId: ulid(),
-            loreLibCall: "revisionHistory",
-            loreGlobalArgs: globalArgs,
-            loreLibArgs: {
-              ...(branch ? { branch } : {}),
-              ...(fromRevision ? { revision: fromRevision } : {}),
-              ...(date !== undefined ? { date } : {}),
-              ...(onlyBranch ? { onlyBranch: true } : {}),
-              length,
-            },
-            repositoryPath: path,
-            metadata: { repositoryId, branchKey },
+      (context) => {
+        const commandId = ulid();
+        return runProgressRowCommand(
+          {
+            commandId,
+            ownsRow: progressRowId !== undefined,
+            signal: controller.signal,
           },
-          onEvent: (event) => {
-            if (event.tag === LoreEventTag.REVISION_HISTORY_ENTRY) {
-              streamedEntries++;
-              const hash = event.data.revision;
-              lastHash = hash;
-              // The anchor of a paged read is already loaded, so it would
-              // overcount the toast by one.
-              if (hash !== fromRevision) {
-                loadedEntries++;
-                loadedCounter?.update(loadedEntries);
-              }
-              // Skip the anchor: lore emits it as the first entry, and a
-              // paged read is anchored at a hash that is by definition
-              // already stored — stopping on it would fetch nothing.
-              if (knownHashes && hash !== fromRevision && knownHashes[hash]) {
-                stoppedAtCache = true;
-                controller.abort();
-              }
-            }
-          },
-        }).catch((err) =>
-          // A delta-stop is an early finish, not a cancellation: rejecting
-          // would surface as a failure to the loreQueue and to every joiner
-          // on this key. A genuine external abort still propagates.
-          stoppedAtCache && isAbortError(err)
-            ? { status: 0 }
-            : Promise.reject(err)
-        ),
+          () =>
+            awaitLoreInvoke<LoreRevisionHistoryArgs>({
+              enqueuedAt: context?.enqueuedAt,
+              queueRun: context?.run,
+              operation,
+              // Resolve on the COMPLETE event, not the invoke reply: the
+              // caller reads the revisions slice on resolve, and the reply can
+              // outrace the streamed entries' ingestion (returning a partial
+              // history).
+              resolveOnComplete: true,
+              signal: controller.signal,
+              args: {
+                commandId,
+                loreLibCall: "revisionHistory",
+                loreGlobalArgs: globalArgs,
+                loreLibArgs: {
+                  ...(branch ? { branch } : {}),
+                  ...(fromRevision ? { revision: fromRevision } : {}),
+                  ...(date !== undefined ? { date } : {}),
+                  ...(onlyBranch ? { onlyBranch: true } : {}),
+                  length,
+                },
+                repositoryPath: path,
+                metadata: { repositoryId, branchKey },
+              },
+              onEvent: (event) => {
+                if (event.tag === LoreEventTag.REVISION_HISTORY_ENTRY) {
+                  streamedEntries++;
+                  const hash = event.data.revision;
+                  lastHash = hash;
+                  // The anchor of a paged read is already loaded, so it would
+                  // overcount the toast by one.
+                  if (hash !== fromRevision) {
+                    loadedEntries++;
+                    loadedCounter?.update(loadedEntries);
+                  }
+                  // Skip the anchor: lore emits it as the first entry, and a
+                  // paged read is anchored at a hash that is by definition
+                  // already stored — stopping on it would fetch nothing.
+                  if (
+                    knownHashes &&
+                    hash !== fromRevision &&
+                    knownHashes[hash]
+                  ) {
+                    stoppedAtCache = true;
+                    controller.abort();
+                  }
+                }
+              },
+            }).catch((err) =>
+              // A delta-stop is an early finish, not a cancellation: rejecting
+              // would surface as a failure to the loreQueue and to every
+              // joiner on this key. A genuine external abort still propagates.
+              stoppedAtCache && isAbortError(err)
+                ? { status: 0 }
+                : Promise.reject(err)
+            )
+        );
+      },
       {
         minIntervalMs: 30_000,
         force,

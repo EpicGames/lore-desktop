@@ -7,6 +7,7 @@
 
 import { configureStore } from "@reduxjs/toolkit";
 import { hashRepositoryPath } from "@renderer/utils/hashRepositoryPath";
+import { isProgressRowCommand } from "@renderer/utils/loreProgressRowCommands";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { loreBranchList } from "./loreBranchList";
@@ -44,6 +45,8 @@ vi.mock("@renderer/utils/loreQueue", () => ({
     return fn();
   },
 }));
+
+type ProgressFlags = { showProgress?: boolean; showDeferredProgress?: boolean };
 
 const makeStore = (localOnlyPath?: string) =>
   configureStore({
@@ -83,6 +86,33 @@ describe("loreBranchList", () => {
     expect(args.commandId).toBe(dispatched.requestId);
     expect(args.metadata).toEqual({ repositoryId: "repo-1" });
   });
+
+  it.each<[string, ProgressFlags, boolean]>([
+    ["showProgress", { showProgress: true }, true],
+    ["showDeferredProgress", { showDeferredProgress: true }, true],
+    ["no progress flag", {}, false],
+  ])(
+    "f26887-1: links the invoke to its toast row only when the request owns one (%s)",
+    async (_label, flags, expected) => {
+      let linkedAtInvoke: boolean | undefined;
+      invokeArgsSpy.mockImplementationOnce((args: { commandId: string }) => {
+        linkedAtInvoke = isProgressRowCommand(args.commandId);
+      });
+
+      const dispatched = makeStore().dispatch(
+        loreBranchList({
+          repositoryId: "r1",
+          path: "/repo",
+          location: "local",
+          ...flags,
+        })
+      );
+      await dispatched;
+
+      expect(linkedAtInvoke).toBe(expected);
+      expect(isProgressRowCommand(dispatched.requestId)).toBe(false);
+    }
+  );
 
   it("settles only after the stream's COMPLETE, so BRANCH_LIST_END has pruned first", async () => {
     await makeStore().dispatch(

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { LoreEventTag } from "@lore-vcs/sdk/types/enums";
+import { isProgressRowCommand } from "@renderer/utils/loreProgressRowCommands";
 import {
   afterEach,
   assert,
@@ -117,6 +118,41 @@ describe("loreRevisionHistory tolerance", () => {
     assert(loreRevisionHistory.rejected.match(action));
     expect(action.error.message).toBe("Permission denied");
   });
+});
+
+type ProgressFlags = { showProgress?: boolean; showDeferredProgress?: boolean };
+
+describe("loreRevisionHistory toast row link", () => {
+  it.each<[string, ProgressFlags, boolean]>([
+    ["showProgress", { showProgress: true }, true],
+    ["showDeferredProgress", { showDeferredProgress: true }, true],
+    ["no progress flag", {}, false],
+  ])(
+    "f26887-1: links the invoke to its toast row only when the request owns one (%s)",
+    async (_label, flags, expected) => {
+      let commandId = "";
+      let linkedAtInvoke: boolean | undefined;
+      awaitLoreInvokeMock.mockImplementation(
+        (options: AwaitLoreInvokeOptions<unknown>) => {
+          commandId = options.args.commandId;
+          linkedAtInvoke = isProgressRowCommand(commandId);
+          return Promise.resolve({ status: 0 });
+        }
+      );
+      runCounter++;
+
+      await loreRevisionHistory({
+        repositoryId: `repo-${runCounter}`,
+        branch: `branch-${runCounter}`,
+        path: REPO_PATH,
+        force: true,
+        ...flags,
+      })(vi.fn(), vi.fn(), undefined);
+
+      expect(linkedAtInvoke).toBe(expected);
+      expect(isProgressRowCommand(commandId)).toBe(false);
+    }
+  );
 });
 
 let streamedHashes: string[] = [];
