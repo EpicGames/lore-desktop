@@ -46,6 +46,10 @@ import type { WorkerInbound, WorkerOutbound } from "@shared/loreWorker";
 // Grace window before a shutdown kill, mirroring scripts/dev.mjs.
 const SHUTDOWN_GRACE_MS = 4000;
 
+// Each worker holds the native lib, its heap and a thread pool; an idle
+// long-lived one is released and respawned lazily on the next call.
+export const IDLE_EVICT_MS = 60_000;
+
 type Pending = {
   resolve: (result: LoreInvokeResult) => void;
   onEvent: (event: LoreEvent) => void;
@@ -127,6 +131,30 @@ function reapIfTaintedAndCancelled(child: Electron.UtilityProcess): void {
   killDetached(child);
 }
 
+const idleTimers = new Map<Electron.UtilityProcess, NodeJS.Timeout>();
+
+function clearIdleTimer(child: Electron.UtilityProcess): void {
+  const t = idleTimers.get(child);
+  if (t === undefined) return;
+  clearTimeout(t);
+  idleTimers.delete(child);
+}
+
+function scheduleIdleEviction(child: Electron.UtilityProcess): void {
+  clearIdleTimer(child);
+  if (sharedWorker !== child && revisionHistoryWorker !== child) return;
+  const timer = setTimeout(() => {
+    idleTimers.delete(child);
+    if (ownedCommands(child).length > 0) return;
+    if (sharedWorker === child) sharedWorker = undefined;
+    if (revisionHistoryWorker === child) revisionHistoryWorker = undefined;
+    tainted.delete(child);
+    killDetached(child);
+  }, IDLE_EVICT_MS);
+  timer.unref?.();
+  idleTimers.set(child, timer);
+}
+
 function workerPath(): string {
   return join(__dirname, "loreWorker.js");
 }
@@ -164,6 +192,7 @@ function createWorker(dedicated: boolean): Electron.UtilityProcess {
       } else {
         reapIfRetired(child);
         reapIfTaintedAndCancelled(child);
+        if (ownedCommands(child).length === 0) scheduleIdleEviction(child);
       }
     }
   });
@@ -172,6 +201,7 @@ function createWorker(dedicated: boolean): Electron.UtilityProcess {
   // command this worker still owns so callers don't hang, and drop handles so
   // the next call respawns lazily.
   child.on("exit", () => {
+    clearIdleTimer(child);
     if (sharedWorker === child) sharedWorker = undefined;
     dedicatedWorkers.delete(child);
     // Dropping it here is what makes the next revisionHistory invoke fork a
@@ -218,7 +248,7 @@ function ensureRevisionHistoryWorker(): Electron.UtilityProcess {
 // initial repository load doesn't pay the fork + koffi + logConfigure cost on
 // the critical path.
 export function warmupLoreWorker(): void {
-  ensureSharedWorker();
+  scheduleIdleEviction(ensureSharedWorker());
 }
 
 // Nothing on it is wanted any more (an idle worker owns nothing, so it is
@@ -268,6 +298,7 @@ export function runInWorker(
       : usesRevisionHistoryWorker(args)
         ? ensureRevisionHistoryWorker()
         : ensureSharedWorker();
+    clearIdleTimer(child);
     pending[args.commandId] = { resolve, onEvent };
     ownerWorker[args.commandId] = child;
     child.postMessage({ type: "invoke", args, correlationId } as WorkerInbound);

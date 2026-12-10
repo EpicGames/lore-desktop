@@ -6,6 +6,7 @@ import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  IDLE_EVICT_MS,
   cancel,
   recycleWorkers,
   runInWorker,
@@ -1052,5 +1053,53 @@ describe("shutdownLoreWorker", () => {
     await done;
 
     expect(child.kill).toHaveBeenCalled();
+  });
+});
+
+describe("idle eviction of long-lived workers", () => {
+  function finish(child: FakeChild, commandId = "cmd-1") {
+    child.emit("message", { type: "result", commandId, status: 0 });
+  }
+
+  it("kills an idle shared worker after the idle window and forks fresh next time", async () => {
+    const p = runInWorker(listArgs(), vi.fn());
+    const child = getChildren()[0];
+    finish(child);
+    await p;
+    vi.advanceTimersByTime(IDLE_EVICT_MS + 1);
+    expect(child.kill).toHaveBeenCalledTimes(1);
+
+    void runInWorker(listArgs({ commandId: "cmd-2" }), vi.fn());
+    expect(getChildren()).toHaveLength(2);
+  });
+
+  it("does not kill a worker that took a new command inside the window", async () => {
+    const p = runInWorker(listArgs(), vi.fn());
+    const child = getChildren()[0];
+    finish(child);
+    await p;
+    vi.advanceTimersByTime(IDLE_EVICT_MS - 10);
+    void runInWorker(listArgs({ commandId: "cmd-2" }), vi.fn());
+    vi.advanceTimersByTime(IDLE_EVICT_MS * 2);
+    expect(child.kill).not.toHaveBeenCalled();
+    expect(getChildren()).toHaveLength(1);
+  });
+
+  it("evicts an idle revisionHistory worker", async () => {
+    const p = runInWorker(revisionArgs(), vi.fn());
+    const child = getChildren()[0];
+    finish(child);
+    await p;
+    vi.advanceTimersByTime(IDLE_EVICT_MS + 1);
+    expect(child.kill).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves no pending timer once the worker exits", async () => {
+    const p = runInWorker(listArgs(), vi.fn());
+    const child = getChildren()[0];
+    finish(child);
+    await p;
+    child.emit("exit", 0);
+    expect(vi.getTimerCount()).toBe(0);
   });
 });
