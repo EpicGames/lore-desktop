@@ -8,6 +8,7 @@ import { useTranslation } from "react-i18next";
 
 import type { LoreBranchListEntryEventData } from "@lore-vcs/sdk/types/events";
 import type { CssProps } from "@renderer/theme/styles";
+import type { KeyboardEvent } from "react";
 
 const optionContentCss: CssProps = {
   display: "flex",
@@ -23,6 +24,11 @@ const optionContentCss: CssProps = {
   },
 };
 
+const activeOptionContentCss: CssProps = {
+  ...optionContentCss,
+  backgroundColor: themeVars.color.background.fill.transparent.hover,
+};
+
 const optionTextContentStyle: CssProps = {
   display: "flex",
   alignItems: "center",
@@ -34,15 +40,19 @@ const currentPaddingStyle = { paddingLeft: spacing(1) };
 const defaultPaddingStyle = { paddingLeft: spacing(7) };
 
 interface IBranchOptionContentProps {
+  id?: string;
   branch: LoreBranchListEntryEventData;
   isCurrent: boolean;
+  isActive?: boolean;
   isDefault?: boolean;
   onClick?: (branch: LoreBranchListEntryEventData) => void;
 }
 
 export const BranchOption = memo(function BranchOption({
+  id,
   branch,
   isCurrent,
+  isActive,
   isDefault,
   onClick,
 }: IBranchOptionContentProps) {
@@ -53,8 +63,27 @@ export const BranchOption = memo(function BranchOption({
     }
   }, [branch, onClick]);
 
+  const handleKeyDown = useCallback(
+    (event: KeyboardEvent<HTMLDivElement>) => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        handleSwitch();
+      }
+    },
+    [handleSwitch]
+  );
+
   return (
-    <div css={optionContentCss} onClick={handleSwitch}>
+    <div
+      id={id}
+      css={isActive ? activeOptionContentCss : optionContentCss}
+      role="option"
+      tabIndex={-1}
+      aria-selected={isCurrent}
+      data-active={isActive ? "true" : undefined}
+      onClick={handleSwitch}
+      onKeyDown={handleKeyDown}
+    >
       <div
         css={optionTextContentStyle}
         style={isCurrent ? currentPaddingStyle : defaultPaddingStyle}

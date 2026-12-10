@@ -17,12 +17,13 @@ import globalReducer, {
 import repositoriesReducer from "@renderer/state/slices/repositoriesSlice";
 import i18n from "@renderer/utils/i18n";
 import { cancelReads } from "@renderer/utils/loreReadCancellation";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { act } from "react";
 import { I18nextProvider } from "react-i18next";
 import { Provider } from "react-redux";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
+import { stubVirtuaLayout } from "../../BranchSwitcherConnected/__tests__/stubVirtuaLayout";
 import { BranchSelectorConnected } from "../BranchSelectorConnected";
 
 import type { LoreBranchListEntryEventData } from "@lore-vcs/sdk/types/events";
@@ -46,7 +47,8 @@ const branch = (id: string, name: string): LoreBranchListEntryEventData =>
 
 const renderSelector = (
   entry: Partial<IInitialStateType["list"][string]>,
-  container?: HTMLElement
+  onBranchChange?: (branchId: string) => void,
+  selectedBranchId = "branch-release"
 ) => {
   repoCounter += 1;
   const repositoryId = `repo-selector-${repoCounter}`;
@@ -118,10 +120,12 @@ const renderSelector = (
   render(
     <I18nextProvider i18n={i18n}>
       <Provider store={store}>
-        <BranchSelectorConnected selectedBranchId="branch-release" />
+        <BranchSelectorConnected
+          selectedBranchId={selectedBranchId}
+          onBranchChange={onBranchChange}
+        />
       </Provider>
-    </I18nextProvider>,
-    { container }
+    </I18nextProvider>
   );
 
   return { store, repositoryId, repositoryPath };
@@ -131,13 +135,13 @@ describe("BranchSelectorConnected with a cached branch list", () => {
   it("resolves the selected branch from the cached list while a refresh runs", () => {
     renderSelector({ isListingBranches: true });
 
-    expect(screen.getByDisplayValue("release/1.0")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /release\/1\.0/ })).toBeTruthy();
   });
 
   it("withholds the list while the first list for the repository loads", () => {
     renderSelector({ isListingBranches: true, hasCompletedBranchList: false });
 
-    expect(screen.queryByDisplayValue("release/1.0")).toBeNull();
+    expect(screen.queryByRole("button", { name: /release\/1\.0/ })).toBeNull();
   });
 
   it("withholds the partial list an aborted first fetch left behind", async () => {
@@ -192,67 +196,117 @@ describe("BranchSelectorConnected with a cached branch list", () => {
     expect(
       store.getState().branches.list[repositoryId].hasCompletedBranchList
     ).toBeUndefined();
-    expect(screen.queryByDisplayValue("release/1.0")).toBeNull();
+    expect(screen.queryByRole("button", { name: /release\/1\.0/ })).toBeNull();
   });
 });
 
-describe("BranchSelectorConnected menu placement", () => {
-  it("portals the menu into #root so it is bounded above the console view", () => {
-    const root = document.createElement("div");
-    root.id = "root";
-    document.body.appendChild(root);
-    try {
-      renderSelector({}, root);
+describe("BranchSelectorConnected picker", () => {
+  stubVirtuaLayout({ viewportHeight: 340, rowHeight: 34 });
 
-      fireEvent.mouseDown(screen.getByRole("combobox"));
+  it("keeps showing a selected remote branch name after Remote is turned off", () => {
+    renderSelector(
+      {
+        remote: {
+          "branch-remote": {
+            ...branch("branch-remote", "origin/feature"),
+            location: LoreBranchLocation.REMOTE,
+          },
+        },
+      },
+      undefined,
+      "branch-remote"
+    );
 
-      expect(root.contains(screen.getByRole("listbox"))).toBe(true);
-    } finally {
-      root.remove();
-    }
-  });
-});
+    expect(
+      screen.getByRole("button", { name: /origin\/feature/ })
+    ).toBeTruthy();
 
-const remoteBranch = {
-  "branch-remote": {
-    ...branch("branch-remote", "release/2.0"),
-    location: LoreBranchLocation.REMOTE,
-  },
-};
+    fireEvent.click(screen.getByRole("button", { name: "Remote" }));
 
-const menuHeight = () =>
-  (screen.getByRole("listbox").parentElement as HTMLElement).style.height;
-
-describe("BranchSelectorConnected menu size", () => {
-  afterEach(() => {
-    vi.restoreAllMocks();
+    expect(
+      screen.getByRole("button", { name: /origin\/feature/ })
+    ).toBeTruthy();
   });
 
-  it("sizes the menu to the rows that match the search", async () => {
-    renderSelector({ remote: remoteBranch });
-    const input = screen.getByRole("combobox");
+  it("selects a branch from the list and closes the picker", () => {
+    const onBranchChange = vi.fn();
+    renderSelector({}, onBranchChange);
 
-    fireEvent.mouseDown(input);
-    await waitFor(() => expect(menuHeight()).toMatch(/^calc\(4 \* /));
+    fireEvent.click(screen.getByRole("button", { name: /release\/1\.0/ }));
+    fireEvent.click(screen.getByText("main"));
 
-    fireEvent.change(input, { target: { value: "main" } });
-    await waitFor(() => expect(menuHeight()).toMatch(/^calc\(1 \* /));
+    expect(onBranchChange).toHaveBeenCalledWith("branch-main");
+    expect(screen.queryByPlaceholderText("Search branches")).toBeNull();
   });
 
-  it("drops a search that EDS ended without reporting it", async () => {
-    vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(500);
-    vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(450);
-    renderSelector({ remote: remoteBranch });
-    const input = screen.getByRole("combobox");
+  it("navigates options with ArrowDown/ArrowUp from the search input and selects with Enter", () => {
+    const onBranchChange = vi.fn();
+    renderSelector({}, onBranchChange);
 
-    fireEvent.mouseDown(input);
-    fireEvent.change(input, { target: { value: "1.0" } });
-    await waitFor(() => expect(menuHeight()).toMatch(/^calc\(1 \* /));
+    fireEvent.click(screen.getByRole("button", { name: /release\/1\.0/ }));
+    const listbox = screen.getByRole("listbox");
+    expect(listbox).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("option", { selected: true }));
-    fireEvent.mouseDown(input);
+    const search = screen.getByRole("combobox");
+    fireEvent.keyDown(search, { key: "ArrowDown" });
+    const firstActiveId = search.getAttribute("aria-activedescendant");
+    expect(firstActiveId).toBeTruthy();
 
-    await waitFor(() => expect(menuHeight()).toMatch(/^calc\(4 \* /));
-    expect(document.querySelector("mark")).toBeNull();
+    fireEvent.keyDown(search, { key: "ArrowDown" });
+    const secondActiveId = search.getAttribute("aria-activedescendant");
+    expect(secondActiveId).toBeTruthy();
+    expect(secondActiveId).not.toBe(firstActiveId);
+
+    fireEvent.keyDown(search, { key: "ArrowUp" });
+    expect(search.getAttribute("aria-activedescendant")).toBe(firstActiveId);
+
+    fireEvent.keyDown(search, { key: "Enter" });
+    expect(onBranchChange).toHaveBeenCalledWith("branch-main");
+    expect(screen.queryByRole("listbox")).toBeNull();
+  });
+
+  it("flushes search before keyboard navigation so typing then ArrowDown + Enter selects the filtered match", () => {
+    const onBranchChange = vi.fn();
+    renderSelector({}, onBranchChange);
+
+    fireEvent.click(screen.getByRole("button", { name: /release\/1\.0/ }));
+    const search = screen.getByRole("combobox");
+    fireEvent.change(search, { target: { value: "release" } });
+    fireEvent.keyDown(search, { key: "ArrowDown" });
+    fireEvent.keyDown(search, { key: "Enter" });
+
+    expect(onBranchChange).toHaveBeenCalledWith("branch-release");
+    expect(screen.queryByRole("listbox")).toBeNull();
+  });
+
+  it("selects the focused option with Enter", () => {
+    const onBranchChange = vi.fn();
+    renderSelector({}, onBranchChange);
+
+    fireEvent.click(screen.getByRole("button", { name: /release\/1\.0/ }));
+    fireEvent.keyDown(
+      screen.getByText("main").closest("[role=option]") as HTMLElement,
+      {
+        key: "Enter",
+      }
+    );
+
+    expect(onBranchChange).toHaveBeenCalledWith("branch-main");
+  });
+
+  it("windows a 5,000 branch list instead of rendering every row", () => {
+    const local = Object.fromEntries(
+      Array.from({ length: 5000 }, (_, i) => [
+        `branch-${i}`,
+        branch(`branch-${i}`, `feature/${i}`),
+      ])
+    );
+    renderSelector({ local });
+
+    fireEvent.click(screen.getByRole("button", { name: /^-$|feature/ }));
+
+    const rendered = screen.getAllByText(/^feature\/\d+$/).length;
+    expect(rendered).toBeGreaterThan(0);
+    expect(rendered).toBeLessThan(100);
   });
 });

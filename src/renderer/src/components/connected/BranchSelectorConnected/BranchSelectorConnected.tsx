@@ -1,9 +1,15 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
-import { ClassNames } from "@emotion/react";
-import { ComboBox, Divider, Toggle, themeVars } from "@epicgames/eds-react";
-import { LoreBranchLocation } from "@lore-vcs/sdk/types/enums";
+import {
+  Button,
+  ChevronDownIcon,
+  Text,
+  Toggle,
+  themeVars,
+} from "@epicgames/eds-react";
+import { BranchPickerConnected } from "@renderer/components/connected/BranchPickerConnected";
+import { Popover } from "@renderer/components/Popover";
 import { useAppDispatch, useAppSelector } from "@renderer/state/hooks";
 import {
   dispatchBranchListRefresh,
@@ -13,67 +19,24 @@ import { branchFilterSelector } from "@renderer/state/selectors/branchFilterSele
 import {
   lastLoadedRepositoryBranchesSelector,
   lastLoadedRepositoryHasNoCompletedBranchListSelector,
+  lastLoadedRepositoryIsListingBranchesSelector,
   noBranches,
 } from "@renderer/state/selectors/lastLoadedRepositoryBranchesSelectedFileSelector";
 import {
+  lastLoadedRepositoryBranchListSelector,
   lastLoadedRepositoryIdSelector,
   lastLoadedRepositoryIsLocalOnlySelector,
+  lastLoadedRepositoryLocalBranchesSelector,
+  lastLoadedRepositoryRemoteBranchesSelector,
   lastLoadedRepositoryRepositoryPathSelector,
 } from "@renderer/state/selectors/lastLoadedRepositorySelector";
 import { setBranchFilter } from "@renderer/state/slices/globalSlice";
 import { spacing } from "@renderer/theme/spacing";
-import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 
-import { BranchSelectorListItem } from "./BranchSelectorListItem";
-
-import type { Option } from "@epicgames/eds-react";
 import type { LoreBranchListEntryEventData } from "@lore-vcs/sdk/types/events";
 import type { CssProps } from "@renderer/theme/styles";
-import type { KeyboardEvent } from "react";
-
-const mapBranchToOption =
-  (prefix: LoreBranchLocation) => (b: LoreBranchListEntryEventData) => ({
-    "branch-id": b.id,
-    label: b.name,
-    value: `${prefix}-${b.id}`,
-  });
-
-const dividerValue = "branch-selector-divider";
-
-// EDS filters options by label, so the divider's label is the search text.
-const dividerOption = (search: string): Option<string> => ({
-  value: dividerValue,
-  label: search,
-  disabled: true,
-});
-
-const matchesSearch = (label: string, search: string) =>
-  label.toLowerCase().includes(search.toLowerCase());
-
-const branchSelectorStyle: CssProps = {
-  minWidth: "450px",
-};
-
-const menuStyle: CssProps = {
-  "& [role='option'][aria-disabled='true']": {
-    opacity: 1,
-    cursor: "default",
-  },
-};
-
-const dividerStyle: CssProps = {
-  position: "absolute",
-  insetInline: 0,
-  top: "50%",
-};
 
 const selectorRowStyle: CssProps = {
   display: "flex",
@@ -81,14 +44,39 @@ const selectorRowStyle: CssProps = {
   gap: spacing(2),
 };
 
-// The row aligns to the field's bottom (its label sits above); this centres the
-// shorter toggle on the field.
+const fieldStyle: CssProps = {
+  display: "flex",
+  flexDirection: "column",
+  gap: spacing(1),
+};
+
+const labelStyle: CssProps = {
+  color: themeVars.color.foreground.secondary,
+};
+
+const buttonStyle: CssProps = {
+  minWidth: "450px",
+  display: "flex",
+  justifyContent: "space-between",
+};
+
+const buttonContentStyle: CssProps = {
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "space-between",
+  width: "100%",
+};
+
+const popoverWrapperCss: CssProps = { width: "max-content" };
+
+const popoverCss: CssProps = {
+  width: "450px",
+  padding: themeVars.size.dimension[4],
+  border: `${themeVars.size.borderWidth[1]} solid ${themeVars.color.border.subdued}`,
+};
+
+// The row aligns to the field's bottom; this centres the shorter toggle on the button.
 const remoteToggleStyle: CssProps = { marginBottom: spacing(0.5) };
-
-const rowHeight = themeVars.selection.area.child.lg;
-const menuBorderAndPadding = "4px";
-
-const virtualizationConfig = { mode: "dynamic" as const };
 
 interface IBranchesSelectorConnectedProps {
   selectedBranchId?: string | null;
@@ -101,16 +89,22 @@ export const BranchSelectorConnected = ({
 }: IBranchesSelectorConnectedProps) => {
   const { t } = useTranslation();
   const dispatch = useAppDispatch();
+  const [isPopoverOpen, setIsPopoverOpen] = useState(false);
   const repositoryId = useAppSelector(lastLoadedRepositoryIdSelector);
   const repositoryPath = useAppSelector(
     lastLoadedRepositoryRepositoryPathSelector
   );
-  const [value, setValue] = useState<{
-    label: string;
-    value: string;
-  } | null>(null);
   const hasNoCompletedList = useAppSelector(
     lastLoadedRepositoryHasNoCompletedBranchListSelector
+  );
+  const isListingBranches = useAppSelector(
+    lastLoadedRepositoryIsListingBranchesSelector
+  );
+  // `listing` is also set for cache-served calls; only a running stream is loading.
+  const isListingRemote = useAppSelector(
+    (state) =>
+      !!lastLoadedRepositoryBranchListSelector(state)
+        ?.activeBranchListCommandIds?.remote
   );
   const branches = useAppSelector((state) =>
     hasNoCompletedList
@@ -128,25 +122,17 @@ export const BranchSelectorConnected = ({
     },
     [dispatch]
   );
-  const currentBranch = useMemo(() => {
-    if (!selectedBranchId || !branches) {
+  // Resolve the trigger label from unfiltered branch maps so turning Remote off
+  // does not blank out a still-selected remote branch.
+  const selectedBranchName = useAppSelector((state) => {
+    if (!selectedBranchId || hasNoCompletedList) {
       return null;
     }
-    return (
-      branches.local.find((b) => b.id === selectedBranchId) ||
-      branches.remote.find((b) => b.id === selectedBranchId) ||
-      null
-    );
-  }, [branches, selectedBranchId]);
-
-  useLayoutEffect(() => {
-    if (currentBranch) {
-      setValue({
-        label: currentBranch.name ?? "",
-        value: `${currentBranch.location ?? LoreBranchLocation.LOCAL}-${currentBranch.id ?? ""}`,
-      });
-    }
-  }, [currentBranch]);
+    const branch =
+      lastLoadedRepositoryLocalBranchesSelector(state)?.[selectedBranchId] ??
+      lastLoadedRepositoryRemoteBranchesSelector(state)?.[selectedBranchId];
+    return branch && branch.category !== "personal" ? branch.name : null;
+  });
 
   useEffect(() => {
     if (repositoryId && repositoryPath) {
@@ -158,116 +144,46 @@ export const BranchSelectorConnected = ({
     }
   }, [dispatch, repositoryId, repositoryPath]);
 
-  const [inputValue, setInputValue] = useState("");
-  const search = inputValue === value?.label ? "" : inputValue;
-
-  const localOptions = useMemo(
-    () => branches.local.map(mapBranchToOption(LoreBranchLocation.LOCAL)),
-    [branches]
-  );
-  const remoteOptions = useMemo(
-    () => branches.remote.map(mapBranchToOption(LoreBranchLocation.REMOTE)),
-    [branches]
-  );
-
-  const showDivider = useMemo(
-    () =>
-      localOptions.some((o) => matchesSearch(o.label, search)) &&
-      remoteOptions.some((o) => matchesSearch(o.label, search)),
-    [localOptions, remoteOptions, search]
-  );
-
-  const options = useMemo<Option<string>[]>(
-    () => [
-      ...localOptions,
-      ...(showDivider ? [dividerOption(search)] : []),
-      ...remoteOptions,
-    ],
-    [localOptions, remoteOptions, search, showDivider]
-  );
-
-  const comboBoxRef = useRef<HTMLDivElement>(null);
-  const menuRef = useRef<HTMLDivElement | null>(null);
-
-  // EDS resets its input silently when the selected branch is picked again.
-  const syncInputValue = useCallback((menu: HTMLDivElement | null) => {
-    menuRef.current = menu;
-    const input = comboBoxRef.current?.querySelector("input");
-    if (menu && input) {
-      setInputValue(input.value);
-    }
-  }, []);
-
-  // EDS's wrap from the first row to the last breaks the next Up arrow.
-  const stopWrapToLastRow = useCallback(
-    (event: KeyboardEvent<HTMLDivElement>) => {
-      const focused =
-        menuRef.current?.querySelector<HTMLElement>("[data-focus]");
-      if (event.key === "ArrowUp" && focused?.dataset.index === "0") {
-        event.preventDefault();
-        event.stopPropagation();
-      }
-    },
-    []
-  );
-
-  const visibleCount = useMemo(
-    () => options.filter((o) => matchesSearch(o.label, search)).length,
-    [options, search]
-  );
-
-  const menuHeight = `calc(${visibleCount} * ${rowHeight} + ${menuBorderAndPadding})`;
-
-  const onChange = useCallback(
-    (selectedItem: Option<string>) => {
-      onBranchChange?.(selectedItem["branch-id"]);
-      setValue(selectedItem);
+  const onSelect = useCallback(
+    (branch: LoreBranchListEntryEventData) => {
+      setIsPopoverOpen(false);
+      onBranchChange?.(branch.id);
     },
     [onBranchChange]
   );
 
-  const renderListItem = useCallback(
-    (option: Option<string>) =>
-      option.value === dividerValue ? (
-        <Divider css={dividerStyle} />
-      ) : (
-        <BranchSelectorListItem label={option.label} highlight={search} />
-      ),
-    [search]
-  );
-
-  // Portal into #root (ends above the native console view) so the menu height is capped
-  // there, not hidden under the console. Overrides EDS's in-modal portal.
-  const portalContainer = document.getElementById("root");
-
   return (
     <div css={selectorRowStyle}>
-      <ClassNames>
-        {({ css }) => (
-          <ComboBox
-            ref={comboBoxRef}
-            css={branchSelectorStyle}
-            portalContainer={portalContainer}
-            size="sm"
-            label={t("branch")}
-            options={options}
-            value={value}
-            clearable={false}
-            placeholder="-"
-            onChange={onChange}
-            onInputChange={setInputValue}
-            onKeyDownCapture={stopWrapToLastRow}
-            menuProps={{
-              ref: syncInputValue,
-              className: css(menuStyle),
-              style: { overflowX: "hidden", height: menuHeight },
-            }}
-            virtualized
-            virtualizationConfig={virtualizationConfig}
-            renderListItem={renderListItem}
-          />
-        )}
-      </ClassNames>
+      <div css={fieldStyle}>
+        <Text variant="uiSM" css={labelStyle}>
+          {t("branch")}
+        </Text>
+        <Popover
+          open={isPopoverOpen}
+          verticalOffset={4}
+          onOpenChange={setIsPopoverOpen}
+          wrapperCss={popoverWrapperCss}
+          rootCss={popoverCss}
+          trigger={
+            <Button variant="outline" size="sm" css={buttonStyle}>
+              <div css={buttonContentStyle}>
+                <Text variant="uiSM">{selectedBranchName ?? "-"}</Text>
+                <ChevronDownIcon size={12} />
+              </div>
+            </Button>
+          }
+        >
+          {isPopoverOpen ? (
+            <BranchPickerConnected
+              branches={branches}
+              currentBranchId={selectedBranchId}
+              isLoading={hasNoCompletedList && isListingBranches}
+              isListingRemote={isListingRemote}
+              onSelect={onSelect}
+            />
+          ) : null}
+        </Popover>
+      </div>
       {offersRemote && (
         <Toggle
           size="sm"
