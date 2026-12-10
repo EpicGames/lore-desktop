@@ -1,8 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
-import { createSlice, prepareAutoBatched } from "@reduxjs/toolkit";
+import { createSlice, original, prepareAutoBatched } from "@reduxjs/toolkit";
 
+import {
+  deleteBranchRevisions,
+  ensureBranchRevisions,
+  forEachBranchRevisions,
+  getBranchRevisions,
+} from "./revisionShards";
 import { loreBranchSwitch } from "../actions/loreBranchSwitch";
 import { loreLoadRepository } from "../actions/loreLoadRepository";
 import { loreRevisionCommit } from "../actions/loreRevisionCommit";
@@ -14,6 +20,7 @@ import {
 } from "../actions/repositoryState";
 import { revisionHistoryGapDropped } from "../actions/revisionHistoryGapDropped";
 
+import type { RevisionShards } from "./revisionShards";
 import type { RevisionHistoryMetadata } from "../actions/loreRevisionHistory";
 import type { LoreRevisionHistoryEntryEventData } from "@lore-vcs/sdk/types/events";
 import type { PayloadAction } from "@reduxjs/toolkit";
@@ -25,15 +32,13 @@ export type RevisionHistoryEntriesPayload = {
   }>;
 };
 
+export type RevisionListEntry = LoreRevisionHistoryEntryEventData & {
+  metadata: RevisionHistoryMetadata;
+};
+
 export interface IInitialStateType {
   list: {
-    [repositoryId: string]: {
-      [branchId: string]: {
-        [revisionHash: string]: LoreRevisionHistoryEntryEventData & {
-          metadata: RevisionHistoryMetadata;
-        };
-      };
-    };
+    [repositoryId: string]: RevisionShards<RevisionListEntry>;
   };
   // Tracks fresh revision hashes during a stale refresh so stale-only entries
   // can be pruned atomically once the fetch completes (no empty-list flash).
@@ -76,7 +81,7 @@ const revisionsSlice = createSlice({
       action: PayloadAction<{ repositoryId: string; branchId: string }>
     ) => {
       const { repositoryId, branchId } = action.payload;
-      const branchMap = state.list[repositoryId]?.[branchId];
+      const branchMap = getBranchRevisions(state.list[repositoryId], branchId);
       if (branchMap) {
         for (const hash of Object.keys(branchMap)) {
           delete branchMap[hash];
@@ -103,7 +108,7 @@ const revisionsSlice = createSlice({
       // resolvable) streams no entries, leaving the fresh set empty. Don't
       // prune then — it would wipe the whole cached list. Keep the stale data
       // until a successful refetch replaces it.
-      const branchMap = state.list[repositoryId]?.[branchId];
+      const branchMap = getBranchRevisions(state.list[repositoryId], branchId);
       if (branchMap && Object.keys(freshRevisions).length > 0) {
         for (const hash of Object.keys(branchMap)) {
           if (!freshRevisions[hash]) {
@@ -135,8 +140,8 @@ const revisionsSlice = createSlice({
             state.staleBranches[staleKey][revision] = true;
           }
 
-          const repoMap = (state.list[repositoryId] ??= {});
-          const branchMap = (repoMap[branchKey] ??= {});
+          const repoShards = (state.list[repositoryId] ??= Object.create(null));
+          const branchMap = ensureBranchRevisions(repoShards, branchKey);
 
           branchMap[revision] = {
             ...event,
@@ -159,13 +164,17 @@ const revisionsSlice = createSlice({
       const buckets = state.list[repositoryId];
       if (!buckets) return;
       const keep = new Set(keepBranchIds);
-      for (const branchId of Object.keys(buckets)) {
-        if (!keep.has(branchId)) delete buckets[branchId];
-      }
+      const dropped: string[] = [];
+      // Walk the original: reading every bucket through the draft makes Immer
+      // copy each shard and proxy each bucket, O(branches) per prune.
+      forEachBranchRevisions(original(buckets), (branchId) => {
+        if (!keep.has(branchId)) dropped.push(branchId);
+      });
+      for (const branchId of dropped) deleteBranchRevisions(buckets, branchId);
     });
     builder.addCase(revisionHistoryGapDropped, (state, action) => {
       const { repositoryId, branchId, hashes } = action.payload;
-      const branchMap = state.list[repositoryId]?.[branchId];
+      const branchMap = getBranchRevisions(state.list[repositoryId], branchId);
       if (!branchMap) return;
       for (const hash of hashes) {
         delete branchMap[hash];

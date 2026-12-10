@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
+import { shardBranchRevisions } from "@renderer/state/slices/revisionShards";
 import { describe, expect, it, vi } from "vitest";
 
 import { loreBranchList } from "../../actions/loreBranchList";
@@ -73,13 +74,13 @@ describe("repositoryStatePruneMiddleware", () => {
       revisions: {
         selectedRevisionsBranchId: "selected",
         list: {
-          "repo-1": {
+          "repo-1": shardBranchRevisions({
             live: {},
             remoteLive: {},
             archived: {},
             selected: {},
             gone: {},
-          },
+          }),
         },
       },
     }) as unknown as RootState;

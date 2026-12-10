@@ -12,6 +12,7 @@ import {
   loreBranchListEntries,
 } from "../slices/branchesSlice";
 import { removeRepository } from "../slices/repositoriesSlice";
+import { forEachBranchRevisions } from "../slices/revisionShards";
 import { loreRevisionHistoryEntries } from "../slices/revisionsSlice";
 import { loreUserInfoEntry } from "../slices/usersSlice";
 
@@ -97,8 +98,11 @@ export const repositoryStatePruneMiddleware: Middleware =
       if (selected) keep.add(selected);
       const current = state.branches.selectedBranchId;
       if (current) keep.add(current);
-      const buckets = state.revisions.list[repositoryId];
-      if (buckets && Object.keys(buckets).some((id) => !keep.has(id))) {
+      let hasStaleBucket = false;
+      forEachBranchRevisions(state.revisions.list[repositoryId], (id) => {
+        if (!keep.has(id)) hasStaleBucket = true;
+      });
+      if (hasStaleBucket) {
         storeApi.dispatch(
           revisionBucketsPruned({ repositoryId, keepBranchIds: [...keep] })
         );

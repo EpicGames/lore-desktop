@@ -6,6 +6,7 @@ import { createSelector } from "@reduxjs/toolkit";
 import { deriveRevisionTitle } from "./deriveRevisionTitle";
 import { lastLoadedRepositorySelector } from "./lastLoadedRepositorySelector";
 import { revisionsHistorySelectedBranchIdSelector } from "./revisionsHistorySelectedBranchIdSelector";
+import { getBranchRevisions } from "../slices/revisionShards";
 
 import type { RevisionHistoryMetadata } from "../actions/loreRevisionHistory";
 import type { RootState } from "../store";
@@ -136,7 +137,10 @@ export function selectRevisionsForBranch(
   let selector = branchSelectorCache[`${repositoryId}:${branchId}`];
   if (!selector) {
     selector = createSelector(
-      [(s: RootState) => s.revisions.list[repositoryId]?.[branchId]],
+      [
+        (s: RootState) =>
+          getBranchRevisions(s.revisions.list[repositoryId], branchId),
+      ],
       dedupAndSortRevisions
     );
     branchSelectorCache[`${repositoryId}:${branchId}`] = selector;
@@ -160,7 +164,7 @@ const selectedBranchRevisionsSelector = createSelector(
   ],
   (repositoryId, list, selectedBranchId) => {
     if (!repositoryId || !selectedBranchId) return undefined;
-    return list[repositoryId]?.[selectedBranchId];
+    return getBranchRevisions(list[repositoryId], selectedBranchId);
   }
 );
 

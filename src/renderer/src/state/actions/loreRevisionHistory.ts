@@ -16,6 +16,7 @@ import { ulid } from "ulid";
 
 import { createRowRequestCountReporter, progressRowIdFor } from "./progressRow";
 import { revisionHistoryGapDropped } from "./revisionHistoryGapDropped";
+import { getBranchRevisions } from "../slices/revisionShards";
 
 import type { RootState } from "../store";
 import type { LoreRevisionHistoryArgs } from "@lore-vcs/sdk/types/args";
@@ -140,7 +141,7 @@ export const loreRevisionHistory = createAsyncThunk<
   // revisions out of the store.
   const knownHashes =
     fromRevision && branchKey
-      ? state.revisions.list[repositoryId]?.[branchKey]
+      ? getBranchRevisions(state.revisions.list[repositoryId], branchKey)
       : undefined;
   const hasKnownHashes = Boolean(
     knownHashes && Object.keys(knownHashes).length > 0

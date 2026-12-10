@@ -1,6 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
+import {
+  shardBranchRevisions,
+  getBranchRevisions,
+} from "@renderer/state/slices/revisionShards";
 import { sliceTester } from "@renderer/utils/sliceTester";
 import { ulid } from "ulid";
 
@@ -22,7 +26,7 @@ import {
 } from "../actions/repositoryState";
 import { revisionHistoryGapDropped } from "../actions/revisionHistoryGapDropped";
 
-import type { IInitialStateType } from "./revisionsSlice";
+import type { IInitialStateType, RevisionListEntry } from "./revisionsSlice";
 import type { RevisionHistoryMetadata } from "../actions/loreRevisionHistory";
 import type { LoreRevisionHistoryEntryEventData } from "@lore-vcs/sdk/types/events";
 import type { CorrelatedEvent } from "@shared/invoke";
@@ -73,7 +77,7 @@ describe("revisionsSlice", () => {
       selectedRevisionsBranchId: null,
       selectedRevisionsRepositoryId: null,
       list: {
-        "repo-1": {
+        "repo-1": shardBranchRevisions({
           main: {
             ["revision-hash"]: {
               revision: "revision-hash",
@@ -82,7 +86,7 @@ describe("revisionsSlice", () => {
               metadata: payload.metadata,
             },
           },
-        },
+        }),
       },
     });
   });
@@ -123,7 +127,7 @@ describe("revisionsSlice", () => {
       selectedRevisionsBranchId: null,
       selectedRevisionsRepositoryId: null,
       list: {
-        "repo-1": {
+        "repo-1": shardBranchRevisions({
           "new-branch-id": {
             ["revision-hash"]: {
               revision: "revision-hash",
@@ -132,7 +136,7 @@ describe("revisionsSlice", () => {
               metadata: payload.metadata,
             },
           },
-        },
+        }),
       },
     });
   });
@@ -145,7 +149,7 @@ describe("revisionsSlice", () => {
       staleBranches: {},
       selectedRevisionsBranchId: null,
       list: {
-        "repo-1": {
+        "repo-1": shardBranchRevisions({
           main: {
             ["revision-hash"]: {
               revision: "revision-hash",
@@ -154,7 +158,7 @@ describe("revisionsSlice", () => {
               metadata: { repositoryId: "repo-1", branch: "main" },
             },
           },
-        },
+        }),
       },
     } as unknown as IInitialStateType;
 
@@ -185,10 +189,12 @@ describe("revisionsSlice", () => {
       staleBranches: {},
       selectedRevisionsBranchId: null,
       list: {
-        "repo-1": {
+        "repo-1": shardBranchRevisions({
           main: {
-            ["revision-hash"]:
-              initialState.list["repo-1"]["main"]["revision-hash"],
+            ["revision-hash"]: getBranchRevisions(
+              initialState.list["repo-1"],
+              "main"
+            )!["revision-hash"],
             ["revision-hash-2"]: {
               revision: "revision-hash-2",
               revisionNumber: 124,
@@ -196,7 +202,7 @@ describe("revisionsSlice", () => {
               metadata: payload.metadata,
             },
           },
-        },
+        }),
       },
     });
   });
@@ -250,7 +256,9 @@ describe("revisionsSlice", () => {
     state = reducer(state, makeEntry("rev-local", 99));
     state = reducer(state, makeEntry("rev-forked", 99));
 
-    expect(Object.keys(state.list["repo-1"]["main"])).toHaveLength(3);
+    expect(
+      Object.keys(getBranchRevisions(state.list["repo-1"], "main")!)
+    ).toHaveLength(3);
 
     // Mark stale, then simulate fresh fetch that only returns shared + local + merge
     state = reducer(
@@ -262,7 +270,9 @@ describe("revisionsSlice", () => {
     state = reducer(state, makeEntry("rev-merge", 100));
 
     // All 4 still present (old + new merged together)
-    expect(Object.keys(state.list["repo-1"]["main"])).toHaveLength(4);
+    expect(
+      Object.keys(getBranchRevisions(state.list["repo-1"], "main")!)
+    ).toHaveLength(4);
 
     // Prune removes only rev-forked (not in fresh fetch)
     state = reducer(
@@ -270,7 +280,9 @@ describe("revisionsSlice", () => {
       pruneStaleBranchRevisions({ repositoryId: "repo-1", branchId: "main" })
     );
 
-    const remaining = Object.keys(state.list["repo-1"]["main"]);
+    const remaining = Object.keys(
+      getBranchRevisions(state.list["repo-1"], "main")!
+    );
     expect(remaining).toHaveLength(3);
     expect(remaining).toContain("rev-shared");
     expect(remaining).toContain("rev-local");
@@ -297,7 +309,9 @@ describe("revisionsSlice", () => {
 
     let state = reducer(initialState, makeEntry("rev-1", 1));
     state = reducer(state, makeEntry("rev-2", 2));
-    expect(Object.keys(state.list["repo-1"]["main"])).toHaveLength(2);
+    expect(
+      Object.keys(getBranchRevisions(state.list["repo-1"], "main")!)
+    ).toHaveLength(2);
 
     // A failed refetch (e.g. "not found") marks the branch stale but streams
     // no entries; pruning must not wipe the cached list.
@@ -310,7 +324,9 @@ describe("revisionsSlice", () => {
       pruneStaleBranchRevisions({ repositoryId: "repo-1", branchId: "main" })
     );
 
-    expect(Object.keys(state.list["repo-1"]["main"])).toHaveLength(2);
+    expect(
+      Object.keys(getBranchRevisions(state.list["repo-1"], "main")!)
+    ).toHaveLength(2);
     expect(state.staleBranches).toEqual({});
   });
 
@@ -337,16 +353,22 @@ describe("revisionsSlice", () => {
     let state = reducer(initialState, makeEntry("main", "rev-1", 1));
     state = reducer(state, makeEntry("main", "rev-2", 2));
     state = reducer(state, makeEntry("feature", "rev-3", 3));
-    expect(Object.keys(state.list["repo-1"]["main"])).toHaveLength(2);
+    expect(
+      Object.keys(getBranchRevisions(state.list["repo-1"], "main")!)
+    ).toHaveLength(2);
 
     state = reducer(
       state,
       clearBranchRevisions({ repositoryId: "repo-1", branchId: "main" })
     );
 
-    expect(Object.keys(state.list["repo-1"]["main"])).toHaveLength(0);
+    expect(
+      Object.keys(getBranchRevisions(state.list["repo-1"], "main")!)
+    ).toHaveLength(0);
     // Other branches are untouched.
-    expect(Object.keys(state.list["repo-1"]["feature"])).toEqual(["rev-3"]);
+    expect(
+      Object.keys(getBranchRevisions(state.list["repo-1"], "feature")!)
+    ).toEqual(["rev-3"]);
   });
 
   it("clearBranchRevisions is a no-op for an unknown repo / branch", () => {
@@ -358,13 +380,13 @@ describe("revisionsSlice", () => {
   });
 
   it("drops a removed repository's histories and stale markers only", () => {
-    const entry = {} as IInitialStateType["list"][string][string][string];
+    const entry = {} as RevisionListEntry;
     const state = reducer(
       {
         ...initialState,
         list: {
-          "repo-1": { main: { a: entry } },
-          "repo-2": { main: { b: entry } },
+          "repo-1": shardBranchRevisions({ main: { a: entry } }),
+          "repo-2": shardBranchRevisions({ main: { b: entry } }),
         },
         staleBranches: { "repo-1:main": {}, "repo-2:main": {} },
       },
@@ -375,27 +397,35 @@ describe("revisionsSlice", () => {
   });
 
   it("prunes histories of branches outside the keep list", () => {
-    const entry = {} as IInitialStateType["list"][string][string][string];
-    const state = reducer(
-      {
-        ...initialState,
-        list: { "repo-1": { live: { a: entry }, gone: { b: entry } } },
-      },
-      revisionBucketsPruned({ repositoryId: "repo-1", keepBranchIds: ["live"] })
-    );
-    expect(Object.keys(state.list["repo-1"])).toEqual(["live"]);
-  });
-
-  it("revisionHistoryGapDropped removes only the given hashes from one branch", () => {
-    const entry = {} as IInitialStateType["list"][string][string][string];
+    const entry = {} as RevisionListEntry;
     const state = reducer(
       {
         ...initialState,
         list: {
-          "repo-1": {
+          "repo-1": shardBranchRevisions({
+            live: { a: entry },
+            gone: { b: entry },
+          }),
+        },
+      },
+      revisionBucketsPruned({ repositoryId: "repo-1", keepBranchIds: ["live"] })
+    );
+    expect(getBranchRevisions(state.list["repo-1"], "live")).toEqual({
+      a: entry,
+    });
+    expect(getBranchRevisions(state.list["repo-1"], "gone")).toBeUndefined();
+  });
+
+  it("revisionHistoryGapDropped removes only the given hashes from one branch", () => {
+    const entry = {} as RevisionListEntry;
+    const state = reducer(
+      {
+        ...initialState,
+        list: {
+          "repo-1": shardBranchRevisions({
             main: { fresh: entry, old1: entry, old2: entry },
             feature: { old1: entry },
-          },
+          }),
         },
       },
       revisionHistoryGapDropped({
@@ -405,8 +435,12 @@ describe("revisionsSlice", () => {
       })
     );
 
-    expect(Object.keys(state.list["repo-1"]["main"])).toEqual(["fresh"]);
-    expect(Object.keys(state.list["repo-1"]["feature"])).toEqual(["old1"]);
+    expect(
+      Object.keys(getBranchRevisions(state.list["repo-1"], "main")!)
+    ).toEqual(["fresh"]);
+    expect(
+      Object.keys(getBranchRevisions(state.list["repo-1"], "feature")!)
+    ).toEqual(["old1"]);
   });
 
   it("sets selectedRevisionsBranchId", () => {

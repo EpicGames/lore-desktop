@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { LoreEventTag } from "@lore-vcs/sdk/types/enums";
+import { shardBranchRevisions } from "@renderer/state/slices/revisionShards";
 import { isProgressRowCommand } from "@renderer/utils/loreProgressRowCommands";
 import {
   afterEach,
@@ -202,11 +203,11 @@ const runFrom = (opts: {
       revisions: {
         list: hashes.length
           ? {
-              [repositoryId]: {
+              [repositoryId]: shardBranchRevisions({
                 [branchKey]: Object.fromEntries(
                   hashes.map((hash) => [hash, {}])
                 ),
-              },
+              }),
             }
           : {},
         selectedRevisionsBranchId: null,

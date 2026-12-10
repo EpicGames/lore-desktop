@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
+import { shardBranchRevisions } from "@renderer/state/slices/revisionShards";
 import { describe, expect, it } from "vitest";
 
 import { archivedBranchesSelector } from "../archivedBranchesSelector";
@@ -415,7 +416,9 @@ describe("selectRevisionsForBranch", () => {
     }
     return {
       revisions: {
-        list: { [repositoryId]: { [branchId]: branchMap } },
+        list: {
+          [repositoryId]: shardBranchRevisions({ [branchId]: branchMap }),
+        },
       },
     } as unknown as RootState;
   }
@@ -427,7 +430,7 @@ describe("selectRevisionsForBranch", () => {
 
   it("returns [] when no slice entry exists for the branch", () => {
     const state = {
-      revisions: { list: { "repo-1": {} } },
+      revisions: { list: { "repo-1": shardBranchRevisions({}) } },
     } as unknown as RootState;
     expect(selectRevisionsForBranch(state, "repo-1", "missing")).toEqual([]);
   });

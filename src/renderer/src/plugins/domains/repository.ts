@@ -32,6 +32,7 @@ import {
   lastLoadedRepositorySelector,
 } from "@renderer/state/selectors/lastLoadedRepositorySelector";
 import { setBranchFilter } from "@renderer/state/slices/globalSlice";
+import { forEachBranchRevisions } from "@renderer/state/slices/revisionShards";
 import {
   awaitLoreInvoke,
   isCancellation,
@@ -365,14 +366,13 @@ function selectRevisionIndex(
   if (!selector) {
     selector = createSelector(
       [(s: RootState) => s.revisions.list[repoId]],
-      (byBranch): Record<string, Revision> => {
+      (shards): Record<string, Revision> => {
         const index: Record<string, Revision> = Object.create(null);
-        if (!byBranch) return index;
-        for (const bucket of Object.values(byBranch)) {
+        forEachBranchRevisions(shards, (_branchId, bucket) => {
           for (const entry of Object.values(bucket)) {
             index[entry.revision] = entry as unknown as Revision;
           }
-        }
+        });
         return index;
       }
     );
