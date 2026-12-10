@@ -10,8 +10,9 @@ import {
   symlinkSync,
   writeFileSync,
 } from "fs";
+import { lstat, readdir } from "fs/promises";
 import { tmpdir } from "os";
-import { join } from "path";
+import { basename, join } from "path";
 
 import {
   afterAll,
@@ -27,9 +28,50 @@ import {
 import { readDirTree } from "./readDirTree";
 import { clearRealpathRootCache } from "../utils/resolveInsideDirectory";
 
+import type { FsNode } from "@shared/fs";
 import type * as FsModuleNs from "fs";
+import type * as FsPromisesModuleNs from "fs/promises";
 
+type Dirent = FsModuleNs.Dirent;
 type FsModule = typeof FsModuleNs;
+type FsPromisesModule = typeof FsPromisesModuleNs;
+
+// Wrapped (not replaced) so the tree is still read from disk, while a test
+// can count lstat calls or hand back a directory listing a real disk won't.
+vi.mock("fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<FsPromisesModule>();
+  return {
+    ...actual,
+    lstat: vi.fn(actual.lstat),
+    readdir: vi.fn(actual.readdir),
+  };
+});
+
+const MARKER_NAMES = [".lore", ".urc"];
+
+// Entry lstats, leaving out the nested-repository marker checks every
+// directory makes.
+function entryLstatPaths(): string[] {
+  return vi
+    .mocked(lstat)
+    .mock.calls.map(([target]) => String(target))
+    .filter((target) => !MARKER_NAMES.includes(basename(target)));
+}
+
+type DirentKind = "file" | "directory" | "symlink" | "unknown";
+
+function fakeDirent(name: string, kind: DirentKind): Dirent {
+  return {
+    name,
+    isFile: () => kind === "file",
+    isDirectory: () => kind === "directory",
+    isSymbolicLink: () => kind === "symlink",
+    isBlockDevice: () => false,
+    isCharacterDevice: () => false,
+    isFIFO: () => false,
+    isSocket: () => false,
+  } as unknown as Dirent;
+}
 
 // realpath.native is wrapped (not replaced) so a test can simulate a VFS
 // mount (SWFS, FUSE) that rejects the native call while readdir,
@@ -44,6 +86,8 @@ vi.mock("fs", async (importOriginal) => {
 });
 
 let dir: string;
+let outsideDir: string;
+let plainOnlyDir: string;
 
 beforeAll(() => {
   dir = mkdtempSync(join(tmpdir(), "rdt-"));
@@ -81,10 +125,38 @@ beforeAll(() => {
   // A directory symlink into the nested repository: the boundary has to
   // hold on this path too, not just for a physical directory entry.
   symlinkSync(join(dir, "nested"), join(dir, "nested-link"), "dir");
+
+  // In-repo links to a folder and a file, a dangling link, and a link out of
+  // the repository.
+  symlinkSync(join(dir, "plain"), join(dir, "plain-link"), "dir");
+  symlinkSync(join(dir, "z-file.txt"), join(dir, "file-link"), "file");
+  symlinkSync(join(dir, "missing-target"), join(dir, "dangling-link"), "file");
+  outsideDir = mkdtempSync(join(tmpdir(), "rdt-outside-"));
+  writeFileSync(join(outsideDir, "host.txt"), "host");
+  symlinkSync(outsideDir, join(dir, "escape-link"), "dir");
+
+  // Its lstat is made to fail where a test needs a per-entry error node; a
+  // symlink is the kind of entry that still gets one.
+  symlinkSync(join(dir, "z-file.txt"), join(dir, "broken-link"), "file");
+
+  // Only plain files and folders, for counting lstat calls.
+  plainOnlyDir = mkdtempSync(join(tmpdir(), "rdt-plain-"));
+  mkdirSync(join(plainOnlyDir, "src"));
+  mkdirSync(join(plainOnlyDir, "src", "deep"));
+  writeFileSync(join(plainOnlyDir, "src", "deep", "c.txt"), "c");
+  writeFileSync(join(plainOnlyDir, "src", "b.txt"), "b");
+  writeFileSync(join(plainOnlyDir, "a.txt"), "a");
 });
 
 afterAll(() => {
   rmSync(dir, { recursive: true, force: true });
+  rmSync(outsideDir, { recursive: true, force: true });
+  rmSync(plainOnlyDir, { recursive: true, force: true });
+});
+
+afterEach(() => {
+  vi.mocked(lstat).mockReset();
+  vi.mocked(readdir).mockReset();
 });
 
 describe("readDirTree", () => {
@@ -247,5 +319,213 @@ describe("readDirTree", () => {
 
       expect(link?.symlinkTarget).toBe("nested");
     });
+  });
+});
+
+describe("readDirTree entry types", () => {
+  it("f26625-1: types plain files and folders from the listing, with no lstat per entry", async () => {
+    const nodes = await readDirTree(plainOnlyDir, 2, plainOnlyDir);
+
+    expect(nodes.map((n) => [n.name, n.type])).toEqual([
+      ["src", "directory"],
+      ["a.txt", "file"],
+    ]);
+    expect(nodes[0].children?.map((n) => [n.name, n.type])).toEqual([
+      ["deep", "directory"],
+      ["b.txt", "file"],
+    ]);
+    expect(entryLstatPaths()).toEqual([]);
+    expect(vi.mocked(readdir)).toHaveBeenCalledWith(plainOnlyDir, {
+      withFileTypes: true,
+    });
+  });
+
+  it("f26625-1: still lstats a symlink, and only the symlink", async () => {
+    await readDirTree(dir, 0, dir);
+
+    expect(
+      entryLstatPaths()
+        .map((p) => basename(p))
+        .sort()
+    ).toEqual([
+      "broken-link",
+      "dangling-link",
+      "escape-link",
+      "file-link",
+      "meta-link",
+      "nested-link",
+      "plain-link",
+    ]);
+  });
+
+  it("f26625-2: lets lstat decide an entry the listing calls a symlink or cannot type", async () => {
+    vi.mocked(readdir).mockResolvedValueOnce([
+      // A folder reported as a symlink, as a Windows reparse point can be.
+      fakeDirent("plain", "symlink"),
+      // FUSE reporting no type at all.
+      fakeDirent("z-file.txt", "unknown"),
+      fakeDirent("nested-link", "unknown"),
+      fakeDirent("vanished", "symlink"),
+    ] as never);
+
+    const nodes = await readDirTree(dir, 1, dir);
+
+    expect(entryLstatPaths()).toEqual([
+      join(dir, "plain"),
+      join(dir, "z-file.txt"),
+      join(dir, "nested-link"),
+      join(dir, "vanished"),
+    ]);
+    const byName = Object.fromEntries(nodes.map((n) => [n.name, n]));
+    expect(byName.plain.type).toBe("directory");
+    expect(byName.plain.children?.map((c) => c.name)).toEqual(["a.txt"]);
+    expect(byName["z-file.txt"].type).toBe("file");
+    expect(byName["nested-link"]).toMatchObject({
+      type: "symlink",
+      symlinkTargetType: "directory",
+      isNestedRepository: true,
+    });
+    expect(byName.vanished.type).toBe("other");
+    expect(byName.vanished.error).toMatch(/ENOENT/);
+  });
+
+  it("f26625-2: keeps a per-entry error node when the typed listing fails on one entry", async () => {
+    // Node lstats an unknown-type entry inside readdir and rejects the whole
+    // call if that fails.
+    const actual = await vi.importActual<FsPromisesModule>("fs/promises");
+    vi.mocked(readdir).mockRejectedValueOnce(new Error("EIO: i/o error"));
+    vi.mocked(lstat).mockImplementation(async (target, options) => {
+      if (target === join(plainOnlyDir, "a.txt")) {
+        throw new Error("EIO: i/o error");
+      }
+      return actual.lstat(target, options);
+    });
+
+    const nodes = await readDirTree(plainOnlyDir, 0, plainOnlyDir);
+
+    expect(nodes).toStrictEqual([
+      {
+        name: "src",
+        fullPath: join(plainOnlyDir, "src"),
+        relativePath: "src",
+        type: "directory",
+      },
+      {
+        name: "a.txt",
+        fullPath: join(plainOnlyDir, "a.txt"),
+        relativePath: "a.txt",
+        type: "other",
+        error: "EIO: i/o error",
+      },
+    ]);
+  });
+
+  it("f26625-3: resolves in-repo links to their target and does not follow escaping, metadata or dangling ones", async () => {
+    const nodes = await readDirTree(dir, 1, dir);
+    const byName = Object.fromEntries(nodes.map((n) => [n.name, n]));
+
+    expect(byName["plain-link"]).toMatchObject({
+      type: "symlink",
+      symlinkTarget: "plain",
+      symlinkTargetType: "directory",
+    });
+    expect(byName["plain-link"].children?.map((c) => c.name)).toEqual([
+      "a.txt",
+    ]);
+    expect(byName["file-link"]).toMatchObject({
+      type: "symlink",
+      symlinkTarget: "z-file.txt",
+      symlinkTargetType: "file",
+    });
+    for (const name of ["escape-link", "meta-link", "dangling-link"]) {
+      expect(byName[name].type).toBe("symlink");
+      expect(byName[name].symlinkTargetType).toBe("other");
+      expect(byName[name].symlinkTarget).toBeUndefined();
+      expect(byName[name].children).toBeUndefined();
+    }
+  });
+
+  it("f26625-4: produces the same names, types, order, flags and error nodes for the fixture", async () => {
+    const actual = await vi.importActual<FsPromisesModule>("fs/promises");
+    vi.mocked(lstat).mockImplementation(async (target, options) => {
+      if (target === join(dir, "broken-link")) {
+        throw new Error("EACCES: permission denied");
+      }
+      return actual.lstat(target, options);
+    });
+
+    const nodes = await readDirTree(dir, 2, dir);
+
+    const at = (name: string) => ({
+      name,
+      fullPath: join(dir, name),
+      relativePath: name,
+    });
+    const expected: FsNode[] = [
+      { ...at("nested"), type: "directory", isNestedRepository: true },
+      { ...at("nested-legacy"), type: "directory", isNestedRepository: true },
+      {
+        ...at("nested-link"),
+        type: "symlink",
+        symlinkTarget: "nested",
+        symlinkTargetType: "directory",
+        isNestedRepository: true,
+      },
+      {
+        ...at("plain"),
+        type: "directory",
+        children: [
+          {
+            name: "a.txt",
+            fullPath: join(dir, "plain", "a.txt"),
+            relativePath: "plain/a.txt",
+            type: "file",
+          },
+        ],
+      },
+      {
+        ...at("plain-link"),
+        type: "symlink",
+        symlinkTarget: "plain",
+        symlinkTargetType: "directory",
+        children: [
+          {
+            name: "a.txt",
+            fullPath: join(dir, "plain-link", "a.txt"),
+            relativePath: "plain-link/a.txt",
+            type: "file",
+            isInsideSymlink: true,
+          },
+        ],
+      },
+      {
+        ...at("with-git"),
+        type: "directory",
+        children: [
+          {
+            name: "b.txt",
+            fullPath: join(dir, "with-git", "b.txt"),
+            relativePath: "with-git/b.txt",
+            type: "file",
+          },
+        ],
+      },
+      {
+        ...at("file-link"),
+        type: "symlink",
+        symlinkTarget: "z-file.txt",
+        symlinkTargetType: "file",
+      },
+      { ...at("z-file.txt"), type: "file" },
+      {
+        ...at("broken-link"),
+        type: "other",
+        error: "EACCES: permission denied",
+      },
+      { ...at("dangling-link"), type: "symlink", symlinkTargetType: "other" },
+      { ...at("escape-link"), type: "symlink", symlinkTargetType: "other" },
+      { ...at("meta-link"), type: "symlink", symlinkTargetType: "other" },
+    ];
+    expect(nodes).toStrictEqual(expected);
   });
 });

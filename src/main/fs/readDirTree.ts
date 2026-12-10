@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
-import { type Stats } from "fs";
+import { type Dirent } from "fs";
 import { lstat, readdir, stat } from "fs/promises";
 import path from "path";
 
@@ -36,6 +36,40 @@ async function hasNestedRepositoryMarker(dirPath: string): Promise<boolean> {
   }
   return false;
 }
+
+// Node lstats an entry of unknown type inside readdir itself and rejects the
+// whole listing if that lstat fails; the names-only retry keeps such an entry
+// as its own error node, so one broken entry doesn't hide the folder.
+async function listEntries(root: string): Promise<(Dirent | string)[]> {
+  try {
+    return await readdir(root, { withFileTypes: true });
+  } catch {
+    return await readdir(root);
+  }
+}
+
+// Only a plain file or folder is taken from the listing. A Windows reparse
+// point can be reported as a symlink without being one, and FUSE can report
+// no type at all, so those get a real lstat and are classified as they always
+// were.
+async function entryType(
+  entry: Dirent | string,
+  full: string
+): Promise<FsNode["type"]> {
+  if (typeof entry !== "string" && !entry.isSymbolicLink()) {
+    if (entry.isDirectory()) return "directory";
+    if (entry.isFile()) return "file";
+  }
+  const lst = await lstat(full);
+  return lst.isSymbolicLink()
+    ? "symlink"
+    : lst.isDirectory()
+      ? "directory"
+      : lst.isFile()
+        ? "file"
+        : "other";
+}
+
 export async function readDirTree(
   root: string,
   depth: number,
@@ -56,9 +90,9 @@ export async function readDirTree(
 
   const maxDepth = Math.max(0, depth ?? 0);
 
-  let entries: string[];
+  let entries: (Dirent | string)[];
   try {
-    entries = await readdir(root);
+    entries = await listEntries(root);
   } catch (err) {
     return [
       {
@@ -74,20 +108,21 @@ export async function readDirTree(
   const results: FsNode[] = [];
 
   for (const entry of entries) {
-    const full = path.join(root, entry);
+    const name = typeof entry === "string" ? entry : entry.name;
+    const full = path.join(root, name);
     const relative = unifyPath(path.relative(repositoryPath, full));
 
     // Metadata (.lore, .urc, .git) at any depth is refused by the file
     // handlers, so it is never listed either. A nested repository is still
     // detected by its marker, not by listing it.
-    if (isMetadataDirName(entry)) continue;
+    if (isMetadataDirName(name)) continue;
 
-    let lst: Stats;
+    let type: FsNode["type"];
     try {
-      lst = await lstat(full);
+      type = await entryType(entry, full);
     } catch (err) {
       results.push({
-        name: entry,
+        name,
         fullPath: full,
         relativePath: relative,
         type: "other",
@@ -96,18 +131,11 @@ export async function readDirTree(
       continue;
     }
 
-    // Determine type
     const node: FsNode = {
-      name: entry,
+      name,
       fullPath: full,
       relativePath: relative,
-      type: lst.isSymbolicLink()
-        ? "symlink"
-        : lst.isDirectory()
-          ? "directory"
-          : lst.isFile()
-            ? "file"
-            : "other",
+      type,
     };
 
     if (insideSymlink) {

@@ -12,10 +12,10 @@ import type { FsNode } from "@shared/fs";
 //
 // Measured on a large-repository repro (552 directories, 50k files, warm cache):
 // throughput plateaus at ~8 concurrent listings and is flat from there to 256
-// (220 ms vs 228 ms). Notably the plateau does *not* track the main process's
-// UV_THREADPOOL_SIZE — it sits at ~8 whether the pool is 4, 16 or 64 — because
-// readDirTree awaits its per-entry lstat sequentially, so a listing holds one
-// pool slot at a time and the serial chain, not pool width, is the limit.
+// (220 ms vs 228 ms), whatever the main process's UV_THREADPOOL_SIZE. That was
+// when readDirTree awaited an lstat per entry, so a listing held one pool slot
+// at a time; it now takes plain files' and folders' types from one readdir, and
+// the plateau has not been re-measured since.
 //
 // So this value is headroom rather than throughput tuning. It is kept well
 // above the plateau because the measurement is fs-only and excludes the
