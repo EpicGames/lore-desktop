@@ -408,25 +408,28 @@ describe("shortCircuits", () => {
       });
     });
 
-    it("branch route with Length: -1 passes {length: 500} without onlyBranch (absent = undefined)", () => {
-      const stream = makeStream();
-      const { handler } = createRevisionHistoryHandler({
-        commands: { stream } as never,
-        hashIndex: createRevisionByHashIndex(),
-        emit: vi.fn(),
-        log: { warn: vi.fn() },
-      });
+    it.each([-1, 2147483647])(
+      "branch route with Length: %i passes {length: 500} without onlyBranch (absent = undefined)",
+      (noLimit) => {
+        const stream = makeStream();
+        const { handler } = createRevisionHistoryHandler({
+          commands: { stream } as never,
+          hashIndex: createRevisionByHashIndex(),
+          emit: vi.fn(),
+          log: { warn: vi.fn() },
+        });
 
-      handler("cmd-nolimit", { Branch: "a", Length: -1 });
+        handler("cmd-nolimit", { Branch: "a", Length: noLimit });
 
-      expect(stream).toHaveBeenCalledTimes(1);
-      expect(stream.mock.calls[0][0]).toBe("repository.fetchRevisions");
-      expect(stream.mock.calls[0][1]).toMatchObject({
-        branchIds: ["a"],
-        length: 500,
-      });
-      expect(stream.mock.calls[0][1]).not.toHaveProperty("onlyBranch");
-    });
+        expect(stream).toHaveBeenCalledTimes(1);
+        expect(stream.mock.calls[0][0]).toBe("repository.fetchRevisions");
+        expect(stream.mock.calls[0][1]).toMatchObject({
+          branchIds: ["a"],
+          length: 500,
+        });
+        expect(stream.mock.calls[0][1]).not.toHaveProperty("onlyBranch");
+      }
+    );
 
     it("branch route with explicit Length: 50 and only_branch: false passes {length: 50, onlyBranch: false}", () => {
       const stream = makeStream();
@@ -557,28 +560,31 @@ describe("shortCircuits", () => {
       });
     });
 
-    it("revisionHistory fall-through defaults Length: -1 to 100 and stops at a known revision", () => {
-      const stream = makeStream();
-      const { handler } = createRevisionHistoryHandler({
-        commands: { stream } as never,
-        hashIndex: createRevisionByHashIndex(),
-        emit: vi.fn(),
-        log: { warn: vi.fn() },
-      });
+    it.each([-1, 2147483647])(
+      "revisionHistory fall-through defaults Length: %i to 100 and stops at a known revision",
+      (noLimit) => {
+        const stream = makeStream();
+        const { handler } = createRevisionHistoryHandler({
+          commands: { stream } as never,
+          hashIndex: createRevisionByHashIndex(),
+          emit: vi.fn(),
+          log: { warn: vi.fn() },
+        });
 
-      handler("cmd-fallthrough-nolen", {
-        Revision: "unknown-hash",
-        Length: -1,
-      });
+        handler("cmd-fallthrough-nolen", {
+          Revision: "unknown-hash",
+          Length: noLimit,
+        });
 
-      expect(stream).toHaveBeenCalledTimes(1);
-      expect(stream.mock.calls[0][0]).toBe("repository.revisionHistory");
-      expect(stream.mock.calls[0][1]).toEqual({
-        revision: "unknown-hash",
-        length: 100,
-        stopAtKnown: true,
-      });
-    });
+        expect(stream).toHaveBeenCalledTimes(1);
+        expect(stream.mock.calls[0][0]).toBe("repository.revisionHistory");
+        expect(stream.mock.calls[0][1]).toEqual({
+          revision: "unknown-hash",
+          length: 100,
+          stopAtKnown: true,
+        });
+      }
+    );
 
     it("revisionHistory fall-through preserves an explicit length", () => {
       const stream = makeStream();

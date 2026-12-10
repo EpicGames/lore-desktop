@@ -30,6 +30,7 @@ export const DEFAULT_LABEL_INTERVAL = 1200; // World units between branch labels
 export const ARRIVAL_FLUSH_INTERVAL_MS = 250;
 export const INITIAL_LOAD_REVISION_COUNT = 50;
 export const DATED_FETCH_CAP = 100;
+export const LORE_MAX_WALK_LENGTH = 2147483647;
 export const ARCHIVE_ICON_HALF_SIZE = 9;
 export const ARCHIVE_ICON_CORNER_RADIUS = 4;
 export const ARCHIVE_ICON_CONNECTOR_GAP = 6;

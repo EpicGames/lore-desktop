@@ -391,6 +391,19 @@ describe("ipcMiddleware", () => {
         });
       });
 
+      it("Should send a dated walk's explicit zero length unchanged", () => {
+        const middleware =
+          createIPCMiddleware(ipcProvider)(storeMock)(nextMock);
+
+        void middleware(
+          revisionHistoryRequested({ branchId: "branch-1", date: 1, length: 0 })
+        );
+
+        expect(ipcProvider.sendCalls[0].args).toEqual(
+          expect.objectContaining({ Length: 0 })
+        );
+      });
+
       it("Should send REVISION_HISTORY command with revision id", () => {
         const middleware =
           createIPCMiddleware(ipcProvider)(storeMock)(nextMock);
@@ -3815,7 +3828,7 @@ describe("ipcMiddleware", () => {
           Revision: "parent-rev",
           Remote: false,
           Local: true,
-          Length: -1,
+          Length: 2147483647,
           only_branch: true,
           date: undefined,
         },
@@ -3830,7 +3843,11 @@ describe("ipcMiddleware", () => {
       replyToBranchInfo("deleted-personal", "personal");
 
       expect(parentWalkSends().map((call) => call.args)).toEqual([
-        expect.objectContaining({ Remote: true, Local: false, Length: -1 }),
+        expect.objectContaining({
+          Remote: true,
+          Local: false,
+          Length: 2147483647,
+        }),
       ]);
     });
 
@@ -3842,7 +3859,7 @@ describe("ipcMiddleware", () => {
       replyToBranchInfo("deleted-personal", "personal");
 
       expect(parentWalkSends().map((call) => call.args)).toEqual([
-        expect.objectContaining({ Remote: true, Length: -1 }),
+        expect.objectContaining({ Remote: true, Length: 2147483647 }),
       ]);
       expect(
         (parentWalkSends()[0].args as Record<string, unknown>).Local
@@ -3863,7 +3880,7 @@ describe("ipcMiddleware", () => {
           Revision: "parent-rev",
           Local: true,
           date: CUTOFF,
-          Length: -1,
+          Length: 2147483647,
           only_branch: true,
         }),
       ]);
@@ -3894,7 +3911,7 @@ describe("ipcMiddleware", () => {
         )
       ).toEqual([]);
       expect(parentWalkSends().map((call) => call.args)).toEqual([
-        expect.objectContaining({ date: CUTOFF, Length: -1 }),
+        expect.objectContaining({ date: CUTOFF, Length: 2147483647 }),
       ]);
     });
 
@@ -3908,7 +3925,7 @@ describe("ipcMiddleware", () => {
 
       expect(branchInfoSends()).toEqual([]);
       expect(parentWalkSends().map((call) => call.args)).toEqual([
-        expect.objectContaining({ Length: -1, date: undefined }),
+        expect.objectContaining({ Length: 2147483647, date: undefined }),
       ]);
     });
 
@@ -3923,7 +3940,7 @@ describe("ipcMiddleware", () => {
       replyToBranchInfo("unknown-archive", null);
 
       expect(parentWalkSends().map((call) => call.args)).toEqual([
-        expect.objectContaining({ date: CUTOFF, Length: -1 }),
+        expect.objectContaining({ date: CUTOFF, Length: 2147483647 }),
       ]);
       expect(warn).toHaveBeenCalledWith(
         expect.stringContaining("unknown-archive")
@@ -4402,7 +4419,7 @@ describe("ipcMiddleware", () => {
         expect(parentWalkSends().map((call) => call.args)).toEqual([
           expect.objectContaining({
             Revision: "parent-rev",
-            Length: -1,
+            Length: 2147483647,
             date: undefined,
           }),
         ]);
@@ -4537,7 +4554,7 @@ describe("ipcMiddleware", () => {
             Revision: "parent-rev",
             Local: true,
             date: CUTOFF - 500,
-            Length: -1,
+            Length: 2147483647,
             only_branch: true,
           }),
         ]);
@@ -5927,7 +5944,7 @@ describe("ipcMiddleware", () => {
           Branch: "branch-1",
           Local: true,
           date: 1700000000,
-          Length: -1,
+          Length: 2147483647,
         });
       });
 
@@ -5958,7 +5975,7 @@ describe("ipcMiddleware", () => {
           Branch: "branch-1",
           Remote: true,
           date: 1700000000,
-          Length: -1,
+          Length: 2147483647,
         });
       });
 
@@ -6069,7 +6086,11 @@ describe("ipcMiddleware", () => {
       );
 
       expect(historySends().map((call) => call.args)).toEqual([
-        expect.objectContaining({ Branch: "b", date: CUTOFF, Length: -1 }),
+        expect.objectContaining({
+          Branch: "b",
+          date: CUTOFF,
+          Length: 2147483647,
+        }),
       ]);
     });
 
@@ -6129,7 +6150,7 @@ describe("ipcMiddleware", () => {
           Revision: "old-tip",
           Remote: true,
           date: CUTOFF,
-          Length: -1,
+          Length: 2147483647,
         })
       );
       expect((reveal?.args as Record<string, unknown>).Branch).toBeUndefined();
@@ -7005,6 +7026,42 @@ describe("ipcMiddleware", () => {
               "revisions/revisionHistoryRequested" ||
             (call[0] as { type: string }).type ===
               "revisions/progressiveLoadRequested"
+        )
+      ).toHaveLength(0);
+    });
+
+    it("Should store a top-up reply longer than the cap whole and not ask for more", () => {
+      const middleware = createIPCMiddleware(ipcProvider)(storeMock)(nextMock);
+      seedLoadedLane("branch-busy", CUTOFF + 5000);
+      setCutoff(middleware);
+      const topUp = [...ipcProvider.sendCalls]
+        .reverse()
+        .find(
+          (c) => c.commandName === (LoreCommands.REVISION_HISTORY as string)
+        )!;
+      expect(topUp.args).toMatchObject({ date: CUTOFF, Length: 2147483647 });
+
+      dispatchMock.mockClear();
+      emitEntries(topUp.commandId, "branch-busy", DATED_FETCH_CAP * 2 + 1);
+      ipcProvider.triggerCallback(
+        createLorePayload(topUp.commandId, LoreEventTag.COMPLETE, {})
+      );
+      drainBranchArrivals();
+
+      const actions = dispatchMock.mock.calls.map(
+        (call: unknown[]) =>
+          call[0] as { type: string; payload: { entries: unknown[] } }
+      );
+      expect(
+        actions
+          .filter((action) => loreRevisionHistoryBatch.match(action))
+          .map((action) => action.payload.entries.length)
+      ).toEqual([DATED_FETCH_CAP * 2 + 1]);
+      expect(
+        actions.filter(
+          (action) =>
+            action.type === "revisions/revisionHistoryRequested" ||
+            action.type === "revisions/progressiveLoadRequested"
         )
       ).toHaveLength(0);
     });

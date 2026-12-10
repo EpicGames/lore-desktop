@@ -74,6 +74,15 @@ describe("translateRevisionHistoryArgs", () => {
     expect(result.length).toBeUndefined();
   });
 
+  it("treats Length === 2147483647 as undefined, the value the visualizer sends for no limit", () => {
+    const result = translateRevisionHistoryArgs({
+      Branch: "b1",
+      Length: 2147483647,
+    });
+
+    expect(result.length).toBeUndefined();
+  });
+
   it("treats length === -1 in camelCase too", () => {
     const result = translateRevisionHistoryArgs({ branch: "b1", length: -1 });
 

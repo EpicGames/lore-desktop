@@ -38,6 +38,7 @@ import {
   ARRIVAL_FLUSH_INTERVAL_MS,
   INITIAL_LOAD_REVISION_COUNT,
   DATED_FETCH_CAP,
+  LORE_MAX_WALK_LENGTH,
 } from "../../utils/graph/constants";
 import { pendingHiddenArchivedParentWalks } from "../../utils/hiddenArchivedParentWalks";
 import { isEmptyArchivedBranch } from "../../utils/isEmptyArchivedBranch";
@@ -1358,11 +1359,12 @@ export const createIPCMiddleware =
             : LoreBranchLocation.REMOTE,
           branchId: branchId || "",
         } as IPartialRevisionEntry;
+        const isUncapped = length === undefined || length === -1;
         const commandArgs: Record<string, unknown> = {
           Revision: revisionId,
           Remote: onlyRemote,
           Local: onlyLocal,
-          Length: length ?? -1,
+          Length: isUncapped ? LORE_MAX_WALK_LENGTH : length,
           only_branch: onlyBranch ?? true,
           date,
         };
@@ -1370,7 +1372,6 @@ export const createIPCMiddleware =
           commandArgs.Branch = branchId;
         }
         // A walk already bounded by the cutoff needs no top-up.
-        const isUncapped = length === undefined || length === -1;
         if (
           branchId &&
           isUncapped &&

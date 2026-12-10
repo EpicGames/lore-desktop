@@ -45,7 +45,7 @@ import type {
 
 // Legacy revisionBatcher's lengthCeiling; per-branch ancestry cap proven
 // on ~2800-revision repos. Prevents the host thunk's low default (25)
-// from engaging when the visualizer omits Length or sends -1.
+// from engaging when the visualizer sends its no-limit Length.
 const BRANCH_HISTORY_LENGTH_CEILING = 500;
 // Parent backfill only needs the chain to a known revision; unbounded walks
 // on main previously pulled the entire history.

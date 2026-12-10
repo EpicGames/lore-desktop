@@ -11,9 +11,9 @@ export interface RevisionHistoryArgs {
   revision?: string;
   branch?: string;
   date?: number;
-  // Upstream sends `-1` for "no limit". We translate that to `undefined`
-  // so the batcher's clamp logic owns the policy of what to ask the
-  // host for. Other values pass through unchanged.
+  // Upstream sends 2147483647 (older builds: `-1`) for "no limit". We
+  // translate that to `undefined` so the adapter's ceilings own the policy of
+  // what to ask the host for. Other values pass through unchanged.
   length?: number;
   onlyBranch?: boolean;
 }
@@ -83,10 +83,10 @@ export function translateRevisionHistoryArgs(
   const date = readNumberField(obj, "date", "date");
   if (date !== undefined) result.date = date;
 
-  // Upstream's -1 sentinel means "no limit" — leave length undefined
-  // so the batcher applies its own ceiling.
+  // Upstream's "no limit" values: leave length undefined so the adapter
+  // applies its own ceiling.
   const rawLength = readNumberField(obj, "Length", "length");
-  if (rawLength !== undefined && rawLength !== -1) {
+  if (rawLength !== undefined && rawLength !== -1 && rawLength !== 2147483647) {
     result.length = rawLength;
   }
 
