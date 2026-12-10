@@ -1563,3 +1563,77 @@ describe("defaultBranch / defaultBranchName", () => {
     expect(result.payload).toMatchObject({ defaultBranchName: "main" });
   });
 });
+
+describe("secondary reads overlap the status read", () => {
+  const setup = async (releaseStatus: Promise<void>) => {
+    const { loreLoadRepository } = await import("./loreLoadRepository");
+
+    (globalThis as { window?: unknown }).window ??= {};
+    (window as { api?: unknown }).api = {
+      normalizeRepositoryPath: (p: string) => Promise.resolve(p),
+      loadRepository: () => Promise.resolve(true),
+      getPathBasename: (p: string) => Promise.resolve(p.split("/").pop()!),
+      loreCancel: vi.fn(),
+    };
+
+    const calls: string[] = [];
+    awaitLoreInvokeMock.mockImplementation(
+      async (options: AwaitLoreInvokeOptions<unknown>) => {
+        const call = options.args.loreLibCall as string;
+        calls.push(call);
+        if (call === "repositoryConfigGet") {
+          options.onEvent?.(
+            configEvent("remote_url", "lores://localhost:41337")
+          );
+        }
+        if (call === "repositoryStatus") {
+          await releaseStatus;
+          options.onEvent?.({
+            tag: LoreEventTag.REPOSITORY_STATUS_REVISION,
+            data: { repository: "repo-id", revisionLocal: "r1" },
+          } as unknown as LoreEvent);
+        }
+        return { status: 0 };
+      }
+    );
+
+    const getState = () => ({ repositories: { list: {} } }) as never;
+    const dispatch = (() => undefined) as never;
+    const run = (forceCheckAuth: boolean) =>
+      loreLoadRepository({ path: REPO_PATH, forceCheckAuth })(
+        dispatch,
+        getState,
+        undefined
+      );
+    return { calls, run };
+  };
+
+  it("starts repositoryInfo while status is pending once auth has been checked", async () => {
+    let release!: () => void;
+    const { calls, run } = await setup(new Promise((r) => (release = r)));
+
+    const pending = run(true);
+    await vi.waitFor(() => expect(calls).toContain("repositoryStatus"));
+    await vi.waitFor(() => expect(calls).toContain("repositoryInfo"));
+    expect(calls.indexOf("authLocalUserInfo")).toBeLessThan(
+      calls.indexOf("repositoryInfo")
+    );
+
+    release();
+    expect((await pending).meta.requestStatus).toBe("fulfilled");
+  });
+
+  it("holds repositoryInfo until status resolves when auth was not checked", async () => {
+    let release!: () => void;
+    const { calls, run } = await setup(new Promise((r) => (release = r)));
+
+    const pending = run(false);
+    await vi.waitFor(() => expect(calls).toContain("repositoryStatus"));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(calls).not.toContain("repositoryInfo");
+
+    release();
+    await pending;
+    expect(calls).toContain("repositoryInfo");
+  });
+});

@@ -648,65 +648,6 @@ export const loreLoadRepository = createAsyncThunk<
         }
       }
 
-      let status: RepositoryStatusResult;
-      try {
-        status = await runRepositoryStatus(
-          repositoryPath,
-          effectiveStatusArgs,
-          isAuthless,
-          isSupersededLoad,
-          activate !== false,
-          operation
-        );
-      } catch (err) {
-        // A newer load cancelled this read; its result was never wanted.
-        if (isAbortError(err) && isSupersededLoad()) markSuperseded();
-        throw err;
-      }
-      const {
-        statusRevision,
-        statusFiles,
-        ignoredPaths,
-        outOfViewPaths,
-        notLoggedIn,
-      } = status;
-
-      if (notLoggedIn && !forceCheckAuth) {
-        // Re-dispatch with forceCheckAuth to handle authentication
-        return await thunkAPI
-          .dispatch(
-            loreLoadRepository({
-              path: repositoryPath,
-              authToken,
-              forceCheckAuth: true,
-              // This pass decides on the browser login, so it needs both flags.
-              background,
-              allowInteractiveLogin,
-              statusArgs,
-              activate,
-              operation: operationRef,
-              operationSettledByCaller,
-              _parentRequestId: thunkAPI.requestId,
-              _parentSeq: dispatchSeq,
-            })
-          )
-          .unwrap();
-      }
-
-      // Reaching here with notLoggedIn means the reauth re-dispatch already ran
-      // (forceCheckAuth is true) and the repo still reports "not authenticated".
-      // Auth genuinely failed — surface that instead of the misleading
-      // missing-revision error below.
-      if (notLoggedIn) {
-        throw createNotAuthenticatedError();
-      }
-
-      if (!statusRevision) {
-        throw new Error(
-          "Lore reported the repository status without a current revision"
-        );
-      }
-
       const state = thunkAPI.getState() as RootState;
       const existing =
         state.repositories.list[hashRepositoryPath(repositoryPath)];
@@ -853,16 +794,83 @@ export const loreLoadRepository = createAsyncThunk<
         }
       };
 
-      // These reads are independent — run them concurrently to drop serial
-      // round-trips from initial load.
-      const [, basename, identity, localIdentity] = await Promise.all([
-        fetchRepositoryInfo(),
-        viaIpc(operation, "getPathBasename", () =>
-          window.api.getPathBasename(repositoryPath)
-        ),
-        fetchCurrentIdentity(),
-        fetchLocalIdentity(),
-      ]);
+      const startReads = () =>
+        Promise.all([
+          fetchRepositoryInfo(),
+          viaIpc(operation, "getPathBasename", () =>
+            window.api.getPathBasename(repositoryPath)
+          ),
+          fetchCurrentIdentity(),
+          fetchLocalIdentity(),
+        ]);
+      // Auth is already settled here, so the secondary reads overlap the
+      // status read instead of following it. Skipped otherwise: a not-logged-in
+      // status re-dispatches with auth, and these calls would be wasted.
+      const early = forceCheckAuth || isAuthless;
+      const earlyReads = early ? startReads() : undefined;
+      earlyReads?.catch(() => {});
+
+      let status: RepositoryStatusResult;
+      try {
+        status = await runRepositoryStatus(
+          repositoryPath,
+          effectiveStatusArgs,
+          isAuthless,
+          isSupersededLoad,
+          activate !== false,
+          operation
+        );
+      } catch (err) {
+        // A newer load cancelled this read; its result was never wanted.
+        if (isAbortError(err) && isSupersededLoad()) markSuperseded();
+        throw err;
+      }
+      const {
+        statusRevision,
+        statusFiles,
+        ignoredPaths,
+        outOfViewPaths,
+        notLoggedIn,
+      } = status;
+
+      if (notLoggedIn && !forceCheckAuth) {
+        // Re-dispatch with forceCheckAuth to handle authentication
+        return await thunkAPI
+          .dispatch(
+            loreLoadRepository({
+              path: repositoryPath,
+              authToken,
+              forceCheckAuth: true,
+              // This pass decides on the browser login, so it needs both flags.
+              background,
+              allowInteractiveLogin,
+              statusArgs,
+              activate,
+              operation: operationRef,
+              operationSettledByCaller,
+              _parentRequestId: thunkAPI.requestId,
+              _parentSeq: dispatchSeq,
+            })
+          )
+          .unwrap();
+      }
+
+      // Reaching here with notLoggedIn means the reauth re-dispatch already ran
+      // (forceCheckAuth is true) and the repo still reports "not authenticated".
+      // Auth genuinely failed — surface that instead of the misleading
+      // missing-revision error below.
+      if (notLoggedIn) {
+        throw createNotAuthenticatedError();
+      }
+
+      if (!statusRevision) {
+        throw new Error(
+          "Lore reported the repository status without a current revision"
+        );
+      }
+
+      const [, basename, identity, localIdentity] = await (earlyReads ??
+        startReads());
       // Prefer the repository's own name (matches the Remote list); fall back to
       // the persisted name on reopen, then the folder basename (local-only repos).
       const repositoryName =
