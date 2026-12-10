@@ -74,6 +74,9 @@ export interface Api {
   onLoreEvent(
     cb: (event: IpcRendererEvent, args: IpcLoreEventBatch) => void
   ): IpcUnsubscribe;
+  onLoreInFlight(
+    cb: (event: IpcRendererEvent, summary: unknown) => void
+  ): IpcUnsubscribe;
 
   getRepositoryPath(path?: string): Promise<{
     path: string;
@@ -250,6 +253,10 @@ const api: Api = {
   onLoreInvokeEnd: (cb) => {
     ipcRenderer.on(ipcEvent.LORE_INVOKE_END, cb);
     return () => ipcRenderer.removeListener(ipcEvent.LORE_INVOKE_END, cb);
+  },
+  onLoreInFlight: (cb) => {
+    ipcRenderer.on(ipcEvent.LORE_IN_FLIGHT, cb);
+    return () => ipcRenderer.removeListener(ipcEvent.LORE_IN_FLIGHT, cb);
   },
   onLoreEvent: (cb) => {
     ipcRenderer.on(ipcEvent.LORE_EVENT, cb);

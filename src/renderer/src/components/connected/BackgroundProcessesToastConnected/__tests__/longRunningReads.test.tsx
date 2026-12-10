@@ -200,6 +200,7 @@ describe("BackgroundProcessesToastConnected — reads that already have a row", 
           cb({}, { commandId, loreLibCall, repositoryPath: REPOSITORY_PATH });
         return vi.fn();
       }),
+      onLoreInFlight: vi.fn(() => vi.fn()),
       onLoreInvokeEnd: vi.fn((cb: IpcCallback) => {
         endInvoke = (commandId) => cb({}, { commandId });
         return vi.fn();
@@ -263,7 +264,7 @@ describe("BackgroundProcessesToastConnected — reads that already have a row", 
   });
 
   it.each([["showProgress"], ["showDeferredProgress"]])(
-    "f26887-1: a revisions read dispatched with %s shows exactly one row, with its elapsed time after 5 s",
+    "f26887-1: a revisions read dispatched with %s shows exactly one row, with its elapsed time after 3 s",
     (flag) => {
       const store = renderWithMiddlewares();
       act(() => {
@@ -282,7 +283,7 @@ describe("BackgroundProcessesToastConnected — reads that already have a row", 
       });
 
       act(() => {
-        vi.advanceTimersByTime(4000);
+        vi.advanceTimersByTime(2000);
       });
       expect(screen.getAllByRole("progressbar")).toHaveLength(1);
       expect(screen.getByText("Loading revisions")).toBeTruthy();
@@ -292,7 +293,7 @@ describe("BackgroundProcessesToastConnected — reads that already have a row", 
         vi.advanceTimersByTime(2000);
       });
       expect(screen.getAllByRole("progressbar")).toHaveLength(1);
-      expect(screen.getByText(/^Loading revisions… [56] s$/)).toBeTruthy();
+      expect(screen.getByText(/^Loading revisions… [34] s$/)).toBeTruthy();
       expect(screen.getByText("1200 revisions loaded")).toBeTruthy();
     }
   );

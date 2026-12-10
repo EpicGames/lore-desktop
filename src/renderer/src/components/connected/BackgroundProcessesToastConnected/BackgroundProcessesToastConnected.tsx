@@ -28,6 +28,7 @@ import { formatFileSize } from "@renderer/utils/formatFileSize";
 import { memo, useCallback, useEffect } from "react";
 import { useTranslation } from "react-i18next";
 
+import { ActivityRows } from "./ActivityRows";
 import { ElapsedLabel } from "./ElapsedLabel";
 
 import type { ILongRunningOperationRow } from "@renderer/state/slices/longRunningOperationsSlice";
@@ -302,6 +303,7 @@ export const BackgroundProcessesToastConnected = () => {
       {longRunningRows.map((row) => (
         <LongRunningOperationRow key={row.id} row={row} />
       ))}
+      <ActivityRows />
     </div>
   ) : null;
 };

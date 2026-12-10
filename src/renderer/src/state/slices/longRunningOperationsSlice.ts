@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 import { createSelector, createSlice } from "@reduxjs/toolkit";
+import { isProgressRowCommand } from "@renderer/utils/loreProgressRowCommands";
 
 import type { RootState } from "../store";
 import type { PayloadAction } from "@reduxjs/toolkit";
+import type { InFlightCommand } from "@shared/inFlightCommands";
 import type { LockWaitKind } from "@shared/loreLogRelevance";
 
 export interface ILockWait {
@@ -26,10 +28,13 @@ export interface ILongRunningOperation {
 export interface ILongRunningOperationsState {
   // Keyed by commandId (runtime-controlled ulid).
   operations: Record<string, ILongRunningOperation>;
+  // Main's latest summary of commands past the reveal threshold.
+  inFlight: InFlightCommand[];
 }
 
 export const initialStateValue: ILongRunningOperationsState = {
   operations: Object.create(null),
+  inFlight: [],
 };
 
 const longRunningOperationsSlice = createSlice({
@@ -66,6 +71,14 @@ const longRunningOperationsSlice = createSlice({
         delete operation.lockWait;
       }
     },
+    setInFlightCommands: (state, action: PayloadAction<InFlightCommand[]>) => {
+      state.inFlight = action.payload;
+    },
+    removeInFlightCommand: (state, action: PayloadAction<string>) => {
+      state.inFlight = state.inFlight.filter(
+        (command) => command.commandId !== action.payload
+      );
+    },
     removeLongRunningOperation: (state, action: PayloadAction<string>) => {
       delete state.operations[action.payload];
     },
@@ -77,6 +90,8 @@ export const {
   setLongRunningOperationCounts,
   setLongRunningOperationLockWait,
   removeLongRunningOperation,
+  setInFlightCommands,
+  removeInFlightCommand,
 } = longRunningOperationsSlice.actions;
 
 export default longRunningOperationsSlice.reducer;
@@ -158,5 +173,46 @@ export const selectLongRunningOperationRows = createSelector(
       }
     }
     return Object.values(rows).sort((a, b) => a.startedAt - b.startedAt);
+  }
+);
+
+export interface IActivityRows {
+  // Oldest first.
+  user: InFlightCommand[];
+  background: InFlightCommand[];
+}
+
+// Reads and progress rows that already have a toast row of their own are left
+// out, so the same command is never listed twice.
+const hasOwnRow = (
+  command: InFlightCommand,
+  operations: Record<string, ILongRunningOperation>
+) => {
+  if (COUNTED_LORE_CALLS.has(command.command)) return true;
+  if (isProgressRowCommand(command.commandId)) return true;
+  const operation = Object.hasOwn(operations, command.commandId)
+    ? operations[command.commandId]
+    : undefined;
+  return (
+    !!operation &&
+    (operation.hasProgressRow || operation.lockWait?.kind === "shared-store")
+  );
+};
+
+const selectInFlight = (
+  state: Partial<Pick<RootState, "longRunningOperations">>
+) => state.longRunningOperations?.inFlight ?? NO_IN_FLIGHT;
+
+const NO_IN_FLIGHT: InFlightCommand[] = [];
+
+export const selectActivityRows = createSelector(
+  [selectInFlight, selectOperations],
+  (inFlight, operations): IActivityRows => {
+    const rows: IActivityRows = { user: [], background: [] };
+    for (const command of inFlight) {
+      if (hasOwnRow(command, operations)) continue;
+      rows[command.trigger].push(command);
+    }
+    return rows;
   }
 );

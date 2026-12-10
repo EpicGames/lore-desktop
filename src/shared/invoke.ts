@@ -28,6 +28,9 @@ export type InvokeArguments<T = unknown> = {
   // Links the command to an operation; main keeps it only for ids it issued to
   // this sender, and strips it before anything reaches the SDK or a worker.
   operationId?: string;
+  // Whether a person asked for this or the app issued it on its own; main
+  // falls back to a per-command default. Stripped before the SDK sees args.
+  trigger?: "user" | "background";
 };
 
 // Global args the renderer may not choose, dropped from every invoke whatever

@@ -53,6 +53,8 @@ const revisionEntry = (): LoreEvent =>
 const branchEntry = (): LoreEvent =>
   ({ tag: LoreEventTag.BRANCH_LIST_ENTRY, data: {} }) as unknown as LoreEvent;
 
+let pushInFlight: (summary: unknown) => void = () => {};
+
 describe("longRunningOperationsMiddleware", () => {
   let deliver: (batch: IpcLoreEventBatch) => void;
   let startInvoke: (commandId: string, loreCall: string) => void;
@@ -76,6 +78,10 @@ describe("longRunningOperationsMiddleware", () => {
             repositoryPath: REPOSITORY_PATH,
             loreLibArgs: {},
           });
+        return vi.fn();
+      }),
+      onLoreInFlight: vi.fn((cb: (event: never, summary: unknown) => void) => {
+        pushInFlight = (summary) => cb({} as never, summary);
         return vi.fn();
       }),
       onLoreInvokeEnd: vi.fn((cb) => {
@@ -108,7 +114,7 @@ describe("longRunningOperationsMiddleware", () => {
   const rows = (store: ReturnType<typeof makeStore>) =>
     selectLongRunningOperationRows(store.getState());
 
-  it("f26887-2: a counted read enters the toast only once it has run 5 s", () => {
+  it("f26887-2: a counted read enters the toast only once it has run 3 s", () => {
     const store = makeStore();
     startInvoke("cmd-1", "revisionHistory");
 
@@ -153,7 +159,7 @@ describe("longRunningOperationsMiddleware", () => {
     expect(rows(store)).toEqual([]);
   });
 
-  it("f26887-2: a read that ends before 5 s never reaches the store", () => {
+  it("f26887-2: a read that ends before 3 s never reaches the store", () => {
     const store = makeStore();
     startInvoke("cmd-1", "revisionHistory");
     vi.advanceTimersByTime(1000);
@@ -477,5 +483,49 @@ describe("longRunningOperationsMiddleware", () => {
 
     expect(dispatched).toEqual([]);
     expect(rows(store)).toEqual([]);
+  });
+
+  it("stores main's in-flight summary and drops malformed entries", () => {
+    const store = makeStore();
+    const valid = {
+      commandId: "a",
+      command: "branchSwitch",
+      repositoryPath: "/repo",
+      phase: "working",
+      trigger: "user",
+      cancellable: false,
+      startedAt: 1,
+    };
+    pushInFlight({ commands: [valid, { commandId: 2 }] });
+    expect(store.getState().longRunningOperations.inFlight).toEqual([valid]);
+
+    pushInFlight({ commands: [] });
+    expect(store.getState().longRunningOperations.inFlight).toEqual([]);
+  });
+
+  it("drops an in-flight row when its invoke ends, before the next push", () => {
+    const store = makeStore();
+    const base = {
+      command: "branchSwitch",
+      repositoryPath: "/repo",
+      phase: "working",
+      trigger: "user",
+      cancellable: true,
+      startedAt: 1,
+    };
+    pushInFlight({
+      commands: [
+        { ...base, commandId: "a" },
+        { ...base, commandId: "b" },
+      ],
+    });
+    endInvoke("a");
+    expect(
+      store.getState().longRunningOperations.inFlight.map((c) => c.commandId)
+    ).toEqual(["b"]);
+  });
+
+  it("reveals reads after three seconds", () => {
+    expect(LONG_RUNNING_THRESHOLD_MS).toBe(3000);
   });
 });

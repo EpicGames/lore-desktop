@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { LoreEventTag } from "@lore-vcs/sdk/types/enums";
-import { ElapsedLabel } from "@renderer/components/connected/BackgroundProcessesToastConnected/ElapsedLabel";
+import { RepositoryLockMessage } from "@renderer/components/connected/BackgroundProcessesToastConnected/RepositoryLockMessage";
 import { subscribeGlobalBatch } from "@renderer/utils/loreEventDispatcher";
 import {
   classifyLockWait,
@@ -16,8 +16,11 @@ import { addAlertBanner, removeAlertBanner } from "../slices/alertBannersSlice";
 import type { AppDispatch, RootState } from "../store";
 import type { LoreEvent } from "@lore-vcs/sdk/types/events";
 import type { Middleware, MiddlewareAPI } from "@reduxjs/toolkit";
+import type { InFlightCommand } from "@shared/inFlightCommands";
 
 export const REPOSITORY_LOCKED_ALERT_ID = "repository-locked";
+
+const NO_IN_FLIGHT: InFlightCommand[] = [];
 
 // Lore emits no "lock acquired" event, only the wait WARN. Main filters the
 // LOG stream (see loreLogRelevance), so any non-LOG event reaching the
@@ -37,8 +40,30 @@ export const repositoryLockAlertMiddleware: Middleware =
     const repositoryPaths: Record<string, string> = Object.create(null);
     const waitingSince: Record<string, number> = Object.create(null);
 
+    // MiddlewareAPI has no subscribe, so in-flight changes are relayed here.
+    const listeners = new Set<() => void>();
+    const subscribe = (listener: () => void) => {
+      listeners.add(listener);
+      return () => void listeners.delete(listener);
+    };
+    const currentInFlight = () =>
+      storeApi.getState().longRunningOperations?.inFlight ?? NO_IN_FLIGHT;
+    let lastInFlight = currentInFlight();
+
+    const oldestWaitingCommandId = () => {
+      let oldest: string | undefined;
+      for (const id of Object.keys(waitingSince)) {
+        if (oldest === undefined || waitingSince[id] < waitingSince[oldest]) {
+          oldest = id;
+        }
+      }
+      return oldest;
+    };
+
     const stopWaiting = (commandId: string) => {
       delete waitingSince[commandId];
+      // The banner follows the oldest waiter, which just changed.
+      for (const listener of listeners) listener();
       if (Object.keys(waitingSince).length === 0) {
         storeApi.dispatch(removeAlertBanner(REPOSITORY_LOCKED_ALERT_ID));
       }
@@ -79,9 +104,11 @@ export const repositoryLockAlertMiddleware: Middleware =
         addAlertBanner({
           id: REPOSITORY_LOCKED_ALERT_ID,
           status: "warning",
-          message: createElement(ElapsedLabel, {
+          message: createElement(RepositoryLockMessage, {
             since,
-            messageKey: "repositoryLock.banner.waiting",
+            getCommandId: oldestWaitingCommandId,
+            subscribe,
+            getInFlight: currentInFlight,
           }),
         })
       );
@@ -96,5 +123,13 @@ export const repositoryLockAlertMiddleware: Middleware =
       stopWaiting(commandId);
     });
 
-    return (action) => next(action);
+    return (action) => {
+      const result = next(action);
+      const inFlight = currentInFlight();
+      if (inFlight !== lastInFlight) {
+        lastInFlight = inFlight;
+        for (const listener of listeners) listener();
+      }
+      return result;
+    };
   };

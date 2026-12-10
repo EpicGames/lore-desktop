@@ -62,6 +62,8 @@ const otherLog = (): LoreEvent =>
 const progress = (): LoreEvent =>
   ({ tag: LoreEventTag.PROGRESS, data: {} }) as unknown as LoreEvent;
 
+let pushInFlight: (summary: unknown) => void = () => {};
+
 describe("repositoryLockAlertMiddleware", () => {
   let deliver: (batch: IpcLoreEventBatch) => void;
   let startInvoke: (commandId: string, loreLibCall?: string) => void;
@@ -78,6 +80,10 @@ describe("repositoryLockAlertMiddleware", () => {
       }),
       onLoreInvoke: vi.fn((cb) => {
         invokeListeners.push(cb);
+        return vi.fn();
+      }),
+      onLoreInFlight: vi.fn((cb: (event: never, summary: unknown) => void) => {
+        pushInFlight = (summary) => cb({} as never, summary);
         return vi.fn();
       }),
       onLoreInvokeEnd: vi.fn((cb) => {
@@ -299,5 +305,135 @@ describe("repositoryLockAlertMiddleware", () => {
     deliver({ commandId: "cmd-unseen", events: [lockWaitLog()] });
 
     expect(alertIds(store)).toEqual([REPOSITORY_LOCKED_ALERT_ID]);
+  });
+
+  describe("who holds the lock", () => {
+    const waiting = (holders: unknown[]) => ({
+      commands: [
+        {
+          commandId: "cmd-1",
+          command: "repositoryStatus",
+          repositoryPath: REPOSITORY_PATH,
+          phase: "waitingForLock",
+          trigger: "background",
+          cancellable: true,
+          startedAt: 1,
+          lockHolders: holders,
+        },
+      ],
+    });
+
+    const bannerText = (store: ReturnType<typeof makeStore>) => {
+      const [alert] = store.getState().alertBanners.alerts;
+      return render(alert?.message as ReactElement).container;
+    };
+
+    it("blames another process when Desktop has no candidate", () => {
+      const store = makeStore();
+      startInvoke("cmd-1");
+      deliver({ commandId: "cmd-1", events: [lockWaitLog()] });
+      act(() => pushInFlight(waiting([])));
+
+      expect(bannerText(store).textContent).toBe(
+        `repositoryLock.banner.waiting ${JSON.stringify({ seconds: 5 })}`
+      );
+    });
+
+    it("names Desktop's own oldest candidate", () => {
+      const store = makeStore();
+      startInvoke("cmd-1");
+      deliver({ commandId: "cmd-1", events: [lockWaitLog()] });
+      act(() =>
+        pushInFlight(
+          waiting([
+            { command: "branchSwitch", trigger: "user", startedAt: 1 },
+            { command: "branchList", trigger: "background", startedAt: 2 },
+          ])
+        )
+      );
+
+      const text = bannerText(store).textContent;
+      expect(text).toContain("repositoryLock.banner.waitingOwn");
+      expect(text).toContain("activity.name.branchSwitch");
+      expect(text).not.toContain("activity.name.branchList");
+      expect(text).not.toContain("activity.background");
+    });
+
+    it("marks a background candidate as such", () => {
+      const store = makeStore();
+      startInvoke("cmd-1");
+      deliver({ commandId: "cmd-1", events: [lockWaitLog()] });
+      act(() =>
+        pushInFlight(
+          waiting([
+            {
+              command: "repositoryStatus",
+              trigger: "background",
+              startedAt: 1,
+            },
+          ])
+        )
+      );
+
+      const text = bannerText(store).textContent;
+      expect(text).toContain("activity.background");
+      expect(text).toContain("activity.name.repositoryStatus");
+    });
+
+    it("updates the shown banner when the candidate arrives after it", () => {
+      const store = makeStore();
+      startInvoke("cmd-1");
+      deliver({ commandId: "cmd-1", events: [lockWaitLog()] });
+      const container = bannerText(store);
+      expect(container.textContent).toContain("repositoryLock.banner.waiting ");
+
+      act(() =>
+        pushInFlight(
+          waiting([{ command: "branchSwitch", trigger: "user", startedAt: 1 }])
+        )
+      );
+      expect(container.textContent).toContain(
+        "repositoryLock.banner.waitingOwn"
+      );
+
+      act(() => pushInFlight({ commands: [] }));
+      expect(container.textContent).toContain("repositoryLock.banner.waiting ");
+    });
+
+    it("follows the oldest command still waiting when the first one ends", () => {
+      const store = makeStore();
+      startInvoke("cmd-1");
+      startInvoke("cmd-2");
+      deliver({ commandId: "cmd-1", events: [lockWaitLog()] });
+      deliver({ commandId: "cmd-2", events: [lockWaitLog()] });
+      const container = bannerText(store);
+
+      endInvoke("cmd-1");
+      act(() =>
+        pushInFlight({
+          commands: [
+            {
+              ...waiting([
+                { command: "branchSwitch", trigger: "user", startedAt: 1 },
+              ]).commands[0],
+              commandId: "cmd-2",
+            },
+          ],
+        })
+      );
+      expect(container.textContent).toContain(
+        "repositoryLock.banner.waitingOwn"
+      );
+    });
+
+    it("ignores a malformed push", () => {
+      const store = makeStore();
+      startInvoke("cmd-1");
+      deliver({ commandId: "cmd-1", events: [lockWaitLog()] });
+      act(() => pushInFlight({ commands: [{ commandId: 5 }, "x", null] }));
+      expect(bannerText(store).textContent).toContain(
+        "repositoryLock.banner.waiting "
+      );
+    });
   });
 });

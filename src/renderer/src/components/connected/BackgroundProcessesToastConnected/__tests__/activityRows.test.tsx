@@ -1,0 +1,254 @@
+// SPDX-FileCopyrightText: 2026 Epic Games, Inc.
+// SPDX-License-Identifier: MIT
+
+// Commands past the reveal threshold surface with their phase, elapsed time
+// and, when cancellable, a Cancel action. Wording is asserted in the real
+// locale.
+//
+// @vitest-environment jsdom
+
+import { configureStore } from "@reduxjs/toolkit";
+import backgroundProcessesReducer from "@renderer/state/slices/backgroundProcessesSlice";
+import longRunningOperationsReducer, {
+  addLongRunningOperation,
+  setInFlightCommands,
+} from "@renderer/state/slices/longRunningOperationsSlice";
+import i18n from "@renderer/utils/i18n";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
+import { I18nextProvider } from "react-i18next";
+import { Provider } from "react-redux";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { BackgroundProcessesToastConnected } from "../BackgroundProcessesToastConnected";
+
+import type { InFlightCommand } from "@shared/inFlightCommands";
+
+const NOW = 1_700_000_000_000;
+
+const command = (
+  commandId: string,
+  overrides: Partial<InFlightCommand> = {}
+): InFlightCommand => ({
+  commandId,
+  command: "branchSwitch",
+  repositoryPath: "/repo",
+  phase: "working",
+  trigger: "user",
+  cancellable: false,
+  startedAt: NOW - 4000,
+  ...overrides,
+});
+
+const loreCancel = vi.fn();
+
+function renderToast() {
+  const store = configureStore({
+    reducer: {
+      backgroundProcesses: backgroundProcessesReducer,
+      longRunningOperations: longRunningOperationsReducer,
+    },
+    middleware: (getDefaultMiddleware) =>
+      getDefaultMiddleware({ serializableCheck: false }),
+  });
+  render(
+    <I18nextProvider i18n={i18n}>
+      <Provider store={store}>
+        <BackgroundProcessesToastConnected />
+      </Provider>
+    </I18nextProvider>
+  );
+  const push = (commands: InFlightCommand[]) =>
+    act(() => {
+      store.dispatch(setInFlightCommands(commands));
+    });
+  return { store, push };
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.setSystemTime(NOW);
+  loreCancel.mockClear();
+  (window as unknown as { api: Record<string, unknown> }).api = {
+    onSetProcessMonitorExpanded: vi.fn(() => vi.fn()),
+    sendProcessesStateToConsole: vi.fn(),
+    loreCancel,
+  };
+});
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
+
+const rows = () => screen.queryAllByTestId("activity-row");
+
+describe("activity rows", () => {
+  it("renders nothing while main reports nothing", () => {
+    renderToast();
+    expect(rows()).toHaveLength(0);
+  });
+
+  it("names the command, its phase and elapsed time", () => {
+    const { push } = renderToast();
+    push([command("a", { phase: "waitingForLock" })]);
+    expect(
+      screen.getByText("branch switch: waiting for the repository lock… 4 s")
+    ).toBeTruthy();
+  });
+
+  it.each([
+    ["queued", "queued"],
+    ["waitingForLock", "waiting for the repository lock"],
+    ["working", "working in Lore"],
+    ["showingResults", "showing results"],
+  ] as const)("labels the %s phase", (phase, text) => {
+    const { push } = renderToast();
+    push([command("a", { phase })]);
+    expect(screen.getByText(`branch switch: ${text}… 4 s`)).toBeTruthy();
+  });
+
+  it("lists user commands oldest first", () => {
+    const { push } = renderToast();
+    push([
+      command("old", { command: "revisionCommit", startedAt: NOW - 9000 }),
+      command("new", { command: "branchSwitch", startedAt: NOW - 4000 }),
+    ]);
+    const text = rows().map((row) => row.textContent);
+    expect(text[0]).toContain("commit");
+    expect(text[1]).toContain("branch switch");
+  });
+
+  it("shows Cancel only for a cancellable command and cancels its id", () => {
+    const { push } = renderToast();
+    push([
+      command("fixed", { command: "revisionCommit", startedAt: NOW - 9000 }),
+      command("readable", {
+        command: "fileDiff",
+        cancellable: true,
+        startedAt: NOW - 5000,
+      }),
+    ]);
+    const buttons = screen.getAllByRole("button", { name: "Cancel" });
+    expect(buttons).toHaveLength(1);
+    fireEvent.click(buttons[0]);
+    expect(loreCancel).toHaveBeenCalledTimes(1);
+    expect(loreCancel).toHaveBeenCalledWith("readable");
+  });
+
+  it("collapses background commands into one row", () => {
+    const { push } = renderToast();
+    push([
+      command("b1", {
+        command: "repositoryStatus",
+        trigger: "background",
+        startedAt: NOW - 8000,
+      }),
+      command("b2", {
+        command: "repositoryInfo",
+        trigger: "background",
+        startedAt: NOW - 4000,
+      }),
+      command("u", { startedAt: NOW - 5000 }),
+    ]);
+    expect(rows()).toHaveLength(2);
+    expect(
+      screen.getAllByText(
+        /^Refreshing in the background: working in Lore… 8 s$/
+      )
+    ).toHaveLength(1);
+  });
+
+  it("cancels every cancellable background command from the collapsed row", () => {
+    const { push } = renderToast();
+    push([
+      command("b1", { trigger: "background", cancellable: true }),
+      command("b2", { trigger: "background", cancellable: false }),
+      command("b3", { trigger: "background", cancellable: true }),
+    ]);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(loreCancel.mock.calls).toEqual([["b1"], ["b3"]]);
+  });
+
+  it("leaves out reads that already have their own row", () => {
+    const { store, push } = renderToast();
+    store.dispatch(
+      addLongRunningOperation({
+        commandId: "walk",
+        operation: {
+          loreCall: "revisionHistory",
+          repositoryPath: "/repo",
+          startedAt: NOW - 4000,
+        },
+      })
+    );
+    push([
+      command("walk", {
+        command: "revisionHistory",
+        trigger: "background",
+        cancellable: true,
+      }),
+    ]);
+    expect(rows()).toHaveLength(0);
+  });
+
+  it("drops a row once main stops reporting it", () => {
+    const { push } = renderToast();
+    push([command("a")]);
+    expect(rows()).toHaveLength(1);
+    push([]);
+    expect(rows()).toHaveLength(0);
+  });
+});
+
+describe("activity live region", () => {
+  const region = () => screen.getByTestId("activity-live-region");
+
+  it("is a polite status region", () => {
+    renderToast();
+    expect(region().getAttribute("aria-live")).toBe("polite");
+    expect(region().getAttribute("role")).toBe("status");
+  });
+
+  it("announces a command once, not on every tick or phase change", () => {
+    const { push } = renderToast();
+    push([command("a")]);
+    expect(region().textContent).toBe(
+      "branch switch is taking longer than usual: working in Lore"
+    );
+
+    act(() => {
+      vi.advanceTimersByTime(3000);
+    });
+    push([command("a", { phase: "showingResults" })]);
+    expect(region().textContent).toBe(
+      "branch switch is taking longer than usual: working in Lore"
+    );
+  });
+
+  it("announces a newly appearing command and keeps its own text for the elapsed label out of the region", () => {
+    const { push } = renderToast();
+    push([command("a")]);
+    push([
+      command("a"),
+      command("b", { command: "revisionCommit", startedAt: NOW - 3500 }),
+    ]);
+    expect(region().textContent).toBe(
+      "commit is taking longer than usual: working in Lore"
+    );
+    expect(region().textContent).not.toMatch(/\d+ s/);
+  });
+
+  it("announces collapsed background work generically", () => {
+    const { push } = renderToast();
+    push([command("b", { trigger: "background" })]);
+    expect(region().textContent).toBe(
+      "Refreshing in the background is taking longer than usual"
+    );
+  });
+});

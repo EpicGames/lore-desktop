@@ -8,6 +8,10 @@ import {
   releaseProgressRowCommand,
 } from "@renderer/utils/loreProgressRowCommands";
 import {
+  IN_FLIGHT_REVEAL_MS,
+  parseInFlightSummary,
+} from "@shared/inFlightCommands";
+import {
   classifyLockWait,
   isRepositoryLockWaitLog,
   lockWaitedSeconds,
@@ -18,6 +22,8 @@ import {
   COUNTED_LORE_CALLS,
   removeLongRunningOperation,
   setLongRunningOperationCounts,
+  removeInFlightCommand,
+  setInFlightCommands,
   setLongRunningOperationLockWait,
 } from "../slices/longRunningOperationsSlice";
 
@@ -26,7 +32,7 @@ import type { AppDispatch, RootState } from "../store";
 import type { LoreEvent } from "@lore-vcs/sdk/types/events";
 import type { Middleware, MiddlewareAPI } from "@reduxjs/toolkit";
 
-export const LONG_RUNNING_THRESHOLD_MS = 5000;
+export const LONG_RUNNING_THRESHOLD_MS = IN_FLIGHT_REVEAL_MS;
 export const COUNT_FLUSH_INTERVAL_MS = 250;
 
 const COUNTED_EVENT_TAGS: Record<string, LoreEventTag> = {
@@ -144,6 +150,12 @@ export const longRunningOperationsMiddleware: Middleware =
       }
     };
 
+    window.api.onLoreInFlight((_ipcEvent, summary) => {
+      storeApi.dispatch(
+        setInFlightCommands(parseInFlightSummary(summary).commands)
+      );
+    });
+
     window.api.onLoreInvoke((_ipcEvent, args) => {
       const commandId = args?.commandId;
       const loreLibCall = args?.loreLibCall;
@@ -173,6 +185,17 @@ export const longRunningOperationsMiddleware: Middleware =
       const commandId = args?.commandId;
       if (typeof commandId !== "string") return;
       releaseProgressRowCommand(commandId);
+      // Main's summary can lag an end by up to a second; drop the row now so
+      // its Cancel never targets a finished command.
+      if (
+        storeApi
+          .getState()
+          .longRunningOperations?.inFlight?.some(
+            (inFlight) => inFlight.commandId === commandId
+          )
+      ) {
+        storeApi.dispatch(removeInFlightCommand(commandId));
+      }
       const command = tracked[commandId];
       if (!command) return;
       clearTimeout(command.revealTimer);

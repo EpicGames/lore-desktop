@@ -8,7 +8,10 @@ import { LoreEventTag, LoreLogLevel } from "@lore-vcs/sdk/types/enums";
 import { buildLoreGlobalArgs } from "@shared/invoke";
 import { ipcEvent } from "@shared/ipcEvents";
 import { stripLocationSuffix, stripVariantSuffix } from "@shared/loreErrors";
-import { isCallerRelevantEvent } from "@shared/loreLogRelevance";
+import {
+  isCallerRelevantEvent,
+  isRepositoryLockWaitLog,
+} from "@shared/loreLogRelevance";
 import {
   isCancellable,
   mutatesCredentials,
@@ -18,6 +21,7 @@ import {
 import { app, type IpcMainInvokeEvent, type WebContents } from "electron";
 import log from "electron-log";
 
+import { createInFlightCommands, defaultTrigger } from "./inFlightCommands";
 import {
   formatLoreError,
   formatLoreThrow,
@@ -165,6 +169,15 @@ export function initLoreIPC(
   });
 
   const broadcast = broadCastEventToViews(getBroadcastingViews);
+  const inFlight = createInFlightCommands({
+    now: Date.now,
+    schedule: (fn, ms) => {
+      const timer = setTimeout(fn, ms);
+      timer.unref?.();
+      return () => clearTimeout(timer);
+    },
+    push: (summary) => broadcast(ipcEvent.LORE_IN_FLIGHT, summary),
+  });
   ipcMain.handle(
     ipcEvent.LORE_INVOKE,
     async (event, rawArgs: InvokeArguments): Promise<LoreInvokeResult> => {
@@ -202,7 +215,11 @@ export function initLoreIPC(
   ): Promise<LoreInvokeResult> => {
     // Dropped from the args before anything else sees them, so the broadcast,
     // the console, workers and the SDK never carry it.
-    const { operationId: claimedOperationId, ...rawArgs } = labelledArgs;
+    const {
+      operationId: claimedOperationId,
+      trigger: claimedTrigger,
+      ...rawArgs
+    } = labelledArgs;
     // One per command, minted here: a renderer-supplied one is stripped.
     const correlationId = randomUUID();
     const commandId = rawArgs.commandId;
@@ -282,6 +299,14 @@ export function initLoreIPC(
     // The policy's resolved root; "" (remote-only, clone before it exists) is none.
     const repositoryRoot = args.repositoryPath || undefined;
     startTimeline(lane, repositoryRoot);
+    observe(() =>
+      inFlight.begin(commandId, {
+        command: loreLibCall,
+        repositoryPath: args.repositoryPath,
+        trigger: defaultTrigger(loreLibCall, claimedTrigger),
+        cancellable: isCancellable(args),
+      })
+    );
 
     broadcast<InvokeArguments>(ipcEvent.LORE_INVOKE, args);
     onCommandStart?.(args);
@@ -353,6 +378,15 @@ export function initLoreIPC(
 
     // Single funnel for both in-process and worker paths.
     const deliver = (loreEvent: LoreEvent) => {
+      observe(() => {
+        if (isRepositoryLockWaitLog(loreEvent)) {
+          inFlight.setPhase(commandId, "waitingForLock");
+        } else if (loreEvent.tag === LoreEventTag.COMPLETE) {
+          inFlight.setPhase(commandId, "showingResults");
+        } else if (loreEvent.tag !== LoreEventTag.LOG) {
+          inFlight.setPhase(commandId, "working");
+        }
+      });
       // Cheap per-event gate; only error-type events do any logging work.
       if (isErrorEvent(loreEvent)) {
         log.error(formatLoreError(errorContext(), loreEvent));
@@ -431,12 +465,14 @@ export function initLoreIPC(
       } else if (isCancellable(args)) {
         // Run cancellable calls in a worker so they can be killed on quit.
         observe(() => timeline?.mark(commandId, "dispatched"));
+        observe(() => inFlight.setPhase(commandId, "working"));
         const result = await runInWorker(args, deliver, correlationId);
         status = result.status;
         errorLogMessage = result.errorMessage;
         cancelled = Boolean(result.cancelled);
       } else {
         observe(() => timeline?.mark(commandId, "dispatched"));
+        observe(() => inFlight.setPhase(commandId, "working"));
         const iterable = lore[loreLibCall](
           buildLoreGlobalArgs(args, correlationId),
           {
@@ -464,6 +500,7 @@ export function initLoreIPC(
       // Stream ended abnormally; log for diagnosis.
       log.error(formatLoreThrow(errorContext(), error));
     } finally {
+      observe(() => inFlight.end(commandId));
       endOwnLoreActivity();
       // Recycle on credential changes even if command failed.
       if (mutatesCredentials(args)) recycleWorkers();
