@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   getDatabase,
   loadReduxState,
-  saveReduxState,
+  saveReduxStateSlices,
   setStateSaveObserver,
   setupDatabase,
 } from "../database";
@@ -40,16 +40,19 @@ describe("state save observer", () => {
   it("reports stringify and write timings and the stored size", () => {
     const observer = vi.fn();
     setStateSaveObserver(observer);
-    const state = { name: "é", list: [1, 2, 3] };
+    const slices = { users: { name: "é" }, servers: { list: [1, 2, 3] } };
 
-    saveReduxState(state);
+    saveReduxStateSlices(slices);
 
     expect(observer).toHaveBeenCalledTimes(1);
     const timing = observer.mock.calls[0][0];
-    expect(timing.bytes).toBe(Buffer.byteLength(JSON.stringify(state)));
+    expect(timing.bytes).toBe(
+      Buffer.byteLength(JSON.stringify(slices.users)) +
+        Buffer.byteLength(JSON.stringify(slices.servers))
+    );
     expect(timing.stringifyMs).toBeGreaterThanOrEqual(0);
     expect(timing.writeMs).toBeGreaterThanOrEqual(0);
-    expect(loadReduxState()).toEqual(state);
+    expect(loadReduxState()).toEqual(slices);
   });
 
   it("still saves when the observer throws", () => {
@@ -57,13 +60,13 @@ describe("state save observer", () => {
       throw new Error("observer");
     });
 
-    expect(() => saveReduxState({ a: 1 })).not.toThrow();
-    expect(loadReduxState()).toEqual({ a: 1 });
+    expect(() => saveReduxStateSlices({ users: { a: 1 } })).not.toThrow();
+    expect(loadReduxState()).toEqual({ users: { a: 1 } });
   });
 
   it("saves without an observer", () => {
-    saveReduxState({ b: 2 });
-    expect(loadReduxState()).toEqual({ b: 2 });
+    saveReduxStateSlices({ users: { b: 2 } });
+    expect(loadReduxState()).toEqual({ users: { b: 2 } });
   });
 
   it("does not report a save that failed", () => {
@@ -71,7 +74,15 @@ describe("state save observer", () => {
     setStateSaveObserver(observer);
     getDatabase().close();
 
-    expect(() => saveReduxState({ c: 3 })).toThrow();
+    expect(() => saveReduxStateSlices({ users: { c: 3 } })).toThrow();
+    expect(observer).not.toHaveBeenCalled();
+  });
+
+  it("does not report a save it rejected", () => {
+    const observer = vi.fn();
+    setStateSaveObserver(observer);
+
+    expect(() => saveReduxStateSlices({ revisions: {} })).toThrow();
     expect(observer).not.toHaveBeenCalled();
   });
 });

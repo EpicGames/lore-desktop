@@ -57,6 +57,7 @@ const registerHandlers = () => {
     handle: (channel: string, handler: Handler) => {
       handlers[channel] = handler;
     },
+    on: () => undefined,
   } as unknown as Electron.IpcMain;
   initDbIPC(ipcMain);
   return handlers;

@@ -47,6 +47,10 @@ import type {
   PluginRendererEntryPayload,
   PluginRendererEntryRegisteredPayload,
 } from "@shared/plugins/pluginManagementIpc";
+import type {
+  ReduxStateSlices,
+  SaveReduxStateSyncResult,
+} from "@shared/reduxStateSlices";
 import type { IpcRendererEvent } from "electron/main";
 
 export interface RendererTab {
@@ -115,7 +119,11 @@ export interface Api {
   openLogs(): Promise<void>;
 
   loadReduxState<S = unknown>(): Promise<S>;
-  saveReduxState<S = unknown>(state: S): Promise<void>;
+  // Only the slices that changed; main rejects any key it does not persist.
+  saveReduxState(slices: ReduxStateSlices): Promise<void>;
+  // Blocks until main has written; only for beforeunload, where an async save
+  // would not finish.
+  saveReduxStateSync(slices: ReduxStateSlices): SaveReduxStateSyncResult;
   backupReduxState(): Promise<void>;
   loadAppSettings(): Promise<AppSettings>;
   loadRuntimeSettings(): Promise<RuntimeSettings>;
@@ -350,8 +358,10 @@ const api: Api = {
 
   // DB commands
   loadReduxState: () => ipcRenderer.invoke(ipcEvent.LOAD_REDUX_STATE),
-  saveReduxState: (state) =>
-    ipcRenderer.invoke(ipcEvent.SAVE_REDUX_STATE, state),
+  saveReduxState: (slices) =>
+    ipcRenderer.invoke(ipcEvent.SAVE_REDUX_STATE, slices),
+  saveReduxStateSync: (slices) =>
+    ipcRenderer.sendSync(ipcEvent.SAVE_REDUX_STATE_SYNC, slices),
   backupReduxState: () => ipcRenderer.invoke(ipcEvent.BACKUP_REDUX_STATE),
   loadAppSettings: () => ipcRenderer.invoke(ipcEvent.LOAD_APP_SETTINGS),
   saveAppSettings: (appSettings: AppSettings) =>

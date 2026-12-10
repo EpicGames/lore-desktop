@@ -60,7 +60,11 @@ export enum ipcEvent {
   SET_PROCESS_MONITOR_EXPANDED = "app:set-process-monitor-expanded",
   UPDATE_PROCESSES_STATE = "app:update-processes-state",
 
+  // Payload is ReduxStateSlices: only the slices that changed since the last save.
   SAVE_REDUX_STATE = "redux:save-state",
+  // Same payload, sent with sendSync on beforeunload: an async invoke would
+  // not finish before the page goes. Replies with SaveReduxStateSyncResult.
+  SAVE_REDUX_STATE_SYNC = "redux:save-state-sync",
   LOAD_REDUX_STATE = "redux:load-state",
   BACKUP_REDUX_STATE = "redux:backup-state",
   SAVE_APP_SETTINGS = "app:save-settings",

@@ -7,6 +7,7 @@ import path from "path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { getDatabase, saveReduxStateSlices, setupDatabase } from "../database";
 import {
   MAX_REDUX_STATE_BACKUPS,
   REDUX_STATE_BACKUP_MAX_AGE_MS,
@@ -14,11 +15,24 @@ import {
   type BackupDb,
 } from "../reduxStateBackup";
 
+const { userData } = vi.hoisted(() => ({ userData: { dir: "" } }));
+
+vi.mock("electron", () => ({
+  app: { getPath: () => userData.dir },
+}));
+
+vi.mock("electron-log", () => ({
+  default: { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
+}));
+
 const NOW = new Date("2026-11-16T09:30:15.123Z");
 const BACKUP_NAME = "redux_state.backup-2026-11-16T09-30-15-123Z.json";
 
+// No slice rows, so these exercise the pre-split row the backup falls back to.
 const fakeDb = (row: { state?: string } | undefined) => {
-  const prepare = vi.fn().mockReturnValue({ get: vi.fn(() => row) });
+  const prepare = vi
+    .fn()
+    .mockReturnValue({ get: vi.fn(() => row), all: vi.fn(() => []) });
   return { db: { prepare } as unknown as BackupDb, prepare };
 };
 
@@ -111,6 +125,95 @@ describe("backupReduxState", () => {
     expect(fs.readFileSync(path.join(directory, BACKUP_NAME), "utf8")).toBe(
       '{"first":1}'
     );
+  });
+});
+
+describe("backupReduxState from slice rows", () => {
+  const SAVED = {
+    global: { migrationVersion: 8 },
+    auth: { list: { "https://lore.example": "secret-token" } },
+    branches: { list: {} },
+    users: { list: { u1: { name: "Ada" } } },
+    servers: { list: [], repositoriesCache: {} },
+    repositories: {
+      list: {},
+      lastLoadedRepositoryHash: "",
+      repoLastUpdated: {},
+    },
+    repositoryView: { byRepositoryPath: {} },
+    pendingViewApply: null,
+  };
+  const { auth: _auth, ...withoutAuth } = SAVED;
+
+  beforeEach(() => {
+    userData.dir = directory;
+    setupDatabase();
+  });
+
+  afterEach(() => {
+    getDatabase().close();
+  });
+
+  const readBackup = (file: string | null) => fs.readFileSync(file!, "utf8");
+
+  it("f26999-6: contains the full saved state, minus auth", () => {
+    saveReduxStateSlices(SAVED);
+
+    const file = backupReduxState(getDatabase(), directory, NOW);
+
+    expect(file).toBe(path.join(directory, BACKUP_NAME));
+    expect(JSON.parse(readBackup(file))).toEqual(withoutAuth);
+    expect(readBackup(file)).not.toContain("secret-token");
+  });
+
+  it("f26999-6: reflects the latest save of each slice", () => {
+    saveReduxStateSlices(SAVED);
+    saveReduxStateSlices({ users: { list: {} } });
+
+    const file = backupReduxState(getDatabase(), directory, NOW);
+
+    expect(JSON.parse(readBackup(file))).toEqual({
+      ...withoutAuth,
+      users: { list: {} },
+    });
+  });
+
+  it("f26999-6: falls back to the single row, minus auth, before any slice is saved", () => {
+    getDatabase()
+      .prepare("INSERT INTO redux_state (id, state) VALUES (0, json(?))")
+      .run(JSON.stringify(SAVED));
+
+    const file = backupReduxState(getDatabase(), directory, NOW);
+
+    expect(JSON.parse(readBackup(file))).toEqual(withoutAuth);
+  });
+
+  // Load treats any slice row as authoritative, so the backup must too, even
+  // when the only row is the one it leaves out.
+  it("f26999-6: backs up {} from auth-only slices, ignoring a legacy single row", () => {
+    getDatabase()
+      .prepare("INSERT INTO redux_state (id, state) VALUES (0, json(?))")
+      .run(JSON.stringify(SAVED));
+    saveReduxStateSlices({ auth: SAVED.auth });
+
+    const file = backupReduxState(getDatabase(), directory, NOW);
+
+    expect(readBackup(file)).toBe("{}");
+  });
+
+  it("f26999-6: backs up {} from auth-only slices with no single row", () => {
+    saveReduxStateSlices({ auth: SAVED.auth });
+
+    const file = backupReduxState(getDatabase(), directory, NOW);
+
+    expect(readBackup(file)).toBe("{}");
+  });
+
+  it("f26999-6: writes nothing when no state is saved", () => {
+    expect(backupReduxState(getDatabase(), directory, NOW)).toBeNull();
+    expect(
+      fs.readdirSync(directory).filter((name) => name.startsWith("redux_state"))
+    ).toEqual([]);
   });
 });
 

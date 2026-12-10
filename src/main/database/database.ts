@@ -5,6 +5,7 @@ import path from "path";
 
 import { ipcEvent } from "@shared/ipcEvents";
 import { OBSERVABILITY_CONSENT_SETTING_KEYS } from "@shared/observability";
+import { isPersistedSliceKey } from "@shared/reduxStateSlices";
 import Database from "better-sqlite3";
 import { app } from "electron";
 import log from "electron-log";
@@ -12,8 +13,10 @@ import log from "electron-log";
 import { ensureKnownRepositoryIdentityColumns } from "./knownRepositoryMigrations";
 import { ensurePluginRegistryUserDisabledColumn } from "./pluginRegistryMigrations";
 import { backupReduxState } from "./reduxStateBackup";
+import { splitReduxStateIntoSlices } from "./reduxStateSlicesMigration";
 
 import type { AppSettings } from "@shared/appSettings";
+import type { SaveReduxStateSyncResult } from "@shared/reduxStateSlices";
 import type { Database as SQLiteDB } from "better-sqlite3";
 
 export type RecentProject = { path: string; name: string; openedAt: number };
@@ -36,6 +39,17 @@ export const setupDatabase = () => {
     `
 CREATE TABLE IF NOT EXISTS redux_state (
   id INTEGER PRIMARY KEY CHECK (id = 0),
+  state TEXT NOT NULL CHECK (json_valid(state))
+)
+`
+  ).run();
+
+  // One row per persisted slice, so a save writes only what changed.
+  // redux_state row 0 stays as the pre-split copy for a downgraded build.
+  db.prepare(
+    `
+CREATE TABLE IF NOT EXISTS redux_state_slices (
+  slice TEXT PRIMARY KEY,
   state TEXT NOT NULL CHECK (json_valid(state))
 )
 `
@@ -101,6 +115,12 @@ CREATE TABLE IF NOT EXISTS redux_state (
 
   ensurePluginRegistryUserDisabledColumn(db);
   ensureKnownRepositoryIdentityColumns(db);
+  try {
+    splitReduxStateIntoSlices(db);
+  } catch (error) {
+    // Not fatal: load falls back to row 0, and the first save writes every slice.
+    log.warn("Could not split the saved Redux state into slices:", error);
+  }
 
   db.prepare(
     `
@@ -123,24 +143,51 @@ export const setStateSaveObserver = (fn?: (t: StateSaveTiming) => void) => {
   stateSaveObserver = fn;
 };
 
-export const saveReduxState = (state: Record<string, unknown>) => {
-  const stmt = db.prepare(`
-    INSERT INTO redux_state (id, state) VALUES (0, json(?))
-    ON CONFLICT(id) DO UPDATE SET state = excluded.state
+// The payload comes from the renderer, which plugins can reach through raw
+// ipcRenderer: any key outside the allow-list rejects the whole save, so a
+// caller can never choose the row it writes.
+export const saveReduxStateSlices = (slices: unknown) => {
+  if (!slices || typeof slices !== "object" || Array.isArray(slices)) {
+    throw new Error("Redux state save expects an object of slices");
+  }
+  const entries = Object.entries(slices);
+  for (const [key, value] of entries) {
+    if (!isPersistedSliceKey(key)) {
+      throw new Error(
+        `Refusing to save unknown Redux state slice ${JSON.stringify(key)}`
+      );
+    }
+    if (value === undefined) {
+      throw new Error(`Redux state slice ${key} has no value`);
+    }
+  }
+
+  const upsert = db.prepare(`
+    INSERT INTO redux_state_slices (slice, state) VALUES (?, json(?))
+    ON CONFLICT(slice) DO UPDATE SET state = excluded.state
   `);
 
+  // Every slice is serialized before the transaction opens, so the write
+  // timing covers only SQLite; a slice that fails to serialize writes nothing.
   const stringifyStart = performance.now();
-  const json = JSON.stringify(state);
+  const rows = entries.map(([key, value]): [string, string] => [
+    key,
+    JSON.stringify(value),
+  ]);
   const writeStart = performance.now();
-  stmt.run(json);
+  db.transaction(() => {
+    for (const [key, json] of rows) {
+      upsert.run(key, json);
+    }
+  })();
   const writeEnd = performance.now();
-  log.debug("Redux state saved");
+  log.debug("Redux state saved:", entries.map(([key]) => key).join(", "));
   if (stateSaveObserver) {
     try {
       stateSaveObserver({
         stringifyMs: writeStart - stringifyStart,
         writeMs: writeEnd - writeStart,
-        bytes: Buffer.byteLength(json),
+        bytes: rows.reduce((sum, [, json]) => sum + Buffer.byteLength(json), 0),
       });
     } catch {
       // Diagnostics must never fail a save that already succeeded.
@@ -149,6 +196,29 @@ export const saveReduxState = (state: Record<string, unknown>) => {
 };
 
 export const loadReduxState = () => {
+  const slices = db
+    .prepare("SELECT slice, state FROM redux_state_slices")
+    .all() as { slice: string; state: string }[];
+
+  if (slices.length > 0) {
+    const state: Record<string, unknown> = {};
+    for (const row of slices) {
+      // A row a newer build added is not this build's to restore.
+      if (!isPersistedSliceKey(row.slice)) continue;
+      try {
+        state[row.slice] = JSON.parse(row.state);
+      } catch {
+        throw new Error(
+          `Invalid redux state JSON in SQLite slice ${row.slice}`
+        );
+      }
+    }
+    log.debug("Redux state loaded from slices");
+    return state;
+  }
+
+  // No slice rows: the split did not run or found nothing, so the pre-split
+  // row is still the saved state.
   const row = db
     .prepare("SELECT state FROM redux_state WHERE id = 0")
     .get() as { state: string };
@@ -394,8 +464,22 @@ export const cleanupStaleInstances = () => {
 
 export function initDbIPC(ipcMain: Electron.IpcMain) {
   // Redux state IPC
-  ipcMain.handle(ipcEvent.SAVE_REDUX_STATE, (_event, partialState) => {
-    saveReduxState(partialState);
+  ipcMain.handle(ipcEvent.SAVE_REDUX_STATE, (_event, slices: unknown) => {
+    saveReduxStateSlices(slices);
+  });
+
+  // returnValue is set on every path: an unset one leaves the renderer's
+  // sendSync blocked for good.
+  ipcMain.on(ipcEvent.SAVE_REDUX_STATE_SYNC, (event, slices: unknown) => {
+    let result: SaveReduxStateSyncResult;
+    try {
+      saveReduxStateSlices(slices);
+      result = { ok: true };
+    } catch (error) {
+      log.error("Redux state save on unload failed:", error);
+      result = { ok: false, error: String((error as Error)?.message ?? error) };
+    }
+    event.returnValue = result;
   });
 
   ipcMain.handle(ipcEvent.LOAD_REDUX_STATE, () => {

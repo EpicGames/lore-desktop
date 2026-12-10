@@ -61,23 +61,47 @@ const withoutAuth = (stored: string): string => {
   return JSON.stringify(rest);
 };
 
-// Copies the stored row before the renderer's first save replaces it, so a
+// The same state loadReduxState restores: the slice rows when there are any,
+// else the pre-split row. The auth row still counts as slice storage, so an
+// auth-only table backs up as {} rather than the frozen row, but its state is
+// never selected.
+const storedStateWithoutAuth = (db: BackupDb): string | null => {
+  const slices = db
+    .prepare(
+      `SELECT slice, CASE WHEN slice = 'auth' THEN NULL ELSE state END AS state
+       FROM redux_state_slices ORDER BY slice`
+    )
+    .all() as { slice: string; state: string | null }[];
+  if (slices.length > 0) {
+    const assembled = Object.create(null) as Record<string, unknown>;
+    for (const row of slices) {
+      if (row.slice === "auth" || row.state === null) continue;
+      // json_valid on insert makes every row parse.
+      assembled[row.slice] = JSON.parse(row.state);
+    }
+    return JSON.stringify(assembled);
+  }
+
+  const row = db.prepare("SELECT state FROM redux_state WHERE id = 0").get() as
+    | { state?: string }
+    | undefined;
+  return row?.state ? withoutAuth(row.state) : null;
+};
+
+// Copies the stored state before the renderer's first save replaces it, so a
 // state that failed to restore can still be inspected.
 export const backupReduxState = (
   db: BackupDb,
   directory: string,
   now: Date = new Date()
 ): string | null => {
-  const row = db.prepare("SELECT state FROM redux_state WHERE id = 0").get() as
-    | { state?: string }
-    | undefined;
-
-  if (!row?.state) return null;
+  const stored = storedStateWithoutAuth(db);
+  if (stored === null) return null;
 
   const stamp = now.toISOString().replace(/[:.]/g, "-");
   const file = path.join(directory, `redux_state.backup-${stamp}.json`);
   // "wx": never overwrite an earlier backup.
-  fs.writeFileSync(file, withoutAuth(row.state), { flag: "wx", mode: 0o600 });
+  fs.writeFileSync(file, stored, { flag: "wx", mode: 0o600 });
   pruneReduxStateBackups(directory, now.getTime());
   return file;
 };

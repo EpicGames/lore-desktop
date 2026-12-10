@@ -149,9 +149,10 @@ src/
 
 ### Database (`src/main/database/`)
 
-SQLite persistence using `better-sqlite3`. Single-row tables with JSON validation:
+SQLite persistence using `better-sqlite3`. Tables with JSON validation:
 
-- `redux_state` - Application state persistence
+- `redux_state_slices` - Application state, one row per persisted slice; main accepts only the keys in `src/shared/reduxStateSlices.ts`, and the renderer sends only changed slices (synchronously on `beforeunload`)
+- `redux_state` - Pre-split single row, kept frozen for a downgraded build; read only when there are no slice rows
 - `app_settings` - Window dimensions, UI preferences
 
 ### Lore SDK (`src/main/lore/`)

@@ -26,6 +26,9 @@ vi.mock("better-sqlite3", () => ({
     pragma() {
       return [{ name: "user_disabled" }];
     }
+    transaction(fn: () => void) {
+      return Object.assign(() => fn(), { immediate: () => fn() });
+    }
     prepare(sql: string) {
       return {
         run: () => undefined,
@@ -45,6 +48,7 @@ const registerHandlers = () => {
     handle: (channel: string, handler: () => unknown) => {
       handlers[channel] = handler;
     },
+    on: () => undefined,
   } as unknown as Electron.IpcMain;
   setupDatabase();
   initDbIPC(ipcMain);
