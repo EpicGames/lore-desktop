@@ -38,6 +38,7 @@ vi.mock("@renderer/state/selectors/lastLoadedRepositorySelector", () => ({
 
 vi.mock("@renderer/state/actions/loreLoadRepository", () => ({
   loreLoadRepository: vi.fn((arg) => ({ type: "lore/loadRepository", arg })),
+  openRepositoryOperation: vi.fn(() => "op-test"),
 }));
 
 vi.mock("redux-first-history", () => ({
@@ -101,6 +102,7 @@ describe("LoginPage — relaunch of the persisted repository", () => {
       authToken: "tok",
       background: true,
       allowInteractiveLogin: true,
+      operation: expect.any(String),
     });
   });
 
@@ -138,6 +140,7 @@ describe("LoginPage — relaunch of the persisted repository", () => {
       path: REPO_PATH,
       authToken: "tok",
       forceCheckAuth: true,
+      operation: expect.any(String),
     });
   });
 

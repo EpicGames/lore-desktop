@@ -789,6 +789,20 @@ describe("browser login on an expired token", () => {
     });
   });
 
+  it("keeps a caller-settled operation on the reauth re-dispatch", async () => {
+    const { dispatched } = await load({
+      background: true,
+      operationSettledByCaller: true,
+    });
+
+    expect(dispatched).toContainEqual({
+      arg: expect.objectContaining({
+        forceCheckAuth: true,
+        operationSettledByCaller: true,
+      }),
+    });
+  });
+
   it("still opens it for a load the user asked for", async () => {
     const { result } = await load({});
 

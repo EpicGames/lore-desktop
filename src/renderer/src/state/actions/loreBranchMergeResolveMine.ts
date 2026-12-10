@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { createAsyncThunk } from "@reduxjs/toolkit";
+import { fromOperationRef } from "@renderer/observability/operationRefs";
 import { awaitLoreInvoke } from "@renderer/utils/awaitLoreInvoke";
 import { ulid } from "ulid";
 
@@ -13,6 +14,8 @@ interface BranchMergeResolveMineMetadata {
 
 type BranchMergeResolveMineRequest = LoreBranchMergeResolveMineArgs & {
   repositoryPath: string;
+  // From the caller's operation; whoever opened it settles it.
+  operation?: string;
 };
 
 export const loreBranchMergeResolveMine = createAsyncThunk<
@@ -20,8 +23,9 @@ export const loreBranchMergeResolveMine = createAsyncThunk<
   BranchMergeResolveMineRequest & BranchMergeResolveMineMetadata
 >(
   "lore/branchMergeResolveMine",
-  async ({ repositoryPath, paths, repositoryId }) => {
+  async ({ repositoryPath, paths, repositoryId, operation }) => {
     await awaitLoreInvoke<LoreBranchMergeResolveMineArgs>({
+      operation: fromOperationRef(operation),
       args: {
         commandId: ulid(),
         loreLibCall: "branchMergeResolveMine",

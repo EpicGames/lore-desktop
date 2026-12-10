@@ -111,14 +111,41 @@ CREATE TABLE IF NOT EXISTS redux_state (
 
 export const getDatabase = (): SQLiteDB => db;
 
+export interface StateSaveTiming {
+  stringifyMs: number;
+  writeMs: number;
+  bytes: number;
+}
+
+let stateSaveObserver: ((t: StateSaveTiming) => void) | undefined;
+
+export const setStateSaveObserver = (fn?: (t: StateSaveTiming) => void) => {
+  stateSaveObserver = fn;
+};
+
 export const saveReduxState = (state: Record<string, unknown>) => {
   const stmt = db.prepare(`
     INSERT INTO redux_state (id, state) VALUES (0, json(?))
     ON CONFLICT(id) DO UPDATE SET state = excluded.state
   `);
 
-  stmt.run(JSON.stringify(state));
+  const stringifyStart = performance.now();
+  const json = JSON.stringify(state);
+  const writeStart = performance.now();
+  stmt.run(json);
+  const writeEnd = performance.now();
   log.debug("Redux state saved");
+  if (stateSaveObserver) {
+    try {
+      stateSaveObserver({
+        stringifyMs: writeStart - stringifyStart,
+        writeMs: writeEnd - writeStart,
+        bytes: Buffer.byteLength(json),
+      });
+    } catch {
+      // Diagnostics must never fail a save that already succeeded.
+    }
+  }
 };
 
 export const loadReduxState = () => {

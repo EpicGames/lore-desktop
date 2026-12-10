@@ -10,18 +10,24 @@ import { createCommandTimeline } from "./commandTimeline";
 import { createGrantConfirmer, defaultShowMessageBox } from "./confirmGrant";
 import { createHandleRegistry } from "./handleRegistry";
 import { createJournal, journalFileNameFor, pruneJournals } from "./journal";
+import { createMetaChangeCounts } from "./metaChangeCounts";
 import { createObservability } from "./observability";
+import { createOperationRegistry } from "./operations";
 import {
+  createSenderRateLimiter,
   initObservabilityRecordIPC,
   shutdownObservabilityRecordIPC,
 } from "./recordIPC";
 import { createRepositoryContextStore } from "./repositoryContext";
 import { createSharedStoreLookup } from "./sharedStore";
+import { createStartupRecorder } from "./startupRecord";
+import { createStateSaveSummary } from "./stateSaveSummary";
 import {
   loadConsentState,
   parseConsentChoice,
   saveConsentChoice,
 } from "../database/consentStore";
+import { setStateSaveObserver } from "../database/database";
 import { readActiveViewRules } from "../fs/readActiveViewRules";
 
 import type { HandleRegistry } from "./handleRegistry";
@@ -33,9 +39,18 @@ import type {
 
 type CommandTimeline = ReturnType<typeof createCommandTimeline>;
 
+// The part of the registry lore.ts needs to attach its commands; key is the
+// renderer's operation key, recordIdFor the id main minted for it.
+export interface OperationCommandSink {
+  owns(senderId: number | string, key: string): boolean;
+  addCommand(senderId: number | string, key: string, commandId: string): void;
+  recordIdFor(senderId: number | string, key: string): string | undefined;
+}
+
 export interface CommandObservability {
   timeline: CommandTimeline;
   handles: HandleRegistry;
+  operations?: OperationCommandSink;
 }
 
 type Log = { warn(...a: unknown[]): void };
@@ -44,7 +59,26 @@ const HANDLED_CHANNELS = [
   ipcEvent.OBSERVABILITY_CAPABILITIES,
   ipcEvent.OBSERVABILITY_CONSENT_GET,
   ipcEvent.OBSERVABILITY_CONSENT_SET,
+  ipcEvent.OBSERVABILITY_OPERATION_OPEN,
 ] as const;
+
+// Real use opens a handful per user action; this leaves headroom for bursts
+// such as a reload while bounding what a hostile sender can make main do.
+const OPEN_BURST = 32;
+const OPEN_REFILL_PER_SECOND = 8;
+
+// Only these fields reach the registry, which validates each; the sender cannot
+// name a repository root, main supplies its own.
+function openRequestOf(raw: unknown) {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    return undefined;
+  }
+  const { key, kind, trigger, cause, metaKinds } = raw as Record<
+    string,
+    unknown
+  >;
+  return { key, kind, trigger, cause, metaKinds };
+}
 
 async function viewScopeOf(root: string): Promise<ViewScope> {
   try {
@@ -61,6 +95,7 @@ export function createObservabilityRuntime(opts: {
   logsDir: string;
   log: Log;
   confirmGrant?: () => Promise<boolean>;
+  now?: () => number;
 }) {
   const { log } = opts;
   const confirmGrant =
@@ -93,22 +128,115 @@ export function createObservabilityRuntime(opts: {
     log,
   });
 
+  const now = opts.now ?? (() => performance.timeOrigin + performance.now());
+  const nowIso = () => new Date().toISOString();
+  const context = (root?: string) => ({
+    ...ctx.get(root),
+    sharedStore: shared.useOf(root),
+  });
+  const schedule = (fn: () => void, ms: number) => {
+    const timer = setTimeout(fn, ms);
+    // A pending record must not keep main alive at quit.
+    timer.unref?.();
+    return () => clearTimeout(timer);
+  };
+
   const timeline = createCommandTimeline({
     emit: (record) => observability.record(record),
-    now: () => performance.timeOrigin + performance.now(),
-    nowIso: () => new Date().toISOString(),
-    context: (root) => ({ ...ctx.get(root), sharedStore: shared.useOf(root) }),
+    now,
+    nowIso,
+    context,
     sharedStorePathOf: shared.storePathOf,
     handles,
-    schedule: (fn, ms) => {
-      const timer = setTimeout(fn, ms);
-      // A pending record must not keep main alive at quit.
-      timer.unref?.();
-      return () => clearTimeout(timer);
-    },
+    schedule,
   });
 
+  const operations = createOperationRegistry({
+    emit: (record) => observability.record(record),
+    now,
+    nowIso,
+    context,
+    schedule,
+  });
+  const startup = createStartupRecorder({
+    emit: (record) => observability.record(record),
+    now,
+    nowIso,
+  });
+  const stateSaves = createStateSaveSummary({
+    emit: (record) => observability.record(record),
+    nowIso,
+  });
+  const metaChanges = createMetaChangeCounts({
+    emit: (record) => observability.record(record),
+    nowIso,
+  });
+
+  setStateSaveObserver((timing) => stateSaves.addWrite(timing));
+
+  // Tracked here rather than read from ctx, which keeps no getter for it.
+  let loadedRoot: string | undefined;
   let ipc: Electron.IpcMain | undefined;
+  // Rebuilt by initIPC, so shutdownIPC drops every sender's bucket with it.
+  let openLimiter: ReturnType<typeof createSenderRateLimiter> | undefined;
+
+  // Senders whose destroyed event already drops their operations; outlives
+  // initIPC, since the registry does.
+  const watchedSenders: Record<string, true> = Object.create(null);
+
+  function watchSender(sender: unknown, key: string): void {
+    if (watchedSenders[key]) return;
+    const target = sender as { once?: unknown; on?: unknown };
+    const subscribe =
+      typeof target.once === "function" ? target.once : target.on;
+    if (typeof subscribe !== "function") return;
+    try {
+      subscribe.call(sender, "destroyed", () => {
+        delete watchedSenders[key];
+        operations.dropSender(key);
+      });
+      watchedSenders[key] = true;
+    } catch (err) {
+      // Unwatched, its operations still end by timeout or at quit.
+      log.warn("[observability] could not watch an operation sender", err);
+    }
+  }
+
+  // Synchronous on purpose: the renderer tags payloads with its key without
+  // waiting for this reply, and IPC from one frame arrives in order, so the key
+  // must be registered before the handler yields.
+  function openOperation(
+    event: Electron.IpcMainInvokeEvent,
+    raw: unknown
+  ): boolean {
+    try {
+      const sender = (event as { sender?: { id?: unknown } } | undefined)
+        ?.sender;
+      const senderId = sender?.id;
+      // Without a sender id nothing could later prove it owns the operation.
+      if (typeof senderId !== "number" || !openLimiter) return false;
+      // Each open costs an id, a timer and a journal record, so a flooding
+      // sender is refused before any of them.
+      const bucket = openLimiter.stateFor(sender, String(senderId));
+      if (!openLimiter.takeToken(bucket)) return false;
+      watchSender(sender, String(senderId));
+      const request = openRequestOf(raw);
+      if (!request) return false;
+      return operations.open(senderId, {
+        ...request,
+        repositoryRoot: loadedRoot,
+      });
+    } catch (err) {
+      log.warn("[observability] operation open failed", err);
+      return false;
+    }
+  }
+
+  // Ownership is checked per payload, so one renderer or plugin cannot write
+  // into another's operation.
+  function ifOwned(senderId: string, key: string, fn: () => void) {
+    if (operations.owns(senderId, key)) fn();
+  }
 
   function applyConsent(granted: boolean): void {
     consentGranted = granted;
@@ -181,14 +309,21 @@ export function createObservabilityRuntime(opts: {
       log.warn("[observability] IPC teardown failed", err);
     }
     ipc = undefined;
+    openLimiter = undefined;
   }
 
   return {
     timeline,
     handles,
+    operations,
+
+    markProcessStart: (at: number) => startup.markProcessStart(at),
+    markAppReady: () => startup.markAppReady(),
+    markWindowShown: () => startup.markWindowShown(),
 
     onRepositoryLoaded(root: string): void {
       try {
+        loadedRoot = root;
         ctx.setLoadedRoot(root);
         void viewScopeOf(root)
           .then((scope) => ctx.setViewScope(root, scope))
@@ -203,6 +338,7 @@ export function createObservabilityRuntime(opts: {
     onRepositoryUnloaded(root: string): void {
       try {
         handles.clearRepository(root);
+        loadedRoot = undefined;
         ctx.setLoadedRoot(undefined);
       } catch (err) {
         log.warn("[observability] repository unload bookkeeping failed", err);
@@ -222,7 +358,42 @@ export function createObservabilityRuntime(opts: {
         onCommandHandled: (commandId, handledAt) =>
           timeline.handled(commandId, handledAt),
         onRepositoryContext: (fields) => ctx.update(fields),
+        onOperationStep: (sender, key, step) =>
+          ifOwned(sender, key, () => operations.addStep(sender, key, step)),
+        onOperationJoined: (sender, key, commandId) =>
+          ifOwned(sender, key, () => {
+            // Unknown or another sender's commands are dropped, so a renderer
+            // cannot put free text or a foreign command into the record.
+            const recordId = timeline.recordIdFor(sender, commandId);
+            if (recordId !== undefined) {
+              operations.addJoined(sender, key, recordId);
+            }
+          }),
+        onOperationCached: (sender, key) =>
+          ifOwned(sender, key, () => operations.addCached(sender, key)),
+        onOperationFirstVisible: (sender, key, at, fallback) =>
+          ifOwned(sender, key, () =>
+            operations.markFirstVisible(sender, key, at, fallback)
+          ),
+        onOperationSettled: (sender, key, outcome, at) =>
+          ifOwned(sender, key, () =>
+            operations.settle(sender, key, outcome, at)
+          ),
+        // Only the source needs owning: the registry resolves by for this
+        // sender alone, and closes the source even when by does not resolve.
+        onOperationSuperseded: (sender, key, by) =>
+          ifOwned(sender, key, () => operations.supersede(sender, key, by)),
+        onFirstUsable: (sender, at, screen) =>
+          startup.markFirstUsable(sender, at, screen),
+        onStateSaveSend: (sendMs) => stateSaves.addSend(sendMs),
+        onMetaChange: (outcome) => metaChanges.add(outcome),
       });
+      openLimiter = createSenderRateLimiter({
+        now,
+        capacity: OPEN_BURST,
+        refillPerSecond: OPEN_REFILL_PER_SECOND,
+      });
+      ipcMain.handle(ipcEvent.OBSERVABILITY_OPERATION_OPEN, openOperation);
       ipcMain.handle(ipcEvent.OBSERVABILITY_CAPABILITIES, () => ({
         remote: observability.capabilities.remote,
       }));
@@ -254,11 +425,21 @@ export function createObservabilityRuntime(opts: {
     shutdownIPC,
 
     async shutdown(deadlineMs: number): Promise<void> {
-      // Before the provider shuts down, so the flushed records reach it too.
-      try {
-        timeline.flush();
-      } catch (err) {
-        log.warn("[observability] timeline flush failed", err);
+      setStateSaveObserver(undefined);
+      // Emitted before the provider shuts down and the journal closes, so the
+      // session's last records reach both.
+      for (const [what, flush] of [
+        ["command timeline", () => timeline.flush()],
+        ["operations", () => operations.flushAll()],
+        ["startup", () => startup.flush()],
+        ["state-save summary", () => stateSaves.flush("quit")],
+        [".lore-change counts", () => metaChanges.flush()],
+      ] as const) {
+        try {
+          flush();
+        } catch (err) {
+          log.warn(`[observability] ${what} flush failed`, err);
+        }
       }
       try {
         let timer: ReturnType<typeof setTimeout> | undefined;

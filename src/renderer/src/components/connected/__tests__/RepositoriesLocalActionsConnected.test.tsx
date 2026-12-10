@@ -44,6 +44,7 @@ vi.mock("react-i18next", () => ({
 }));
 vi.mock("@renderer/state/actions/loreLoadRepository", () => ({
   loreLoadRepository: () => ({ type: "lore/loadRepository" }),
+  openRepositoryOperation: () => "op-test",
 }));
 vi.mock("@renderer/state/actions/loreRefreshLocalRepositories", () => ({
   loreRefreshLocalRepositories: () => ({ type: "lore/refreshLocal" }),

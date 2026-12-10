@@ -209,6 +209,7 @@ describe("repositoryFsMiddleware", () => {
     expect(loreLoadRepository).toHaveBeenCalledWith({
       path: "/repo",
       statusArgs: { staged: true, checkDirty: true },
+      operation: expect.any(String),
     });
   });
 
@@ -293,6 +294,7 @@ describe("repositoryFsMiddleware", () => {
       expect(loreLoadRepository).toHaveBeenCalledWith({
         path: "/repo",
         statusArgs: { staged: true, checkDirty: true },
+        operation: expect.any(String),
       })
     );
     expect(loreMarkDirty).toHaveBeenLastCalledWith({
@@ -425,6 +427,7 @@ describe("repositoryFsMiddleware", () => {
         expect(loreLoadRepository).toHaveBeenCalledWith({
           path: "/repo",
           statusArgs: { staged: true, checkDirty: true },
+          operation: expect.any(String),
         });
       });
     });
@@ -468,6 +471,7 @@ describe("repositoryFsMiddleware", () => {
         expect(loreLoadRepository).toHaveBeenCalledWith({
           path: "/repo",
           statusArgs: { staged: true, checkDirty: true },
+          operation: expect.any(String),
         });
       });
     });

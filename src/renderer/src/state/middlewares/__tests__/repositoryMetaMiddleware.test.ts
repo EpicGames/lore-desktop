@@ -10,6 +10,7 @@
 //
 // @vitest-environment jsdom
 
+import { fromOperationRef } from "@renderer/observability/operationRefs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { loreFileStage } from "../../actions/loreFileStage";
@@ -34,10 +35,13 @@ vi.mock("../../actions/loreLoadRepository", () => {
   });
   fulfilled.match = (a: { type?: string }) =>
     a?.type === "lore/loadRepository/fulfilled";
+  const rejected = {
+    match: (a: { type?: string }) => a?.type === "lore/loadRepository/rejected",
+  };
   return {
     loreLoadRepository: Object.assign(
       vi.fn((arg) => ({ type: "lore/loadRepository/mock", arg })),
-      { fulfilled }
+      { fulfilled, rejected }
     ),
   };
 });
@@ -98,12 +102,23 @@ function makeStoreApi(
 }
 
 type MetaCallback = () => Promise<void> | void;
+type Recorded = { kind: string; operationId?: string; outcome?: string };
+
+let openedKeys: string[] = [];
+let recorded: Recorded[] = [];
 
 function install(storeApi: MiddlewareAPI<AppDispatch, RootState>) {
   let captured: MetaCallback | undefined;
-  (window as unknown as { api: { onRepositoryMetaChange: unknown } }).api = {
+  (window as unknown as { api: unknown }).api = {
     onRepositoryMetaChange: (cb: MetaCallback) => {
       captured = cb;
+    },
+    openObservabilityOperation: async ({ key }: { key: string }) => {
+      openedKeys.push(key);
+      return true;
+    },
+    recordObservability: (payload: Recorded) => {
+      recorded.push(payload);
     },
   };
   const next = vi.fn((a) => a);
@@ -121,6 +136,8 @@ const setLocalOnly = () =>
 describe("repositoryMetaMiddleware", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    openedKeys = [];
+    recorded = [];
     vi.mocked(lastLoadedRepositorySelector).mockReturnValue({
       id: "repo-1",
       repositoryPath: "/repo",
@@ -138,6 +155,8 @@ describe("repositoryMetaMiddleware", () => {
       path: "/repo",
       background: true,
       statusArgs: { staged: true, checkDirty: true },
+      operation: expect.any(String),
+      operationSettledByCaller: true,
     });
     expect(loreRevisionHistory).toHaveBeenCalledTimes(1);
     expect(loreRevisionHistory).toHaveBeenCalledWith(
@@ -263,6 +282,8 @@ describe("repositoryMetaMiddleware", () => {
         path: "/repo",
         background: true,
         statusArgs: { staged: true, checkDirty: true },
+        operation: expect.any(String),
+        operationSettledByCaller: true,
       });
     });
 
@@ -316,6 +337,8 @@ describe("repositoryMetaMiddleware", () => {
         path: "/repo",
         background: true,
         statusArgs: { staged: true, checkDirty: true },
+        operation: expect.any(String),
+        operationSettledByCaller: true,
       });
     });
 
@@ -354,8 +377,170 @@ describe("repositoryMetaMiddleware", () => {
         path: "/repo",
         background: true,
         statusArgs: { staged: true, checkDirty: true },
+        operation: expect.any(String),
+        operationSettledByCaller: true,
       });
       vi.useRealTimers();
+    });
+  });
+
+  // The load and the local history fetch are one background refresh, so the
+  // middleware settles it once both are done.
+  describe("refresh operation", () => {
+    const settled = () =>
+      recorded.filter((payload) => payload.kind === "operationSettled");
+
+    const historyRefs = () =>
+      vi
+        .mocked(loreRevisionHistory)
+        .mock.calls.map(([arg]) => (arg as { operation?: string }).operation);
+
+    function withResults({
+      load,
+      history = () =>
+        Promise.resolve({ type: "lore/revisionHistory/fulfilled" }),
+    }: {
+      load?: unknown;
+      history?: () => Promise<unknown>;
+    }) {
+      return makeStoreApi({
+        dispatchImpl: (action) => {
+          const type = (action as { type?: string })?.type;
+          if (type === "lore/loadRepository/mock") {
+            return Promise.resolve(
+              load ?? { type: "lore/loadRepository/fulfilled" }
+            );
+          }
+          if (type === "lore/revisionHistory/mock") return history();
+          return undefined;
+        },
+      });
+    }
+
+    it("ties the history fetch to the refresh's operation", async () => {
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      const { storeApi } = withResults({
+        history: () =>
+          gate.then(() => ({ type: "lore/revisionHistory/fulfilled" })),
+      });
+      const { metaCallback } = install(storeApi);
+
+      const run = metaCallback()();
+      await Promise.resolve();
+
+      const loadRef = (
+        vi.mocked(loreLoadRepository).mock.calls[0][0] as {
+          operation?: string;
+        }
+      ).operation;
+      expect(historyRefs()).toEqual([loadRef]);
+      expect(fromOperationRef(loadRef)?.id()).toBe(openedKeys[0]);
+
+      release();
+      await run;
+    });
+
+    it.each([
+      ["ok", { type: "lore/loadRepository/fulfilled" }],
+      [
+        "error",
+        {
+          type: "lore/loadRepository/rejected",
+          error: { name: "Error", message: "boom" },
+        },
+      ],
+      [
+        "cancelled",
+        { type: "lore/loadRepository/rejected", error: { name: "AbortError" } },
+      ],
+    ])(
+      "settles %s once, after the history fetch",
+      async (outcome, loadAction) => {
+        let release!: () => void;
+        const gate = new Promise<void>((resolve) => (release = resolve));
+        const { storeApi } = withResults({
+          load: loadAction,
+          history: () =>
+            gate.then(() => ({ type: "lore/revisionHistory/fulfilled" })),
+        });
+        const { metaCallback } = install(storeApi);
+
+        const run = metaCallback()();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(settled()).toEqual([]);
+
+        release();
+        await run;
+
+        expect(settled()).toEqual([
+          expect.objectContaining({ operationId: openedKeys[0], outcome }),
+        ]);
+      }
+    );
+
+    it("does not settle a superseded load even when a fetch failed", async () => {
+      const { storeApi } = withResults({
+        load: { type: "lore/loadRepository/rejected", payload: "superseded" },
+        history: () =>
+          Promise.resolve({
+            type: "lore/revisionHistory/rejected",
+            error: { name: "Error", message: "boom" },
+          }),
+      });
+      const { metaCallback } = install(storeApi);
+
+      await metaCallback()();
+
+      expect(settled()).toEqual([]);
+    });
+
+    it("settles with error when a history fetch failed", async () => {
+      const { storeApi } = withResults({
+        history: () =>
+          Promise.resolve({
+            type: "lore/revisionHistory/rejected",
+            error: { name: "Error", message: "boom" },
+          }),
+      });
+      const { metaCallback } = install(storeApi);
+
+      await metaCallback()();
+
+      expect(settled()).toEqual([
+        expect.objectContaining({ outcome: "error" }),
+      ]);
+    });
+
+    it("settles as cancelled when a history fetch was cancelled", async () => {
+      const { storeApi } = withResults({
+        history: () =>
+          Promise.resolve({
+            type: "lore/revisionHistory/rejected",
+            error: { name: "AbortError" },
+          }),
+      });
+      const { metaCallback } = install(storeApi);
+
+      await metaCallback()();
+
+      expect(settled()).toEqual([
+        expect.objectContaining({ outcome: "cancelled" }),
+      ]);
+    });
+
+    it("settles after the load alone when no branch is selected", async () => {
+      const { storeApi } = makeStoreApi({
+        selectedBranchId: null,
+        dispatchImpl: () =>
+          Promise.resolve({ type: "lore/loadRepository/fulfilled" }),
+      });
+      const { metaCallback } = install(storeApi);
+
+      await metaCallback()();
+
+      expect(loreRevisionHistory).not.toHaveBeenCalled();
+      expect(settled()).toEqual([expect.objectContaining({ outcome: "ok" })]);
     });
   });
 });

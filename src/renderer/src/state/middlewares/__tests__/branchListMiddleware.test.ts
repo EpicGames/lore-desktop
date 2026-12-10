@@ -194,12 +194,14 @@ describe("branchListMiddleware", () => {
       force: true,
       background: true,
       location: "local",
+      operation: expect.any(String),
     });
     expect(loreBranchList).toHaveBeenCalledWith({
       repositoryId: "repo-1",
       path: "/repo",
       force: false,
       location: "remote",
+      operation: expect.any(String),
       showDeferredProgress: true,
     });
   });
@@ -239,12 +241,14 @@ describe("branchListMiddleware", () => {
       force: true,
       background: true,
       location: "local",
+      operation: expect.any(String),
     });
     expect(loreBranchList).toHaveBeenCalledWith({
       repositoryId: "repo-1",
       path: "/repo",
       force: false,
       location: "remote",
+      operation: expect.any(String),
       showDeferredProgress: true,
     });
   });
@@ -274,12 +278,14 @@ describe("branchListMiddleware", () => {
       force: true,
       background: true,
       location: "local",
+      operation: expect.any(String),
     });
     expect(loreBranchList).toHaveBeenCalledWith({
       repositoryId: "repo-2",
       path: "/other-repo",
       force: false,
       location: "remote",
+      operation: expect.any(String),
       showDeferredProgress: true,
     });
   });
@@ -312,12 +318,14 @@ describe("branchListMiddleware", () => {
       force: true,
       background: true,
       location: "local",
+      operation: expect.any(String),
     });
     expect(loreBranchList).toHaveBeenCalledWith({
       repositoryId: "repo-1",
       path: "/repo",
       force: false,
       location: "remote",
+      operation: expect.any(String),
       showDeferredProgress: true,
     });
   });
@@ -362,12 +370,14 @@ describe("branchListMiddleware", () => {
       force: true,
       background: true,
       location: "local",
+      operation: expect.any(String),
     });
     expect(loreBranchList).toHaveBeenCalledWith({
       repositoryId: "repo-2",
       path: "/other-repo",
       force: false,
       location: "remote",
+      operation: expect.any(String),
       showDeferredProgress: true,
     });
   });
@@ -568,12 +578,14 @@ describe("branchListMiddleware", () => {
       force: true,
       background: true,
       location: "local",
+      operation: expect.any(String),
     });
     expect(loreBranchList).toHaveBeenCalledWith({
       repositoryId: "repo-1",
       path: "/repo",
       force: true,
       location: "remote",
+      operation: expect.any(String),
       showDeferredProgress: true,
     });
   });
@@ -600,6 +612,7 @@ describe("branchListMiddleware", () => {
       force: true,
       background: true,
       location: "local",
+      operation: expect.any(String),
     });
     expect(loreBranchList).not.toHaveBeenCalledWith(
       expect.objectContaining({ location: "remote" })
@@ -634,6 +647,7 @@ describe("branchListMiddleware", () => {
       force: true,
       background: true,
       location: "local",
+      operation: expect.any(String),
     });
     expect(loreBranchList).not.toHaveBeenCalledWith(
       expect.objectContaining({ location: "remote" })

@@ -9,6 +9,8 @@
 //
 // @vitest-environment jsdom
 
+import { openOperation } from "@renderer/observability/operation";
+import { toOperationRef } from "@renderer/observability/operationRefs";
 import { trackRunningScan } from "@renderer/utils/runningScans";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -80,6 +82,25 @@ const setSelectedRepository = (repo: Partial<SliceRepository>) => {
   } as unknown as SliceRepository);
 };
 
+type OpenRequest = {
+  key: string;
+  kind: string;
+  trigger: string;
+  cause?: string;
+  metaKinds?: string[];
+};
+let openCalls: OpenRequest[];
+
+function installApi(): void {
+  (window as unknown as { api: unknown }).api = {
+    openObservabilityOperation: vi.fn(async (request: OpenRequest) => {
+      openCalls.push(request);
+      return true;
+    }),
+    recordObservability: vi.fn(),
+  };
+}
+
 function makeStoreApi() {
   const dispatch = vi.fn((action: unknown) => {
     // Only the count thunk's dispatch result is unwrapped by the middleware.
@@ -95,8 +116,13 @@ function makeStoreApi() {
   return { storeApi, dispatch };
 }
 
-const loadAction = (arg: Record<string, unknown> = {}) =>
-  loreLoadRepository.fulfilled({} as never, "req-1", arg as never);
+const loadAction = (arg: Record<string, unknown> = {}) => {
+  const finalArg = {
+    path: "/repo",
+    ...arg,
+  };
+  return loreLoadRepository.fulfilled({} as never, "req-1", finalArg as never);
+};
 
 // Runs the middleware and flushes the awaited count microtask chain.
 const run = async (
@@ -115,6 +141,8 @@ describe("scanRepositoryMiddleware conflict gate", () => {
     vi.clearAllMocks();
     countResult.files = 0;
     countGate = Promise.resolve();
+    openCalls = [];
+    installApi();
   });
 
   it("first open, large repo WITH conflict: counts, persists, marks unscanned, does NOT scan", async () => {
@@ -131,6 +159,7 @@ describe("scanRepositoryMiddleware conflict gate", () => {
     expect(loreRepositoryCount).toHaveBeenCalledWith({
       repositoryPath: REPO_PATH,
       repositoryId: REPO_ID,
+      operation: expect.any(String),
     });
     // Persists the count so future loads skip it.
     expect(setRepositoryFileCount).toHaveBeenCalledWith({
@@ -180,6 +209,7 @@ describe("scanRepositoryMiddleware conflict gate", () => {
       reason: "after-count",
       repositoryPath: REPO_PATH,
       repositoryId: REPO_ID,
+      operation: expect.any(String),
     });
   });
 
@@ -212,6 +242,7 @@ describe("scanRepositoryMiddleware conflict gate", () => {
       reason: "repository-open",
       repositoryPath: REPO_PATH,
       repositoryId: REPO_ID,
+      operation: expect.any(String),
     });
   });
 
@@ -229,6 +260,7 @@ describe("scanRepositoryMiddleware conflict gate", () => {
       reason: "repository-refresh (was unscanned)",
       repositoryPath: REPO_PATH,
       repositoryId: REPO_ID,
+      operation: expect.any(String),
     });
   });
 
@@ -266,6 +298,37 @@ describe("scanRepositoryMiddleware conflict gate", () => {
     expect(loreRepositoryCount).not.toHaveBeenCalled();
     expect(loreRepositoryScan).not.toHaveBeenCalled();
     expect(setRepositoryScanState).not.toHaveBeenCalled();
+  });
+
+  it("inherits trigger from load: fsChange load produces fsChange scan", async () => {
+    setSelectedRepository({
+      fileCount: 5,
+      statusFiles: [],
+      scanState: "unscanned",
+    });
+    const { storeApi } = makeStoreApi();
+    const run = scanRepositoryMiddleware(storeApi);
+    const next = vi.fn((a) => a);
+    const load = openOperation("backgroundRefresh", "fsChange");
+    const arg = {
+      path: "/repo",
+      statusArgs: { staged: true, checkDirty: true },
+      operation: toOperationRef(load),
+    };
+
+    // Middleware stores operation on pending
+    await run(next)(loreLoadRepository.pending("req-load", arg));
+    load.settle("ok");
+    // Then processes the fulfilled action with operation cached
+    await run(next)(loreLoadRepository.fulfilled({} as never, "req-load", arg));
+    await Promise.resolve();
+
+    // The scan inherits fsChange trigger from the load
+    const scanCall = openCalls.find(
+      (call) => call.kind === "backgroundRefresh" && call.cause
+    );
+    expect(scanCall?.trigger).toBe("fsChange");
+    expect(scanCall?.cause).toBe(openCalls[0].key);
   });
 });
 

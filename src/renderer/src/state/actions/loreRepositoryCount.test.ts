@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 import { LoreEventTag } from "@lore-vcs/sdk/types/enums";
+import { openOperation } from "@renderer/observability/operation";
+import { toOperationRef } from "@renderer/observability/operationRefs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { loreRepositoryCount } from "./loreRepositoryCount";
@@ -91,6 +93,34 @@ describe("loreRepositoryCount", () => {
       repositoryId: REPO_ID,
       directories: 0,
       files: 0,
+    });
+  });
+
+  it("ties the count invoke to the operation it runs for", async () => {
+    const openBridge = vi.fn().mockResolvedValue(true);
+    (window as unknown as { api: unknown }).api = {
+      openObservabilityOperation: openBridge,
+      recordObservability: vi.fn(),
+    };
+    const op = openOperation("openRepository", "user");
+    const key = openBridge.mock.calls[0][0].key;
+    resolveWith([countEvent(12, 3456)]);
+
+    const action = await loreRepositoryCount({
+      repositoryPath: REPO_PATH,
+      repositoryId: REPO_ID,
+      operation: toOperationRef(op),
+    })(vi.fn(), vi.fn(), undefined);
+
+    expect(awaitLoreInvokeMock).toHaveBeenCalledTimes(1);
+    const { operation } = awaitLoreInvokeMock.mock.calls[0][0];
+    expect(operation).toBe(op);
+    expect(operation.id()).toBe(key);
+    expect(action.payload).toEqual({
+      repositoryPath: REPO_PATH,
+      repositoryId: REPO_ID,
+      directories: 12,
+      files: 3456,
     });
   });
 

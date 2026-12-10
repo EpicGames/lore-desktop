@@ -3,6 +3,8 @@
 
 import { Link } from "@epicgames/eds-react";
 import { type Middleware, type MiddlewareAPI } from "@reduxjs/toolkit";
+import { openOperation } from "@renderer/observability/operation";
+import { toOperationRef } from "@renderer/observability/operationRefs";
 import i18nInstance from "@renderer/utils/i18n";
 import React from "react";
 
@@ -73,6 +75,9 @@ export const signedOutAlertMiddleware: Middleware = (
                 loreLoadRepository({
                   path: repositoryPath,
                   forceCheckAuth: true,
+                  operation: toOperationRef(
+                    openOperation("backgroundRefresh", "user")
+                  ),
                 })
               );
             },

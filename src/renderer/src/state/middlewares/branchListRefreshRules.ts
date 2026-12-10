@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
+import { isCancellation } from "@renderer/utils/awaitLoreInvoke";
 import { BRANCH_LIST_SPLIT_ENABLED } from "@renderer/utils/branchListScope";
 
 import { loreBranchList } from "../actions/loreBranchList";
@@ -57,13 +58,38 @@ export function branchListRefreshRule(
   return RULES[trigger];
 }
 
+// The refresh resolves with each listing's final action; a failure or
+// cancellation arrives as a rejected one. The local listing decides: remote
+// fails routinely offline, and its own command record still shows the failure.
+export function branchListRefreshOutcome(
+  finals: unknown
+): "ok" | "error" | "cancelled" {
+  const all = Array.isArray(finals) ? finals : [];
+  const local = all.filter(
+    (final) =>
+      (final as { meta?: { arg?: { location?: unknown } } } | null)?.meta?.arg
+        ?.location === "local"
+  );
+  const failed = (local.length > 0 ? local : all).find((final) =>
+    loreBranchList.rejected.match(final)
+  ) as ReturnType<typeof loreBranchList.rejected> | undefined;
+  if (!failed) return "ok";
+  return isCancellation(failed.error) ? "cancelled" : "error";
+}
+
 export function dispatchBranchListRefresh(
   dispatch: AppDispatch,
   repository: Pick<SliceRepository, "id" | "repositoryPath">,
   rule: BranchListRefreshRule,
-  opts: { background?: boolean; showProgress?: boolean } = {}
+  opts: {
+    background?: boolean;
+    showProgress?: boolean;
+    // Ref of the operation every listing of this refresh runs for.
+    operation?: string;
+  } = {}
 ): Promise<unknown> {
   // A thunk so the Remote-filter check reads current state in this one place.
+  const { operation, ...localOpts } = opts;
   return dispatch((_dispatch, getState) => {
     const state = getState();
     // Judged by the target repo's path, not the loaded one: a commit can land
@@ -86,7 +112,10 @@ export function dispatchBranchListRefresh(
             path: repository.repositoryPath,
             location,
             force: mode === "force",
-            ...(location === "local" ? opts : { showDeferredProgress: true }),
+            ...(location === "local"
+              ? localOpts
+              : { showDeferredProgress: true }),
+            ...(operation && { operation }),
           })
         )
       );

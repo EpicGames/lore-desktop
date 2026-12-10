@@ -4,6 +4,8 @@
 import { createAbortError } from "./awaitLoreInvoke";
 import { hiResNow } from "./hiResNow";
 
+import type { OperationHandle } from "@renderer/observability/operation";
+
 // Dedup + short-lived cache for read-only lore calls. An identical key reuses
 // the in-flight call, then a result cached within minIntervalMs. This avoids
 // spamming expensive online reads. `force` bypasses both the cache and
@@ -34,6 +36,9 @@ export interface LoreQueueCallContext {
   // When the item entered the queue; forwarded to awaitLoreInvoke so main can
   // tell queue wait apart from IPC and SDK time.
   enqueuedAt: number;
+  // Forwarded to awaitLoreInvoke as queueRun; the commandIds it reports are
+  // what callers joining this run record on their operations.
+  run: { reportCommandId(id: string): void };
 }
 
 type LoreQueueFn<T> = (context?: LoreQueueCallContext) => Promise<T>;
@@ -51,6 +56,14 @@ interface QueueItem {
   enqueuedAt: number;
   scope?: string;
   priority: LoreQueuePriority;
+  operation?: OperationHandle;
+}
+
+// Per run rather than per key: a force enqueue can replace the key's run while
+// the old one is still reporting.
+interface RunReports {
+  commandIds: string[];
+  joiners: OperationHandle[];
 }
 
 export type LoreQueuePriority = "foreground" | "background";
@@ -68,6 +81,14 @@ const queue: QueueItem[] = [];
 
 const inFlightByKey: Record<string, Promise<unknown> | undefined> =
   Object.create(null);
+
+const runReportsByKey: Record<string, RunReports | undefined> =
+  Object.create(null);
+
+function addJoiner(reports: RunReports, operation: OperationHandle): void {
+  for (const id of reports.commandIds) operation.joined(id);
+  reports.joiners.push(operation);
+}
 
 // A Map for its insertion order: the oldest result is evicted once the cache
 // is full. Keys include history pages and branch ids, so a session would
@@ -193,11 +214,26 @@ function processQueue() {
       priority,
     } = item;
 
+    const reports: RunReports = { commandIds: [], joiners: [] };
+    // Queued non-force dupes settle with this run (drain/rejectQueuedDupes),
+    // so they are joiners of it just like an in-flight join.
+    for (const queued of queue) {
+      if (queued.key === key && !queued.force && queued.operation) {
+        addJoiner(reports, queued.operation);
+      }
+    }
+    const run = {
+      reportCommandId(id: string): void {
+        reports.commandIds.push(id);
+        for (const joiner of reports.joiners) joiner.joined(id);
+      },
+    };
+
     // Register the in-flight promise synchronously (before any await) so a
     // fast-settling fn() can't delete the slot before it's assigned.
     const runItem = async (): Promise<unknown> => {
       try {
-        const result = await fn({ enqueuedAt });
+        const result = await fn({ enqueuedAt, run });
         // Only cache for callers that can actually be served from it. A
         // minIntervalMs of 0 never reads the cache, and path-scoped status reads
         // mint a fresh key per path set — storing those would grow unbounded
@@ -230,6 +266,7 @@ function processQueue() {
         if (inFlightByKey[key] === promise) {
           delete inFlightByKey[key];
           delete joinersByKey[key];
+          delete runReportsByKey[key];
         }
         // Scheduled, not called: each pass scans the whole queue, so a burst
         // of runs settling together must share one pass.
@@ -239,6 +276,7 @@ function processQueue() {
 
     const promise = runItem();
     inFlightByKey[key] = promise;
+    runReportsByKey[key] = reports;
 
     // No-op catch so an unawaited rejected `promise` isn't flagged unhandled;
     // callers still get the rejection via reject() / awaiting `promise`.
@@ -259,6 +297,9 @@ export function enqueueLoreCall<T>(
     // Drops the call from the queue on abort; once started, fn() owns the
     // cancellation.
     signal?: AbortSignal;
+    // Only joiners and cache hits report here; the starter's command is tied
+    // to its operation in main through the invoke's operationId.
+    operation?: OperationHandle;
   }
 ): Promise<T> {
   const {
@@ -267,6 +308,7 @@ export function enqueueLoreCall<T>(
     scope: scopePath,
     priority = "foreground",
     signal,
+    operation,
   } = options ?? {};
   // Same normalisation as isSameRepositoryPath, so one repository is one scope.
   const scope = scopePath?.replace(/[\\/]+$/, "");
@@ -275,12 +317,15 @@ export function enqueueLoreCall<T>(
   const inFlight = inFlightByKey[key];
   if (inFlight && !force) {
     joinersByKey[key] = (joinersByKey[key] ?? 0) + 1;
+    const reports = runReportsByKey[key];
+    if (operation && reports) addJoiner(reports, operation);
     return inFlight as Promise<T>;
   }
 
   // Serve a result cached within minIntervalMs unless force bypasses it.
   const last = lastResultByKey.get(key);
   if (last && !force && Date.now() - last.timestamp < minIntervalMs) {
+    operation?.cached();
     return Promise.resolve(last.value as T);
   }
 
@@ -309,6 +354,7 @@ export function enqueueLoreCall<T>(
       enqueuedAt: hiResNow(),
       scope,
       priority,
+      operation,
     };
     signal?.addEventListener("abort", onAbort, { once: true });
     queue.push(item);

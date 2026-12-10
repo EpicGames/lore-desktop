@@ -47,6 +47,9 @@
 // same change.
 
 import { createAsyncThunk } from "@reduxjs/toolkit";
+import { openOperation } from "@renderer/observability/operation";
+import { toOperationRef } from "@renderer/observability/operationRefs";
+import { isCancellation } from "@renderer/utils/awaitLoreInvoke";
 import { hashRepositoryPath } from "@renderer/utils/hashRepositoryPath";
 import i18n from "@renderer/utils/i18n";
 import { ulid } from "ulid";
@@ -185,6 +188,8 @@ export const applyRepositoryView = createAsyncThunk<
         lastLoadedRepositoryOutOfViewPathsSelector(getState());
 
       dispatch(setPendingViewApply({ repositoryPath, repositoryId, view }));
+      // Spans the sync only: reconciliation below is background work.
+      const operation = openOperation("sync", "user");
       try {
         // loreRevisionSync already resolves offline for a local-only
         // repository itself (repositoryIsLocalOnlySelector) — no need to
@@ -196,8 +201,13 @@ export const applyRepositoryView = createAsyncThunk<
             revision,
             viewRules: view.rules,
             showProgress: true,
+            operation: toOperationRef(operation),
           })
         ).unwrap();
+        operation.settle("ok");
+      } catch (error) {
+        operation.settle(isCancellation(error) ? "cancelled" : "error");
+        throw error;
       } finally {
         dispatch(clearPendingViewApply());
       }

@@ -125,7 +125,16 @@ let handles: ReturnType<typeof createHandleRegistry>;
 let timeline: ReturnType<typeof createCommandTimeline>;
 let ipcMain: { handle: ReturnType<typeof vi.fn>; on: ReturnType<typeof vi.fn> };
 
-function mount(confirm?: (target: string) => Promise<boolean>): Handler {
+type FakeOperations = {
+  owns: ReturnType<typeof vi.fn>;
+  addCommand: ReturnType<typeof vi.fn>;
+  recordIdFor: ReturnType<typeof vi.fn>;
+};
+
+function mount(
+  confirm?: (target: string) => Promise<boolean>,
+  operations?: FakeOperations
+): Handler {
   ipcMain = { handle: vi.fn(), on: vi.fn() };
   initLoreIPC(
     ipcMain as unknown as Electron.IpcMain,
@@ -135,7 +144,7 @@ function mount(confirm?: (target: string) => Promise<boolean>): Handler {
     undefined,
     undefined,
     confirm,
-    { timeline, handles }
+    { timeline, handles, ...(operations ? { operations } : {}) }
   );
   return ipcMain.handle.mock.calls[0][1] as Handler;
 }
@@ -680,5 +689,199 @@ describe("refused before claim", () => {
     expect(start).not.toHaveBeenCalled();
     expect(records).toHaveLength(0);
     expect(timeline.inFlightCount()).toBe(0);
+  });
+});
+
+describe("operation id", () => {
+  // OP is the renderer's key; MINTED the id main issued for it.
+  const OP = "op_1-abc";
+  const MINTED = "3f2b8c1e-9a4d-4e7f-8b6a-1c2d3e4f5a6b";
+
+  function fakeOperations(senderId: number): FakeOperations {
+    const mine = (sender: number | string, key: string) =>
+      sender === senderId && key === OP;
+    return {
+      owns: vi.fn(mine),
+      addCommand: vi.fn(),
+      recordIdFor: vi.fn((sender: number | string, key: string) =>
+        mine(sender, key) ? MINTED : undefined
+      ),
+    };
+  }
+
+  const broadcastArgs = () => {
+    const broadcast = vi.mocked(broadCastEventToViews).mock.results[0]
+      .value as ReturnType<typeof vi.fn>;
+    return broadcast.mock.calls.map(([, args]) => args as InvokeArguments);
+  };
+
+  it("records an owned id and adds the command to the operation once", async () => {
+    vi.mocked(lore).branchInfo = streams([
+      { tag: LoreEventTag.COMPLETE, data: { status: 0 } },
+    ]);
+    const sender = makeSender();
+    const operations = fakeOperations(sender.id);
+
+    await mount(undefined, operations)(
+      makeIpcEvent(sender),
+      makeArgs({ operationId: OP })
+    );
+    timeline.handled("cmd-1", epoch());
+
+    expect(commandRecords()[0].operationId).toBe(MINTED);
+    expect(JSON.stringify(records)).not.toContain(OP);
+    expect(operations.owns).toHaveBeenCalledWith(sender.id, OP);
+    expect(operations.recordIdFor).toHaveBeenCalledWith(sender.id, OP);
+    expect(operations.addCommand).toHaveBeenCalledTimes(1);
+    const [linkedSender, linkedKey, linked] =
+      operations.addCommand.mock.calls[0];
+    expect(linkedSender).toBe(sender.id);
+    expect(linkedKey).toBe(OP);
+    expect(linked).toMatch(UUID_V4);
+    expect(linked).not.toBe("cmd-1");
+    expect(linked).toBe(commandRecords()[0].commandId);
+    expect(timeline.recordIdFor(sender.id, "cmd-1")).toBe(linked);
+  });
+
+  it("links nothing when the timeline dedupes the start", async () => {
+    vi.mocked(lore).branchInfo = streams([
+      { tag: LoreEventTag.COMPLETE, data: { status: 0 } },
+    ]);
+    const sender = makeSender();
+    const operations = fakeOperations(sender.id);
+    const handler = mount(undefined, operations);
+
+    // The first entry still waits for handled, so the second start dedupes.
+    await handler(makeIpcEvent(sender), makeArgs({ operationId: OP }));
+    await handler(makeIpcEvent(sender), makeArgs({ operationId: OP }));
+
+    expect(operations.addCommand).toHaveBeenCalledTimes(1);
+    expect(operations.addCommand.mock.calls[0][2]).toMatch(UUID_V4);
+  });
+
+  it("links nothing when the owned key has no minted id", async () => {
+    vi.mocked(lore).branchInfo = streams([
+      { tag: LoreEventTag.COMPLETE, data: { status: 0 } },
+    ]);
+    const operations = {
+      owns: vi.fn(() => true),
+      addCommand: vi.fn(),
+      recordIdFor: vi.fn(() => undefined),
+    };
+
+    await mount(undefined, operations)(
+      makeIpcEvent(),
+      makeArgs({ operationId: OP })
+    );
+    timeline.handled("cmd-1", epoch());
+
+    expect(commandRecords()[0].operationId).toBeNull();
+    expect(operations.addCommand).not.toHaveBeenCalled();
+  });
+
+  it("drops an id the sender does not own", async () => {
+    vi.mocked(lore).branchInfo = streams([
+      { tag: LoreEventTag.COMPLETE, data: { status: 0 } },
+    ]);
+    const operations = fakeOperations(-1);
+
+    await mount(undefined, operations)(
+      makeIpcEvent(),
+      makeArgs({ operationId: OP })
+    );
+    timeline.handled("cmd-1", epoch());
+
+    expect(commandRecords()[0].operationId).toBeNull();
+    expect(operations.addCommand).not.toHaveBeenCalled();
+    expect(operations.recordIdFor).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["too long", "a".repeat(65)],
+    ["not opaque", "op 1"],
+    ["empty", ""],
+    ["not a string", 42],
+  ])("drops a malformed id (%s)", async (_label, malformed) => {
+    vi.mocked(lore).branchInfo = streams([
+      { tag: LoreEventTag.COMPLETE, data: { status: 0 } },
+    ]);
+    const operations = {
+      owns: vi.fn(() => true),
+      addCommand: vi.fn(),
+      recordIdFor: vi.fn(() => MINTED),
+    };
+
+    await mount(undefined, operations)(
+      makeIpcEvent(),
+      makeArgs({ operationId: malformed as string })
+    );
+    timeline.handled("cmd-1", epoch());
+
+    expect(commandRecords()[0].operationId).toBeNull();
+    expect(operations.owns).not.toHaveBeenCalled();
+    expect(operations.addCommand).not.toHaveBeenCalled();
+  });
+
+  it("never passes the id to the SDK or the broadcast", async () => {
+    vi.mocked(lore).branchInfo = streams([
+      { tag: LoreEventTag.COMPLETE, data: { status: 0 } },
+    ]);
+    const sender = makeSender();
+
+    await mount(undefined, fakeOperations(sender.id))(
+      makeIpcEvent(sender),
+      makeArgs({ operationId: OP })
+    );
+
+    const [globals, libArgs] = vi.mocked(lore).branchInfo.mock.calls[0];
+    expect(globals).not.toHaveProperty("operationId");
+    expect(libArgs).not.toHaveProperty("operationId");
+    expect(broadcastArgs()).toHaveLength(2);
+    for (const args of broadcastArgs()) {
+      expect(args).not.toHaveProperty("operationId");
+    }
+  });
+
+  it("never passes the id to the worker", async () => {
+    runInWorkerMock.mockResolvedValue({ status: 0 });
+    const sender = makeSender();
+    const operations = fakeOperations(sender.id);
+
+    await mount(undefined, operations)(
+      makeIpcEvent(sender),
+      makeArgs({
+        loreLibCall: "branchList" as InvokeArguments["loreLibCall"],
+        operationId: OP,
+      })
+    );
+    runScheduled();
+
+    const posted = runInWorkerMock.mock.calls[0][0] as InvokeArguments;
+    expect(posted).not.toHaveProperty("operationId");
+    expect(posted.loreLibArgs).not.toHaveProperty("operationId");
+    expect(commandRecords()[0].operationId).toBe(MINTED);
+    expect(operations.addCommand).toHaveBeenCalledTimes(1);
+  });
+
+  it("records null and runs unchanged with no operations registry", async () => {
+    const events = [{ tag: LoreEventTag.COMPLETE, data: { status: 0 } }];
+    vi.mocked(lore).branchInfo = streams(events);
+    const sender = makeSender();
+
+    const result = await mount()(
+      makeIpcEvent(sender),
+      makeArgs({ operationId: OP })
+    );
+    timeline.handled("cmd-1", epoch());
+
+    expect(result).toEqual({ status: 0, errorMessage: undefined });
+    expect(sender.send).toHaveBeenCalledWith(ipcEvent.LORE_EVENT, {
+      commandId: "cmd-1",
+      events,
+    });
+    expect(commandRecords()[0].operationId).toBeNull();
+    expect(vi.mocked(lore).branchInfo.mock.calls[0][0]).not.toHaveProperty(
+      "operationId"
+    );
   });
 });

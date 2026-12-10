@@ -3,7 +3,10 @@
 
 import { ProgressIndicator } from "@epicgames/eds-react";
 import { CenteredContentLayout } from "@renderer/layouts/CenteredContentLayout";
-import { loreLoadRepository } from "@renderer/state/actions/loreLoadRepository";
+import {
+  loreLoadRepository,
+  openRepositoryOperation,
+} from "@renderer/state/actions/loreLoadRepository";
 import { useAppDispatch, useAppSelector } from "@renderer/state/hooks";
 import {
   lastLoadedRepositoryBranchNameSelector,
@@ -53,6 +56,7 @@ export const LoginPage = () => {
               path,
               authToken: token,
               forceCheckAuth: true,
+              operation: openRepositoryOperation("startup"),
             })
           );
           return;
@@ -68,6 +72,7 @@ export const LoginPage = () => {
                 authToken: token,
                 background: true,
                 allowInteractiveLogin: true,
+                operation: openRepositoryOperation("startup"),
               })
             );
           }

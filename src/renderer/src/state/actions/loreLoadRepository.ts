@@ -3,6 +3,12 @@
 
 import { LoreEventTag } from "@lore-vcs/sdk/types/enums";
 import { createAsyncThunk } from "@reduxjs/toolkit";
+import { replaceActiveOperation } from "@renderer/observability/activeOperations";
+import { openOperation } from "@renderer/observability/operation";
+import {
+  fromOperationRef,
+  toOperationRef,
+} from "@renderer/observability/operationRefs";
 import {
   awaitLoreInvoke,
   createAbortError,
@@ -51,6 +57,11 @@ import type {
   LoreRepositoryStatusFileEvent,
   LoreRepositoryStatusRevisionEvent,
 } from "@lore-vcs/sdk/types/events";
+import type { OperationHandle } from "@renderer/observability/operation";
+import type {
+  IpcStepChannel,
+  OperationTrigger,
+} from "@shared/observabilityOperations";
 
 // The placeholder remotes the offline create flow writes (loreRepositoryCreate.ts).
 // Lore stores remote_url host-only, so the repo-name path is not persisted.
@@ -65,12 +76,52 @@ function isLocalOnlyRemoteUrl(remoteUrl: string): boolean {
   );
 }
 
+// Returns the ref for the thunk arg. An activating open becomes the active one,
+// which the file tree marks first-visible; a non-activating load (import,
+// clone) never paints the tree and must not supersede the open in progress.
+export function openRepositoryOperation(
+  trigger: OperationTrigger,
+  activates = true
+): string {
+  const operation = openOperation("openRepository", trigger);
+  if (activates) {
+    replaceActiveOperation("openRepository", operation)?.supersededBy(
+      operation
+    );
+  }
+  return toOperationRef(operation);
+}
+
+// Without an operation the call is made directly, so its timing is unchanged.
+function viaIpc<T>(
+  operation: OperationHandle | undefined,
+  channel: IpcStepChannel,
+  call: () => Promise<T>
+): Promise<T> {
+  return operation ? operation.ipc(channel, call) : call();
+}
+
+// The file tree's paint settles an activating repository open; a refresh or a
+// non-activating load (clone) has nothing to paint.
+function settleLoaded(
+  operation: OperationHandle | undefined,
+  activates: boolean
+): void {
+  if (operation?.kind === "openRepository" && activates) {
+    operation.settleWhenVisible("ok");
+  } else {
+    operation?.settle("ok");
+  }
+}
+
 async function readRepositoryConfig(
   repositoryPath: string,
-  key: "remote_url" | "identity"
+  key: "remote_url" | "identity",
+  operation?: OperationHandle
 ): Promise<string | undefined> {
   let value: string | undefined;
   await awaitLoreInvoke<LoreRepositoryConfigGetArgs>({
+    operation,
     args: {
       commandId: ulid(),
       loreLibCall: "repositoryConfigGet",
@@ -92,10 +143,15 @@ async function readRepositoryConfig(
 // the auth path and is authless only if that server reports no auth endpoint
 // (see interpretAuthEvents). False on any failure, for the same reason.
 export async function detectLocalOnlyFromConfig(
-  repositoryPath: string
+  repositoryPath: string,
+  operation?: OperationHandle
 ): Promise<boolean> {
   try {
-    const remoteUrl = await readRepositoryConfig(repositoryPath, "remote_url");
+    const remoteUrl = await readRepositoryConfig(
+      repositoryPath,
+      "remote_url",
+      operation
+    );
     return !!remoteUrl && isLocalOnlyRemoteUrl(remoteUrl);
   } catch {
     return false;
@@ -108,10 +164,13 @@ export async function detectLocalOnlyFromConfig(
 // one — LOAD_REPOSITORY leaves the previous one in place for a path without a
 // metadata folder — or when the call failed.
 async function readActiveViewRules(
-  repositoryPath: string
+  repositoryPath: string,
+  operation: OperationHandle | undefined
 ): Promise<SliceRepository["activeViewRules"]> {
   try {
-    const result = await window.api.getActiveViewRules();
+    const result = await viaIpc(operation, "getActiveViewRules", () =>
+      window.api.getActiveViewRules()
+    );
     if (result.repositoryPath !== repositoryPath) return undefined;
     if (result.status === "read") return result.rules;
     return result.status === "absent" ? null : undefined;
@@ -121,6 +180,10 @@ async function readActiveViewRules(
 }
 
 let latestRequestId: string | null = null;
+// The operation of latestRequestId's load: what a superseded activating load
+// names as the one that took over. A handle, not a ref, because the winner may
+// already have settled, which drops its ref.
+let latestOperation: OperationHandle | undefined;
 
 // Per-repository claim, read only by background loads (isSupersededLoad
 // below), so background can never evict an activating load. Ordered by
@@ -129,6 +192,7 @@ let latestRequestId: string | null = null;
 interface RepoClaim {
   requestId: string;
   seq: number;
+  operation?: OperationHandle;
 }
 const latestRepoClaim: Record<string, RepoClaim> = Object.create(null);
 
@@ -136,6 +200,14 @@ const latestRepoClaim: Record<string, RepoClaim> = Object.create(null);
 // normalization can't reorder claims. A reauth re-dispatch passes its
 // parent's seq through _parentSeq instead of drawing a fresh one.
 let nextDispatchSeq = 0;
+
+// Supersession state outlives a test, so one test's loads would supersede the next's.
+export function resetLoreLoadRepositoryForTests(): void {
+  latestRequestId = null;
+  latestOperation = undefined;
+  for (const key of Object.keys(latestRepoClaim)) delete latestRepoClaim[key];
+  nextDispatchSeq = 0;
+}
 
 // The username drives the personal filter; the id is what branch creators are
 // compared against.
@@ -182,7 +254,8 @@ async function runRepositoryStatus(
   statusArgs: LoreRepositoryStatusArgs,
   isAuthless: boolean,
   isSuperseded: () => boolean,
-  cancellable: boolean
+  cancellable: boolean,
+  operation: OperationHandle | undefined
 ): Promise<RepositoryStatusResult> {
   const key = repositoryStatusKey(repositoryPath, statusArgs);
 
@@ -227,7 +300,9 @@ async function runRepositoryStatus(
         try {
           await awaitLoreInvoke<LoreRepositoryStatusArgs>({
             enqueuedAt: context?.enqueuedAt,
+            queueRun: context?.run,
             signal: controller.signal,
+            operation,
             // The invoke reply can beat the streamed events; resolving on it
             // would read statusRevision before REPOSITORY_STATUS_REVISION lands.
             resolveOnComplete: true,
@@ -285,7 +360,7 @@ async function runRepositoryStatus(
       }
     },
     // minIntervalMs: 0 — status must never be served stale; in-flight dedup only.
-    { minIntervalMs: 0, force: false, scope: repositoryPath }
+    { minIntervalMs: 0, force: false, scope: repositoryPath, operation }
   );
 }
 
@@ -312,6 +387,11 @@ export const loreLoadRepository = createAsyncThunk<
     // repositoryImportAlertMiddleware; `activate: false` can't stand in for it
     // because plain background refreshes are non-activating too.
     isImport?: boolean;
+    // Ref of the operation this load runs for (toOperationRef).
+    operation?: string;
+    // The operation spans more work than this load, so the caller settles it.
+    // Supersession is still marked here.
+    operationSettledByCaller?: boolean;
     _parentRequestId?: string;
     // The parent's dispatch-ordering seq, carried through so the reauth
     // re-dispatch keeps it instead of drawing a fresh (newer) one.
@@ -329,461 +409,529 @@ export const loreLoadRepository = createAsyncThunk<
       statusArgs,
       localOnly,
       activate,
+      operation: operationRef,
+      operationSettledByCaller,
       _parentRequestId,
       _parentSeq,
     },
     thunkAPI
   ) => {
-    // Only top-level, activating dispatches advance the latest request
-    // cursor. Internal re-dispatches pass _parentRequestId and inherit the
-    // parent's ID so a concurrent switch can still win. activate:false is
-    // background data refresh for a specific repo, not a competing user
-    // intent — advancing the cursor for one would wrongly supersede a real
-    // activating load of a different repository that started concurrently.
-    if (activate !== false && !_parentRequestId) {
-      latestRequestId = thunkAPI.requestId;
-    }
+    const operation = fromOperationRef(operationRef);
+    try {
+      // Only top-level, activating dispatches advance the latest request
+      // cursor. Internal re-dispatches pass _parentRequestId and inherit the
+      // parent's ID so a concurrent switch can still win. activate:false is
+      // background data refresh for a specific repo, not a competing user
+      // intent — advancing the cursor for one would wrongly supersede a real
+      // activating load of a different repository that started concurrently.
+      if (activate !== false && !_parentRequestId) {
+        latestRequestId = thunkAPI.requestId;
+        latestOperation = operation;
+      }
 
-    // Inner reauth re-dispatches inherit the parent's id and seq, so they
-    // count as the same logical load for ordering purposes as the dispatch
-    // that spawned them. Assigned before the normalization await below, so
-    // dispatchSeq reflects dispatch order, not normalization order.
-    const effectiveRequestId = _parentRequestId ?? thunkAPI.requestId;
-    const dispatchSeq = _parentSeq ?? ++nextDispatchSeq;
+      // Inner reauth re-dispatches inherit the parent's id and seq, so they
+      // count as the same logical load for ordering purposes as the dispatch
+      // that spawned them. Assigned before the normalization await below, so
+      // dispatchSeq reflects dispatch order, not normalization order.
+      const effectiveRequestId = _parentRequestId ?? thunkAPI.requestId;
+      const dispatchSeq = _parentSeq ?? ++nextDispatchSeq;
 
-    if (!rawRepositoryPath) {
-      throw new Error("Invalid repository path");
-    }
+      if (!rawRepositoryPath) {
+        throw new Error("Invalid repository path");
+      }
 
-    // Canonicalise on disk before this path becomes a list key. Clone/create/
-    // card-click pass a verbatim path while the [ALT] menu route realpaths it;
-    // hashing the two forms would create duplicate entries for one repo.
-    // Routing every load through the same realpath here keys them identically.
-    // Falls back to the raw path if the repo no longer exists.
-    const repositoryPath =
-      await window.api.normalizeRepositoryPath(rawRepositoryPath);
+      // Canonicalise on disk before this path becomes a list key. Clone/create/
+      // card-click pass a verbatim path while the [ALT] menu route realpaths it;
+      // hashing the two forms would create duplicate entries for one repo.
+      // Routing every load through the same realpath here keys them identically.
+      // Falls back to the raw path if the repo no longer exists.
+      const repositoryPath = await viaIpc(
+        operation,
+        "normalizeRepositoryPath",
+        () => window.api.normalizeRepositoryPath(rawRepositoryPath)
+      );
 
-    const repositoryKey = hashRepositoryPath(repositoryPath);
+      const repositoryKey = hashRepositoryPath(repositoryPath);
 
-    // Claim by dispatch order regardless of activate, so a later activating
-    // dispatch beats an earlier background one and that background load can
-    // later detect it and back off. Only background reads this claim below.
-    const currentRepoClaim = latestRepoClaim[repositoryKey];
-    if (!currentRepoClaim || dispatchSeq > currentRepoClaim.seq) {
-      latestRepoClaim[repositoryKey] = {
-        requestId: effectiveRequestId,
-        seq: dispatchSeq,
+      // Claim by dispatch order regardless of activate, so a later activating
+      // dispatch beats an earlier background one and that background load can
+      // later detect it and back off. Only background reads this claim below.
+      const currentRepoClaim = latestRepoClaim[repositoryKey];
+      if (!currentRepoClaim || dispatchSeq > currentRepoClaim.seq) {
+        latestRepoClaim[repositoryKey] = {
+          requestId: effectiveRequestId,
+          seq: dispatchSeq,
+          operation,
+        };
+      }
+
+      // Activating: superseded only by a newer activating dispatch
+      // (latestRequestId, unchanged) — never by a background claim, since
+      // background never does the watcher switch/navigation and letting it
+      // "win" would silently drop the user's action. Background: superseded
+      // by whoever holds this repository's claim, activating or background.
+      const isSupersededLoad = (): boolean =>
+        activate !== false
+          ? latestRequestId !== effectiveRequestId
+          : latestRepoClaim[repositoryKey]?.requestId !== effectiveRequestId;
+
+      // The winner is whoever isSupersededLoad compared against. A winner with
+      // no operation leaves nothing to name, so the loser is only cancelled.
+      const markSuperseded = (): void => {
+        if (!operation) return;
+        const winner =
+          activate !== false
+            ? latestOperation
+            : latestRepoClaim[repositoryKey]?.operation;
+        if (winner && winner !== operation) operation.supersededBy(winner);
+        else operation.settle("cancelled");
       };
-    }
 
-    // Activating: superseded only by a newer activating dispatch
-    // (latestRequestId, unchanged) — never by a background claim, since
-    // background never does the watcher switch/navigation and letting it
-    // "win" would silently drop the user's action. Background: superseded
-    // by whoever holds this repository's claim, activating or background.
-    const isSupersededLoad = (): boolean =>
-      activate !== false
-        ? latestRequestId !== effectiveRequestId
-        : latestRepoClaim[repositoryKey]?.requestId !== effectiveRequestId;
+      const effectiveStatusArgs = statusArgs ?? {
+        staged: true,
+        // FS scan is on-demand (see loreRepositoryScan + scanRepositoryMiddleware);
+        // a full scan here blocks the load on medium/large repos.
+        scan: false,
+      };
 
-    const effectiveStatusArgs = statusArgs ?? {
-      staged: true,
-      // FS scan is on-demand (see loreRepositoryScan + scanRepositoryMiddleware);
-      // a full scan here blocks the load on medium/large repos.
-      scan: false,
-    };
+      // Switching repositories supersedes the previous repository's long reads —
+      // their results are worthless here, yet they'd hold loreQueue keys and
+      // koffi slots the new repository's reads then wait on. Skipped for
+      // activate:false list refreshes and inner reauth re-dispatches, which must
+      // not cancel the active repository's reads. All cancels are gated on
+      // latestRequestId so a stale load (A in A→B→C) that resumes after C
+      // registered its reads does not cancel C's legitimate reads.
+      if (activate !== false && !_parentRequestId) {
+        if (latestRequestId === thunkAPI.requestId) {
+          const isOtherRepository = (read: { repositoryPath: string }) =>
+            !isSameRepositoryPath(read.repositoryPath, repositoryPath);
+          cancelReads("branchList", isOtherRepository);
+          cancelReads("revisionHistory", isOtherRepository);
+          cancelRepositoryScans(
+            (thunkAPI.getState() as RootState).repositories.list,
+            isOtherRepository
+          );
 
-    // Switching repositories supersedes the previous repository's long reads —
-    // their results are worthless here, yet they'd hold loreQueue keys and
-    // koffi slots the new repository's reads then wait on. Skipped for
-    // activate:false list refreshes and inner reauth re-dispatches, which must
-    // not cancel the active repository's reads. All cancels are gated on
-    // latestRequestId so a stale load (A in A→B→C) that resumes after C
-    // registered its reads does not cancel C's legitimate reads.
-    if (activate !== false && !_parentRequestId) {
-      if (latestRequestId === thunkAPI.requestId) {
-        const isOtherRepository = (read: { repositoryPath: string }) =>
-          !isSameRepositoryPath(read.repositoryPath, repositoryPath);
-        cancelReads("branchList", isOtherRepository);
-        cancelReads("revisionHistory", isOtherRepository);
-        cancelRepositoryScans(
-          (thunkAPI.getState() as RootState).repositories.list,
-          isOtherRepository
-        );
+          cancelSupersededStatusReads(
+            repositoryPath,
+            repositoryStatusKey(repositoryPath, effectiveStatusArgs)
+          );
+        }
+      }
 
-        cancelSupersededStatusReads(
+      // Seed isAuthless from the persisted entry; forced checks below
+      // overwrite it so remote changes are re-evaluated.
+      const initialState = thunkAPI.getState() as RootState;
+      const persistedEntry =
+        initialState.repositories.list[hashRepositoryPath(repositoryPath)];
+      let isAuthless = persistedEntry?.isAuthless === true;
+
+      // Resolve local-only once and reuse it. The field's presence on a persisted
+      // entry means we've already checked, so config is read only on first sight.
+      let isLocalOnly: boolean;
+      if (localOnly !== undefined) {
+        isLocalOnly = localOnly;
+      } else if (persistedEntry && "isLocalOnly" in persistedEntry) {
+        isLocalOnly = persistedEntry.isLocalOnly === true;
+      } else {
+        isLocalOnly = await detectLocalOnlyFromConfig(
           repositoryPath,
-          repositoryStatusKey(repositoryPath, effectiveStatusArgs)
+          operation
         );
       }
-    }
 
-    // Seed isAuthless from the persisted entry; forced checks below
-    // overwrite it so remote changes are re-evaluated.
-    const initialState = thunkAPI.getState() as RootState;
-    const persistedEntry =
-      initialState.repositories.list[hashRepositoryPath(repositoryPath)];
-    let isAuthless = persistedEntry?.isAuthless === true;
+      // Local-only repos have no auth endpoint; skip the auth call entirely.
+      if (isLocalOnly) {
+        isAuthless = true;
+      }
 
-    // Resolve local-only once and reuse it. The field's presence on a persisted
-    // entry means we've already checked, so config is read only on first sight.
-    let isLocalOnly: boolean;
-    if (localOnly !== undefined) {
-      isLocalOnly = localOnly;
-    } else if (persistedEntry && "isLocalOnly" in persistedEntry) {
-      isLocalOnly = persistedEntry.isLocalOnly === true;
-    } else {
-      isLocalOnly = await detectLocalOnlyFromConfig(repositoryPath);
-    }
+      let identityFromAuth: AuthIdentity | undefined;
+      // A login may have switched accounts, so the persisted identity is stale.
+      let reauthenticated = false;
+      if (forceCheckAuth && !isLocalOnly) {
+        const authEvents: LoreEvent[] = [];
+        try {
+          await awaitLoreInvoke<LoreAuthLocalUserInfoArgs>({
+            operation,
+            // The reply can beat the streamed events; resolving on it would drop
+            // the token and force a needless browser login.
+            resolveOnComplete: true,
+            args: {
+              commandId: ulid(),
+              loreLibCall: "authLocalUserInfo",
+              repositoryPath: repositoryPath,
+              loreLibArgs: { withIdentityToken: true },
+            },
+            onEvent: (event) => {
+              // Bound the buffer to events interpretAuthEvents consumes: COMPLETE
+              // (status, no-auth-endpoint), AUTH_USER_TOKEN (token), and the gRPC LOG
+              // for the silent authless case.
+              if (
+                event.tag === LoreEventTag.COMPLETE ||
+                event.tag === LoreEventTag.AUTH_USER_TOKEN ||
+                isGrpcTransportLog(event)
+              ) {
+                authEvents.push(event);
+              }
+            },
+          });
+        } catch {
+          // authLocalUserInfo completes with non-zero status for explicit
+          // authless repos; events are still streamed and interpreted below.
+        }
 
-    // Local-only repos have no auth endpoint; skip the auth call entirely.
-    if (isLocalOnly) {
-      isAuthless = true;
-    }
+        const authResult = interpretAuthEvents(authEvents);
+        // Promote to the outer flag so downstream calls honour it too.
+        isAuthless = authResult.isAuthless;
+        const shouldReauth = needsReauth(authResult);
 
-    let identityFromAuth: AuthIdentity | undefined;
-    // A login may have switched accounts, so the persisted identity is stale.
-    let reauthenticated = false;
-    if (forceCheckAuth && !isLocalOnly) {
-      const authEvents: LoreEvent[] = [];
-      try {
-        await awaitLoreInvoke<LoreAuthLocalUserInfoArgs>({
-          // The reply can beat the streamed events; resolving on it would drop
-          // the token and force a needless browser login.
-          resolveOnComplete: true,
-          args: {
-            commandId: ulid(),
-            loreLibCall: "authLocalUserInfo",
-            repositoryPath: repositoryPath,
-            loreLibArgs: { withIdentityToken: true },
-          },
-          onEvent: (event) => {
-            // Bound the buffer to events interpretAuthEvents consumes: COMPLETE
-            // (status, no-auth-endpoint), AUTH_USER_TOKEN (token), and the gRPC LOG
-            // for the silent authless case.
-            if (
-              event.tag === LoreEventTag.COMPLETE ||
-              event.tag === LoreEventTag.AUTH_USER_TOKEN ||
-              isGrpcTransportLog(event)
-            ) {
-              authEvents.push(event);
+        // Capture the identity now to avoid a second authLocalUserInfo call later
+        if (!shouldReauth && authResult.tokenEvent) {
+          identityFromAuth = identityFromToken(authResult.tokenEvent.data);
+        }
+
+        // Never steal focus with a login the user didn't ask for. Accepted limit:
+        // this also skips the login's authless fallback (see the catch below).
+        if (
+          shouldReauth &&
+          !authToken &&
+          background &&
+          !allowInteractiveLogin
+        ) {
+          throw createNotAuthenticatedError();
+        }
+
+        if (shouldReauth) {
+          reauthenticated = true;
+          try {
+            if (authToken) {
+              await awaitLoreInvoke<LoreAuthLoginWithTokenArgs>({
+                operation,
+                args: {
+                  commandId: ulid(),
+                  loreLibCall: "authLoginWithToken",
+                  repositoryPath: repositoryPath,
+                  loreLibArgs: {
+                    token: authToken,
+                    tokenType: "api-key",
+                  },
+                },
+              });
+            } else {
+              // The browser flow reuses the rejected token, repeating the denial.
+              if (authResult.notAuthorized) {
+                await clearAuthIdentity({
+                  repositoryPath,
+                  userId: authResult.tokenEvent?.data.id,
+                });
+              }
+              await awaitLoreInvoke<LoreAuthLoginInteractiveArgs>({
+                operation,
+                args: {
+                  commandId: ulid(),
+                  loreLibCall: "authLoginInteractive",
+                  repositoryPath: repositoryPath,
+                  loreLibArgs: {
+                    noBrowser: false,
+                  },
+                },
+              });
             }
-          },
-        });
-      } catch {
-        // authLocalUserInfo completes with non-zero status for explicit
-        // authless repos; events are still streamed and interpreted below.
+          } catch (loginErr) {
+            // Reached when the authless COMPLETE never made it into authEvents
+            // (the reply can beat the stream, and awaitLoreInvoke unsubscribes on
+            // it), so the login is what reports it. Load as authless; rethrow a
+            // real login failure.
+            if (!isAuthlessError(loginErr)) throw loginErr;
+            isAuthless = true;
+          }
+        }
       }
 
-      const authResult = interpretAuthEvents(authEvents);
-      // Promote to the outer flag so downstream calls honour it too.
-      isAuthless = authResult.isAuthless;
-      const shouldReauth = needsReauth(authResult);
+      let status: RepositoryStatusResult;
+      try {
+        status = await runRepositoryStatus(
+          repositoryPath,
+          effectiveStatusArgs,
+          isAuthless,
+          isSupersededLoad,
+          activate !== false,
+          operation
+        );
+      } catch (err) {
+        // A newer load cancelled this read; its result was never wanted.
+        if (isAbortError(err) && isSupersededLoad()) markSuperseded();
+        throw err;
+      }
+      const {
+        statusRevision,
+        statusFiles,
+        ignoredPaths,
+        outOfViewPaths,
+        notLoggedIn,
+      } = status;
 
-      // Capture the identity now to avoid a second authLocalUserInfo call later
-      if (!shouldReauth && authResult.tokenEvent) {
-        identityFromAuth = identityFromToken(authResult.tokenEvent.data);
+      if (notLoggedIn && !forceCheckAuth) {
+        // Re-dispatch with forceCheckAuth to handle authentication
+        return await thunkAPI
+          .dispatch(
+            loreLoadRepository({
+              path: repositoryPath,
+              authToken,
+              forceCheckAuth: true,
+              // This pass decides on the browser login, so it needs both flags.
+              background,
+              allowInteractiveLogin,
+              statusArgs,
+              activate,
+              operation: operationRef,
+              operationSettledByCaller,
+              _parentRequestId: thunkAPI.requestId,
+              _parentSeq: dispatchSeq,
+            })
+          )
+          .unwrap();
       }
 
-      // Never steal focus with a login the user didn't ask for. Accepted limit:
-      // this also skips the login's authless fallback (see the catch below).
-      if (shouldReauth && !authToken && background && !allowInteractiveLogin) {
+      // Reaching here with notLoggedIn means the reauth re-dispatch already ran
+      // (forceCheckAuth is true) and the repo still reports "not authenticated".
+      // Auth genuinely failed — surface that instead of the misleading
+      // missing-revision error below.
+      if (notLoggedIn) {
         throw createNotAuthenticatedError();
       }
 
-      if (shouldReauth) {
-        reauthenticated = true;
-        try {
-          if (authToken) {
-            await awaitLoreInvoke<LoreAuthLoginWithTokenArgs>({
-              args: {
-                commandId: ulid(),
-                loreLibCall: "authLoginWithToken",
-                repositoryPath: repositoryPath,
-                loreLibArgs: {
-                  token: authToken,
-                  tokenType: "api-key",
-                },
-              },
-            });
-          } else {
-            // The browser flow reuses the rejected token, repeating the denial.
-            if (authResult.notAuthorized) {
-              await clearAuthIdentity({
-                repositoryPath,
-                userId: authResult.tokenEvent?.data.id,
-              });
-            }
-            await awaitLoreInvoke<LoreAuthLoginInteractiveArgs>({
-              args: {
-                commandId: ulid(),
-                loreLibCall: "authLoginInteractive",
-                repositoryPath: repositoryPath,
-                loreLibArgs: {
-                  noBrowser: false,
-                },
-              },
-            });
-          }
-        } catch (loginErr) {
-          // Reached when the authless COMPLETE never made it into authEvents
-          // (the reply can beat the stream, and awaitLoreInvoke unsubscribes on
-          // it), so the login is what reports it. Load as authless; rethrow a
-          // real login failure.
-          if (!isAuthlessError(loginErr)) throw loginErr;
-          isAuthless = true;
-        }
-      }
-    }
-
-    const {
-      statusRevision,
-      statusFiles,
-      ignoredPaths,
-      outOfViewPaths,
-      notLoggedIn,
-    } = await runRepositoryStatus(
-      repositoryPath,
-      effectiveStatusArgs,
-      isAuthless,
-      isSupersededLoad,
-      activate !== false
-    );
-
-    if (notLoggedIn && !forceCheckAuth) {
-      // Re-dispatch with forceCheckAuth to handle authentication
-      return await thunkAPI
-        .dispatch(
-          loreLoadRepository({
-            path: repositoryPath,
-            authToken,
-            forceCheckAuth: true,
-            // This pass decides on the browser login, so it needs both flags.
-            background,
-            allowInteractiveLogin,
-            statusArgs,
-            activate,
-            _parentRequestId: thunkAPI.requestId,
-            _parentSeq: dispatchSeq,
-          })
-        )
-        .unwrap();
-    }
-
-    // Reaching here with notLoggedIn means the reauth re-dispatch already ran
-    // (forceCheckAuth is true) and the repo still reports "not authenticated".
-    // Auth genuinely failed — surface that instead of the misleading
-    // missing-revision error below.
-    if (notLoggedIn) {
-      throw createNotAuthenticatedError();
-    }
-
-    if (!statusRevision) {
-      throw new Error(
-        "Lore reported the repository status without a current revision"
-      );
-    }
-
-    const state = thunkAPI.getState() as RootState;
-    const existing =
-      state.repositories.list[hashRepositoryPath(repositoryPath)];
-
-    // Carry forward fileCount so the slice's full-entry overwrite doesn't
-    // drop it and the count middleware can skip the recount on next load.
-    const fileCount: number | undefined = existing?.fileCount;
-
-    // serverUrl is static — only fetch on first load. Skip local-only repos:
-    // their remote is a placeholder, so repositoryInfo would try to dial it.
-    // Names are opaque; no org is extracted, so orgName stays null.
-    const orgName: string | null = null;
-    let serverUrl: string | null = existing?.serverUrl ?? null;
-    // Creator user id; resolved to a username later for Personal grouping.
-    let creator: string | undefined = existing?.creator;
-    // The repo's own name, preferred over the folder basename so the Local list
-    // matches the Remote list (a clone's folder drops the prefix).
-    let repositoryFullName: string | undefined;
-    // Default branch: same "read once, carry forward" rule as serverUrl,
-    // except the read retries on every load until it succeeds once — a repo
-    // known before this field existed, or a failed first repositoryInfo call,
-    // must not stay on the "main" fallback forever.
-    let defaultBranch: string | undefined = existing?.defaultBranch;
-    let defaultBranchName: string | undefined = existing?.defaultBranchName;
-
-    // First load only; assigns serverUrl/creator/repositoryFullName/
-    // defaultBranch/defaultBranchName above.
-    const fetchRepositoryInfo = async (): Promise<void> => {
-      // Local-only repos have no server to ask (repositoryInfo would dial the
-      // placeholder remote), but Lore's own offline create always names the
-      // first branch "main" (lore-revision/repository/create.rs, confirmed by
-      // QA) — not a guessed fallback. No id: there is no call that gives us
-      // one without a remote.
-      if (isLocalOnly) {
-        defaultBranchName ??= "main";
-        return;
-      }
-      if (existing && existing.defaultBranchName !== undefined) {
-        return;
-      }
-      try {
-        let repositoryDataEvent: LoreRepositoryDataEvent | null = null;
-
-        await awaitLoreInvoke<LoreRepositoryInfoArgs>({
-          args: {
-            commandId: ulid(),
-            loreLibCall: "repositoryInfo",
-            repositoryPath,
-            loreLibArgs: {},
-          },
-          onEvent: (event) => {
-            if (event.tag === LoreEventTag.REPOSITORY_DATA) {
-              repositoryDataEvent = event as LoreRepositoryDataEvent;
-            }
-          },
-        });
-
-        if (repositoryDataEvent) {
-          const repoData = (repositoryDataEvent as LoreRepositoryDataEvent)
-            .data;
-          creator = String(repoData.creator) || undefined;
-          serverUrl = repoData.remoteUrl || null;
-          repositoryFullName = String(repoData.name) || undefined;
-          defaultBranch = String(repoData.defaultBranch) || undefined;
-          defaultBranchName = String(repoData.defaultBranchName) || undefined;
-        }
-      } catch {
-        // repositoryInfo failing is non-fatal — serverUrl/name stay unset
-      }
-    };
-
-    // Signed-in identity: the username for the personal filter, the user for
-    // this repo's entry. Skip if both are already known or the repo is
-    // authless. Reuses the forceCheckAuth token when present to avoid a call.
-    // undefined = not looked up or the lookup failed; an identity without a
-    // user = looked up and nobody is signed in.
-    const fetchCurrentIdentity = async (): Promise<
-      AuthIdentity | undefined
-    > => {
-      // Ahead of the already-known check: a forced auth pass just resolved the
-      // live identity for free, and it's the only signal that catches a
-      // re-login as a different user.
-      if (identityFromAuth?.user || identityFromAuth?.preferredUsername) {
-        return identityFromAuth;
-      }
-      if (isAuthless) {
-        return undefined;
-      }
-      // Requires the id too, so an entry restored from before it was stored
-      // resolves once.
-      if (
-        !reauthenticated &&
-        state.repositories.currentUserOrgName &&
-        existing?.currentUser
-      ) {
-        return undefined;
-      }
-      try {
-        let userTokenEvent: LoreAuthUserTokenEvent | null = null;
-
-        await awaitLoreInvoke<LoreAuthLocalUserInfoArgs>({
-          // The reply can beat the token event; resolving on it would report
-          // nobody signed in.
-          resolveOnComplete: true,
-          args: {
-            commandId: ulid(),
-            loreLibCall: "authLocalUserInfo",
-            repositoryPath,
-            loreLibArgs: { withIdentityToken: true },
-          },
-          onEvent: (event) => {
-            if (event.tag === LoreEventTag.AUTH_USER_TOKEN) {
-              userTokenEvent = event as LoreAuthUserTokenEvent;
-            }
-          },
-        });
-
-        return userTokenEvent
-          ? identityFromToken((userTokenEvent as LoreAuthUserTokenEvent).data)
-          : {};
-      } catch {
-        // Non-fatal — personal filter stays empty until a remote repo is loaded
-        return undefined;
-      }
-    };
-
-    // Static like serverUrl, so read once. A failed read stays unset and is
-    // retried next load; until then authors fall back to "You".
-    const fetchLocalIdentity = async (): Promise<string | undefined> => {
-      if (!isLocalOnly) return undefined;
-      if (existing?.localIdentity) return existing.localIdentity;
-      try {
-        return (
-          (await readRepositoryConfig(repositoryPath, "identity")) || undefined
+      if (!statusRevision) {
+        throw new Error(
+          "Lore reported the repository status without a current revision"
         );
-      } catch {
-        return undefined;
       }
-    };
 
-    // These reads are independent — run them concurrently to drop serial
-    // round-trips from initial load.
-    const [, basename, identity, localIdentity] = await Promise.all([
-      fetchRepositoryInfo(),
-      window.api.getPathBasename(repositoryPath),
-      fetchCurrentIdentity(),
-      fetchLocalIdentity(),
-    ]);
-    // Prefer the repository's own name (matches the Remote list); fall back to
-    // the persisted name on reopen, then the folder basename (local-only repos).
-    const repositoryName =
-      repositoryFullName ?? existing?.repositoryName ?? basename;
+      const state = thunkAPI.getState() as RootState;
+      const existing =
+        state.repositories.list[hashRepositoryPath(repositoryPath)];
 
-    // Bail out if a newer load has arrived while we were awaiting — prevents
-    // stale thunks (activating or background) from overwriting the watcher,
-    // or this repository's slice entry, with superseded data.
-    if (isSupersededLoad()) {
-      return thunkAPI.rejectWithValue("superseded");
-    }
-    // Skip the FS-watcher switch for non-activating loads (import).
-    let activeViewRules: SliceRepository["activeViewRules"];
-    if (activate !== false) {
-      // Main refuses a path without a repository marker; fulfilling anyway would
-      // list and navigate to a repository main never loaded.
-      if (!(await window.api.loadRepository(repositoryPath))) {
-        throw new Error(`Could not open ${repositoryPath} as a repository`);
+      // Carry forward fileCount so the slice's full-entry overwrite doesn't
+      // drop it and the count middleware can skip the recount on next load.
+      const fileCount: number | undefined = existing?.fileCount;
+
+      // serverUrl is static — only fetch on first load. Skip local-only repos:
+      // their remote is a placeholder, so repositoryInfo would try to dial it.
+      // Names are opaque; no org is extracted, so orgName stays null.
+      const orgName: string | null = null;
+      let serverUrl: string | null = existing?.serverUrl ?? null;
+      // Creator user id; resolved to a username later for Personal grouping.
+      let creator: string | undefined = existing?.creator;
+      // The repo's own name, preferred over the folder basename so the Local list
+      // matches the Remote list (a clone's folder drops the prefix).
+      let repositoryFullName: string | undefined;
+      // Default branch: same "read once, carry forward" rule as serverUrl,
+      // except the read retries on every load until it succeeds once — a repo
+      // known before this field existed, or a failed first repositoryInfo call,
+      // must not stay on the "main" fallback forever.
+      let defaultBranch: string | undefined = existing?.defaultBranch;
+      let defaultBranchName: string | undefined = existing?.defaultBranchName;
+
+      // First load only; assigns serverUrl/creator/repositoryFullName/
+      // defaultBranch/defaultBranchName above.
+      const fetchRepositoryInfo = async (): Promise<void> => {
+        // Local-only repos have no server to ask (repositoryInfo would dial the
+        // placeholder remote), but Lore's own offline create always names the
+        // first branch "main" (lore-revision/repository/create.rs, confirmed by
+        // QA) — not a guessed fallback. No id: there is no call that gives us
+        // one without a remote.
+        if (isLocalOnly) {
+          defaultBranchName ??= "main";
+          return;
+        }
+        if (existing && existing.defaultBranchName !== undefined) {
+          return;
+        }
+        try {
+          let repositoryDataEvent: LoreRepositoryDataEvent | null = null;
+
+          await awaitLoreInvoke<LoreRepositoryInfoArgs>({
+            operation,
+            args: {
+              commandId: ulid(),
+              loreLibCall: "repositoryInfo",
+              repositoryPath,
+              loreLibArgs: {},
+            },
+            onEvent: (event) => {
+              if (event.tag === LoreEventTag.REPOSITORY_DATA) {
+                repositoryDataEvent = event as LoreRepositoryDataEvent;
+              }
+            },
+          });
+
+          if (repositoryDataEvent) {
+            const repoData = (repositoryDataEvent as LoreRepositoryDataEvent)
+              .data;
+            creator = String(repoData.creator) || undefined;
+            serverUrl = repoData.remoteUrl || null;
+            repositoryFullName = String(repoData.name) || undefined;
+            defaultBranch = String(repoData.defaultBranch) || undefined;
+            defaultBranchName = String(repoData.defaultBranchName) || undefined;
+          }
+        } catch {
+          // repositoryInfo failing is non-fatal — serverUrl/name stay unset
+        }
+      };
+
+      // Signed-in identity: the username for the personal filter, the user for
+      // this repo's entry. Skip if both are already known or the repo is
+      // authless. Reuses the forceCheckAuth token when present to avoid a call.
+      // undefined = not looked up or the lookup failed; an identity without a
+      // user = looked up and nobody is signed in.
+      const fetchCurrentIdentity = async (): Promise<
+        AuthIdentity | undefined
+      > => {
+        // Ahead of the already-known check: a forced auth pass just resolved the
+        // live identity for free, and it's the only signal that catches a
+        // re-login as a different user.
+        if (identityFromAuth?.user || identityFromAuth?.preferredUsername) {
+          return identityFromAuth;
+        }
+        if (isAuthless) {
+          return undefined;
+        }
+        // Requires the id too, so an entry restored from before it was stored
+        // resolves once.
+        if (
+          !reauthenticated &&
+          state.repositories.currentUserOrgName &&
+          existing?.currentUser
+        ) {
+          return undefined;
+        }
+        try {
+          let userTokenEvent: LoreAuthUserTokenEvent | null = null;
+
+          await awaitLoreInvoke<LoreAuthLocalUserInfoArgs>({
+            operation,
+            // The reply can beat the token event; resolving on it would report
+            // nobody signed in.
+            resolveOnComplete: true,
+            args: {
+              commandId: ulid(),
+              loreLibCall: "authLocalUserInfo",
+              repositoryPath,
+              loreLibArgs: { withIdentityToken: true },
+            },
+            onEvent: (event) => {
+              if (event.tag === LoreEventTag.AUTH_USER_TOKEN) {
+                userTokenEvent = event as LoreAuthUserTokenEvent;
+              }
+            },
+          });
+
+          return userTokenEvent
+            ? identityFromToken((userTokenEvent as LoreAuthUserTokenEvent).data)
+            : {};
+        } catch {
+          // Non-fatal — personal filter stays empty until a remote repo is loaded
+          return undefined;
+        }
+      };
+
+      // Static like serverUrl, so read once. A failed read stays unset and is
+      // retried next load; until then authors fall back to "You".
+      const fetchLocalIdentity = async (): Promise<string | undefined> => {
+        if (!isLocalOnly) return undefined;
+        if (existing?.localIdentity) return existing.localIdentity;
+        try {
+          return (
+            (await readRepositoryConfig(
+              repositoryPath,
+              "identity",
+              operation
+            )) || undefined
+          );
+        } catch {
+          return undefined;
+        }
+      };
+
+      // These reads are independent — run them concurrently to drop serial
+      // round-trips from initial load.
+      const [, basename, identity, localIdentity] = await Promise.all([
+        fetchRepositoryInfo(),
+        viaIpc(operation, "getPathBasename", () =>
+          window.api.getPathBasename(repositoryPath)
+        ),
+        fetchCurrentIdentity(),
+        fetchLocalIdentity(),
+      ]);
+      // Prefer the repository's own name (matches the Remote list); fall back to
+      // the persisted name on reopen, then the folder basename (local-only repos).
+      const repositoryName =
+        repositoryFullName ?? existing?.repositoryName ?? basename;
+
+      // Bail out if a newer load has arrived while we were awaiting — prevents
+      // stale thunks (activating or background) from overwriting the watcher,
+      // or this repository's slice entry, with superseded data.
+      if (isSupersededLoad()) {
+        markSuperseded();
+        return thunkAPI.rejectWithValue("superseded");
       }
-      // After the switch: main only reads the repository it has loaded.
-      activeViewRules = await readActiveViewRules(repositoryPath);
-    }
-    // Same guard again: a newer load can start during the reads above.
-    if (isSupersededLoad()) {
-      return thunkAPI.rejectWithValue("superseded");
-    }
+      // Skip the FS-watcher switch for non-activating loads (import).
+      let activeViewRules: SliceRepository["activeViewRules"];
+      if (activate !== false) {
+        // Main refuses a path without a repository marker; fulfilling anyway would
+        // list and navigate to a repository main never loaded.
+        if (
+          !(await viaIpc(operation, "loadRepository", () =>
+            window.api.loadRepository(repositoryPath)
+          ))
+        ) {
+          throw new Error(`Could not open ${repositoryPath} as a repository`);
+        }
+        // After the switch: main only reads the repository it has loaded.
+        activeViewRules = await readActiveViewRules(repositoryPath, operation);
+      }
+      // Same guard again: a newer load can start during the reads above.
+      if (isSupersededLoad()) {
+        markSuperseded();
+        return thunkAPI.rejectWithValue("superseded");
+      }
 
-    return {
-      id: (statusRevision as LoreRepositoryStatusRevisionEvent).data.repository,
-      repositoryPath,
-      repositoryName,
-      statusRevision: (statusRevision as LoreRepositoryStatusRevisionEvent)
-        .data,
-      statusFiles: statusFiles.map((e) => e.data),
-      ignoredPaths,
-      outOfViewPaths,
-      activeViewRules,
-      orgName,
-      serverUrl,
-      creator,
-      defaultBranch,
-      defaultBranchName,
-      isAuthless,
-      fileCount,
-      isLocalOnly,
-      localIdentity,
-      currentUserOrgName: identity?.preferredUsername,
-      currentUser: resolveLoadedCurrentUser(
+      if (!operationSettledByCaller) {
+        settleLoaded(operation, activate !== false);
+      }
+      return {
+        id: (statusRevision as LoreRepositoryStatusRevisionEvent).data
+          .repository,
+        repositoryPath,
+        repositoryName,
+        statusRevision: (statusRevision as LoreRepositoryStatusRevisionEvent)
+          .data,
+        statusFiles: statusFiles.map((e) => e.data),
+        ignoredPaths,
+        outOfViewPaths,
+        activeViewRules,
+        orgName,
+        serverUrl,
+        creator,
+        defaultBranch,
+        defaultBranchName,
+        isAuthless,
+        fileCount,
         isLocalOnly,
-        identity,
-        reauthenticated
-      ),
-    };
+        localIdentity,
+        currentUserOrgName: identity?.preferredUsername,
+        currentUser: resolveLoadedCurrentUser(
+          isLocalOnly,
+          identity,
+          reauthenticated
+        ),
+      };
+    } catch (err) {
+      // No-op when the operation already settled or was superseded.
+      if (!operationSettledByCaller) {
+        operation?.settle(isAbortError(err) ? "cancelled" : "error");
+      }
+      throw err;
+    }
   }
 );

@@ -79,6 +79,7 @@ export interface IFilesTreeImageFileProps {
   // trash icon + "Image has been removed" message instead of the generic
   // load-error banner.
   showRemovedOnError?: boolean;
+  onLoad?: () => void;
 }
 
 export const FilesTreeImageFile = ({
@@ -87,6 +88,7 @@ export const FilesTreeImageFile = ({
   variant,
   byteLength,
   showRemovedOnError = false,
+  onLoad,
 }: IFilesTreeImageFileProps) => {
   const { t } = useTranslation();
   const [hasError, setHasError] = useState(false);
@@ -135,6 +137,7 @@ export const FilesTreeImageFile = ({
         alt={filePath}
         src={protocolUrl}
         onError={handleError}
+        onLoad={onLoad}
       />
     </div>
   );

@@ -20,6 +20,7 @@ export interface FilesTreeListTrackedChildrenRequest {
   // Repo-relative path whose tracked children are being listed; "" for root.
   path: string;
   parentNodeId: number;
+  operation?: string;
 }
 
 export const filesTreeListTrackedChildren = createAsyncThunk<
@@ -29,7 +30,7 @@ export const filesTreeListTrackedChildren = createAsyncThunk<
 >(
   "filesTree/listTrackedChildren",
   async (
-    { repositoryPath, repository, revision, parentNodeId },
+    { repositoryPath, repository, revision, parentNodeId, operation },
     { dispatch }
   ) =>
     dispatch(
@@ -38,6 +39,7 @@ export const filesTreeListTrackedChildren = createAsyncThunk<
         repository,
         revision,
         parentNodeId,
+        ...(operation ? { operation } : {}),
       })
     ).unwrap()
 );

@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
+import { openOperation } from "@renderer/observability/operation";
+import { toOperationRef } from "@renderer/observability/operationRefs";
 import { commonFolder } from "@renderer/utils/commonFolder";
 import i18nInstance from "@renderer/utils/i18n";
 import { isIgnoreRuleFile } from "@renderer/utils/isIgnoreRuleFile";
@@ -130,6 +132,9 @@ const areOpsInFlight = (state: RootState): boolean =>
   state.revisions.isSyncing ||
   (lastLoadedRepositorySelector(state)?.reconcilingCount ?? 0) > 0;
 
+const openFsRefreshOperation = (): string =>
+  toOperationRef(openOperation("backgroundRefresh", "fsChange"));
+
 export const repositoryFsMiddleware: Middleware =
   (storeApi: MiddlewareAPI<AppDispatch, RootState>) => (next) => {
     // Watcher batches buffered during a multi-step operation for a
@@ -166,6 +171,7 @@ export const repositoryFsMiddleware: Middleware =
         loreLoadRepository({
           path: repositoryPath,
           statusArgs: { staged: true, checkDirty: true },
+          operation: openFsRefreshOperation(),
         })
       );
     };
@@ -292,6 +298,7 @@ export const repositoryFsMiddleware: Middleware =
         loreLoadRepository({
           path: buffered.repositoryPath,
           statusArgs: { staged: true, checkDirty: true },
+          operation: openFsRefreshOperation(),
         })
       );
       // The conflict gate reads post-operation status, so a merge that ended
@@ -419,6 +426,7 @@ export const repositoryFsMiddleware: Middleware =
           loreLoadRepository({
             path: repositoryPath,
             statusArgs: { staged: true, checkDirty: true },
+            operation: openFsRefreshOperation(),
           })
         );
         return;
@@ -645,6 +653,7 @@ export const repositoryFsMiddleware: Middleware =
           loreLoadRepository({
             path: repositoryPath,
             statusArgs: { staged: true, checkDirty: true },
+            operation: openFsRefreshOperation(),
           })
         );
 

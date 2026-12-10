@@ -82,6 +82,7 @@ describe("refreshRepositoryStatusMiddleware", () => {
       path: "/repo",
       background: true,
       statusArgs: { staged: true, checkDirty: true },
+      operation: expect.any(String),
     });
   });
 
@@ -100,6 +101,7 @@ describe("refreshRepositoryStatusMiddleware", () => {
       path: "/repo",
       background: true,
       statusArgs: { staged: true, checkDirty: true },
+      operation: expect.any(String),
     });
   });
 
@@ -163,6 +165,7 @@ describe("refreshRepositoryStatusMiddleware", () => {
         path: "/repo",
         background: true,
         statusArgs: { staged: true, checkDirty: true },
+        operation: expect.any(String),
       });
     });
 
@@ -182,6 +185,7 @@ describe("refreshRepositoryStatusMiddleware", () => {
         path: "/repo",
         background: true,
         statusArgs: { staged: true, checkDirty: true },
+        operation: expect.any(String),
       });
     });
   });
@@ -204,6 +208,7 @@ describe("refreshRepositoryStatusMiddleware", () => {
       path: REPO,
       background: true,
       statusArgs: { staged: true, checkDirty: true, paths },
+      operation: expect.any(String),
     });
 
     it("scopes the refresh to the staged paths, made repository-relative", () => {
@@ -307,6 +312,7 @@ describe("refreshRepositoryStatusMiddleware", () => {
           path: REPO,
           background: true,
           statusArgs: { staged: true, checkDirty: true },
+          operation: expect.any(String),
         });
       }
     );
@@ -336,6 +342,7 @@ describe("refreshRepositoryStatusMiddleware", () => {
         path: REPO,
         background: true,
         statusArgs: { staged: true, checkDirty: true },
+        operation: expect.any(String),
       });
     });
 
@@ -353,6 +360,7 @@ describe("refreshRepositoryStatusMiddleware", () => {
         path: REPO,
         background: true,
         statusArgs: { staged: true, checkDirty: true, paths: ["a.txt"] },
+        operation: expect.any(String),
       });
     });
 
@@ -371,6 +379,7 @@ describe("refreshRepositoryStatusMiddleware", () => {
         path: REPO,
         background: true,
         statusArgs: { staged: true, checkDirty: true },
+        operation: expect.any(String),
       });
     });
   });
@@ -415,6 +424,7 @@ describe("refreshRepositoryStatusMiddleware", () => {
         path: REPO,
         background: true,
         statusArgs: { staged: true, checkDirty: true },
+        operation: expect.any(String),
       });
     });
 
@@ -469,6 +479,7 @@ describe("refreshRepositoryStatusMiddleware", () => {
         path: REPO,
         background: true,
         statusArgs: { staged: true, checkDirty: true, paths: ["a.txt"] },
+        operation: expect.any(String),
       });
     });
 
@@ -512,6 +523,7 @@ describe("refreshRepositoryStatusMiddleware", () => {
         path: REPO,
         background: true,
         statusArgs: { staged: true, checkDirty: true },
+        operation: expect.any(String),
       });
     });
 
@@ -531,6 +543,7 @@ describe("refreshRepositoryStatusMiddleware", () => {
         path: REPO,
         background: true,
         statusArgs: { staged: true, checkDirty: true, paths: ["a.txt"] },
+        operation: expect.any(String),
       });
     });
   });
@@ -584,6 +597,7 @@ describe("refreshRepositoryStatusMiddleware", () => {
         path: "/repo",
         background: true,
         statusArgs: { staged: true, checkDirty: true },
+        operation: expect.any(String),
       });
     };
 

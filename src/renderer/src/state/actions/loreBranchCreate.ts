@@ -23,6 +23,8 @@ interface BranchCreateRequest {
   // Passing an archived branch's id re-creates that branch instead of
   // starting a new one; lore has no separate unarchive call.
   id?: string;
+  // Forwarded to the base-branch switch; whoever opened it settles it.
+  operation?: string;
 }
 
 export const loreBranchCreate = createAsyncThunk<
@@ -32,7 +34,7 @@ export const loreBranchCreate = createAsyncThunk<
 >(
   "lore/branchCreate",
   async (
-    { repositoryPath, branch, baseBranch, id, repositoryId },
+    { repositoryPath, branch, baseBranch, id, repositoryId, operation },
     { dispatch, getState }
   ) => {
     // Local-only repos have no server to reach; run offline.
@@ -49,6 +51,7 @@ export const loreBranchCreate = createAsyncThunk<
           branch: baseBranch,
           // Switching to the base can be a full sync; only toast it if long.
           showDeferredProgress: true,
+          operation,
         })
       ).unwrap();
     }

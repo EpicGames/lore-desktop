@@ -34,6 +34,15 @@ function setup(opts: { capacity?: number; refillPerSecond?: number } = {}) {
   const handlers = {
     onCommandHandled: vi.fn(),
     onRepositoryContext: vi.fn(),
+    onOperationStep: vi.fn(),
+    onOperationJoined: vi.fn(),
+    onOperationCached: vi.fn(),
+    onOperationFirstVisible: vi.fn(),
+    onOperationSettled: vi.fn(),
+    onOperationSuperseded: vi.fn(),
+    onFirstUsable: vi.fn(),
+    onStateSaveSend: vi.fn(),
+    onMetaChange: vi.fn(),
   };
   const log = { warn: vi.fn() };
   let clock = 1_000;
@@ -286,5 +295,230 @@ describe("record channel", () => {
     );
     shutdownObservabilityRecordIPC();
     expect(t.ipcMain.removeListener).toHaveBeenCalledTimes(1);
+  });
+});
+
+const OP = "op_1-A";
+const DAY_MS = 24 * 60 * 60 * 1000;
+const step = {
+  type: "step",
+  name: "readFile",
+  durationMs: 5,
+  startOffsetMs: 1,
+};
+const ipcStep = {
+  type: "ipc",
+  channel: "loadRepositoryFile",
+  durationMs: 2,
+  startOffsetMs: 0,
+  ok: false,
+};
+
+describe("operation and session payloads", () => {
+  it.each([
+    [
+      "operationStep (step)",
+      { kind: "operationStep", operationId: OP, step: { ...step, x: 1 } },
+      "onOperationStep",
+      ["1", OP, step],
+    ],
+    [
+      "operationStep (ipc)",
+      { kind: "operationStep", operationId: OP, step: ipcStep },
+      "onOperationStep",
+      ["1", OP, ipcStep],
+    ],
+    [
+      "operationJoined",
+      { kind: "operationJoined", operationId: OP, commandId: "cmd-1" },
+      "onOperationJoined",
+      ["1", OP, "cmd-1"],
+    ],
+    [
+      "operationCached",
+      { kind: "operationCached", operationId: OP, path: "/etc" },
+      "onOperationCached",
+      ["1", OP],
+    ],
+    [
+      "operationFirstVisible",
+      { kind: "operationFirstVisible", operationId: OP, at: 5, fallback: true },
+      "onOperationFirstVisible",
+      ["1", OP, 5, true],
+    ],
+    [
+      "operationSettled",
+      { kind: "operationSettled", operationId: OP, outcome: "error", at: 9 },
+      "onOperationSettled",
+      ["1", OP, "error", 9],
+    ],
+    [
+      "operationSuperseded",
+      { kind: "operationSuperseded", operationId: OP, by: "op-2" },
+      "onOperationSuperseded",
+      ["1", OP, "op-2"],
+    ],
+    [
+      "firstUsable",
+      { kind: "firstUsable", at: 12, screen: "repositoryList" },
+      "onFirstUsable",
+      ["1", 12, "repositoryList"],
+    ],
+    [
+      "stateSaveSend",
+      { kind: "stateSaveSend", sendMs: DAY_MS },
+      "onStateSaveSend",
+      [DAY_MS],
+    ],
+    [
+      "metaChange",
+      { kind: "metaChange", outcome: "droppedOwnWrite" },
+      "onMetaChange",
+      ["droppedOwnWrite"],
+    ],
+  ] as const)("delivers %s", (_label, payload, handler, args) => {
+    const t = setup();
+    t.send(payload);
+    expect(t.handlers[handler]).toHaveBeenCalledTimes(1);
+    expect(t.handlers[handler]).toHaveBeenCalledWith(...args);
+    expect(t.log.warn).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["a missing operationId", { kind: "operationCached" }],
+    [
+      "an operationId with bad characters",
+      { kind: "operationCached", operationId: "../op" },
+    ],
+    [
+      "a too-long operationId",
+      { kind: "operationCached", operationId: "a".repeat(65) },
+    ],
+    [
+      "a bad joined commandId",
+      { kind: "operationJoined", operationId: OP, commandId: "a b" },
+    ],
+    [
+      "a bad superseding id",
+      { kind: "operationSuperseded", operationId: OP, by: "" },
+    ],
+    [
+      "an unknown step name",
+      {
+        kind: "operationStep",
+        operationId: OP,
+        step: { ...step, name: "readSecrets" },
+      },
+    ],
+    [
+      "an unknown ipc channel",
+      {
+        kind: "operationStep",
+        operationId: OP,
+        step: { ...ipcStep, channel: "lore:invoke" },
+      },
+    ],
+    [
+      "an ipc step without ok",
+      {
+        kind: "operationStep",
+        operationId: OP,
+        step: { ...ipcStep, ok: "yes" },
+      },
+    ],
+    [
+      "an unknown step type",
+      { kind: "operationStep", operationId: OP, step: { ...step, type: "x" } },
+    ],
+    [
+      "a negative duration",
+      {
+        kind: "operationStep",
+        operationId: OP,
+        step: { ...step, durationMs: -1 },
+      },
+    ],
+    [
+      "an over-cap duration",
+      {
+        kind: "operationStep",
+        operationId: OP,
+        step: { ...step, durationMs: DAY_MS + 1 },
+      },
+    ],
+    [
+      "an over-cap start offset",
+      {
+        kind: "operationStep",
+        operationId: OP,
+        step: { ...step, startOffsetMs: DAY_MS + 1 },
+      },
+    ],
+    [
+      "a non-finite duration",
+      {
+        kind: "operationStep",
+        operationId: OP,
+        step: { ...step, durationMs: NaN },
+      },
+    ],
+    ["a missing step", { kind: "operationStep", operationId: OP }],
+    [
+      "a non-finite firstVisible mark",
+      {
+        kind: "operationFirstVisible",
+        operationId: OP,
+        at: Infinity,
+        fallback: false,
+      },
+    ],
+    [
+      "a non-boolean fallback",
+      { kind: "operationFirstVisible", operationId: OP, at: 1, fallback: 1 },
+    ],
+    [
+      "an unknown settled outcome",
+      {
+        kind: "operationSettled",
+        operationId: OP,
+        outcome: "superseded",
+        at: 1,
+      },
+    ],
+    [
+      "a non-finite settled mark",
+      { kind: "operationSettled", operationId: OP, outcome: "ok", at: NaN },
+    ],
+    ["an unknown screen", { kind: "firstUsable", at: 1, screen: "settings" }],
+    [
+      "a non-finite firstUsable mark",
+      { kind: "firstUsable", at: -Infinity, screen: "tree" },
+    ],
+    ["a negative sendMs", { kind: "stateSaveSend", sendMs: -1 }],
+    ["an over-cap sendMs", { kind: "stateSaveSend", sendMs: DAY_MS + 1 }],
+    ["a string sendMs", { kind: "stateSaveSend", sendMs: "1" }],
+    ["an unknown meta outcome", { kind: "metaChange", outcome: "dropped" }],
+  ])("drops %s", (_label, payload) => {
+    const t = setup();
+    expect(() => t.send(payload)).not.toThrow();
+    for (const handler of Object.values(t.handlers)) {
+      expect(handler).not.toHaveBeenCalled();
+    }
+    expect(t.log.warn).toHaveBeenCalledTimes(1);
+  });
+
+  it("passes 'unknown' as the sender id when the event has no sender", () => {
+    const t = setup();
+    t.listener()?.(undefined, { kind: "operationCached", operationId: OP });
+    expect(t.handlers.onOperationCached).toHaveBeenCalledWith("unknown", OP);
+  });
+
+  it("shares the per-sender rate limit with the existing kinds", () => {
+    const t = setup({ capacity: 2, refillPerSecond: 0 });
+    t.send({ kind: "commandHandled", commandId: "a", handledAt: 1 });
+    t.send({ kind: "metaChange", outcome: "received" });
+    t.send({ kind: "operationCached", operationId: OP });
+    expect(t.handlers.onMetaChange).toHaveBeenCalledTimes(1);
+    expect(t.handlers.onOperationCached).not.toHaveBeenCalled();
   });
 });

@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 import { createAsyncThunk } from "@reduxjs/toolkit";
-import { loreLoadRepository } from "@renderer/state/actions/loreLoadRepository";
+import {
+  loreLoadRepository,
+  openRepositoryOperation,
+} from "@renderer/state/actions/loreLoadRepository";
 import {
   awaitLoreInvoke,
   createAbortError,
@@ -170,6 +173,7 @@ export const loreRepositoryClone = createAsyncThunk<
           path: localPath,
           forceCheckAuth: true,
           activate: false,
+          operation: openRepositoryOperation("user", false),
         })
       ).unwrap();
     } catch (err) {

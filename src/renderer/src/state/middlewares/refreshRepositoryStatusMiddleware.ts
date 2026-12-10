@@ -2,6 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 import { type Middleware, type MiddlewareAPI } from "@reduxjs/toolkit";
+import { openOperation } from "@renderer/observability/operation";
+import {
+  fromOperationRef,
+  toOperationRef,
+} from "@renderer/observability/operationRefs";
 import { toRepositoryRelativePaths } from "@renderer/utils/toRepositoryRelativePaths";
 
 import { isRepoWideWrite, isScopedWrite } from "./repositoryWriteActions";
@@ -11,6 +16,7 @@ import { loreRevisionSync } from "../actions/loreRevisionSync";
 import { lastLoadedRepositorySelector } from "../selectors/lastLoadedRepositorySelector";
 
 import type { AppDispatch, RootState } from "../store";
+import type { OperationHandle } from "@renderer/observability/operation";
 
 export const refreshRepositoryStatusMiddleware: Middleware = (
   storeApi: MiddlewareAPI<AppDispatch, RootState>
@@ -26,9 +32,36 @@ export const refreshRepositoryStatusMiddleware: Middleware = (
   // repo-wide — only that subsumes a loser of unknown scope.
   let readsInFlight = 0;
 
+  // A write may settle its operation before its terminal action, which drops
+  // the ref, so the handle is captured while the write is pending.
+  const pendingOperations: Record<string, OperationHandle> =
+    Object.create(null);
+
   return (next) => async (unknownAction) => {
     const action = unknownAction as { type: string; payload: unknown };
     next(action);
+
+    const meta = (
+      unknownAction as {
+        meta?: {
+          requestId?: unknown;
+          requestStatus?: unknown;
+          arg?: { operation?: unknown };
+        };
+      }
+    ).meta;
+    let writeOperation: OperationHandle | undefined;
+    if (typeof meta?.requestId === "string") {
+      if (meta.requestStatus === "pending") {
+        const operation = fromOperationRef(meta.arg?.operation);
+        if (operation) pendingOperations[meta.requestId] = operation;
+      } else {
+        writeOperation =
+          pendingOperations[meta.requestId] ??
+          fromOperationRef(meta.arg?.operation);
+        delete pendingOperations[meta.requestId];
+      }
+    }
 
     if (loreLoadRepository.pending.match(action)) {
       readsInFlight += 1;
@@ -104,6 +137,11 @@ export const refreshRepositoryStatusMiddleware: Middleware = (
           checkDirty: true,
           ...(scopedPaths?.length ? { paths: scopedPaths } : {}),
         },
+        operation: toOperationRef(
+          openOperation("backgroundRefresh", "postWrite", {
+            cause: writeOperation,
+          })
+        ),
       })
     );
   };

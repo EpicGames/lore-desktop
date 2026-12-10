@@ -128,6 +128,7 @@ describe("signedOutAlertMiddleware", () => {
     expect(loreLoadRepository).toHaveBeenCalledWith({
       path: "/repo",
       forceCheckAuth: true,
+      operation: expect.any(String),
     });
   });
 

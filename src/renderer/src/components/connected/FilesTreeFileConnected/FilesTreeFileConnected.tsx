@@ -22,6 +22,8 @@ import {
   MAX_MARKDOWN_PREVIEW_CHARS,
 } from "@renderer/components/FilesTreeMarkdownFile";
 import { FilesTreeTextFile } from "@renderer/components/FilesTreeTextFile";
+import { getActiveOperation } from "@renderer/observability/activeOperations";
+import { useFirstVisible } from "@renderer/observability/useFirstVisible";
 import { useAppDispatch, useAppSelector } from "@renderer/state/hooks";
 import { blockConflictResolutionSelector } from "@renderer/state/selectors/blockConflictResolutionSelector";
 import { conflictResolutionSelector } from "@renderer/state/selectors/conflictResolutionSelector";
@@ -471,6 +473,20 @@ export const FilesTreeFileConnected = memo(
       (!file || (!file.content && !file.rowsCount && !file.isBinary)) &&
       !(hasConflict && (fileTextConflict || fileBinaryConflict));
 
+    const selectFileOperation = getActiveOperation("selectFile");
+    const isImageFile = isSupportedImage(file?.path ?? filePath);
+    const isConflictImage = isImageFile && hasConflict && !!fileBinaryConflict;
+    // Content-committed, not rows-rendered: the virtualiser exposes no range
+    // callback. A plain image marks on its own onLoad instead.
+    useFirstVisible(
+      selectFileOperation,
+      !nothingToShow && !isLoading && (!isImageFile || isConflictImage)
+    );
+    const onImageLoad = useCallback(
+      () => selectFileOperation?.markFirstVisible(false),
+      [selectFileOperation]
+    );
+
     // Spinner only on the initial load; keep the view up during a background
     // refetch so it doesn't flash out to a spinner and back.
     if (isLoading && nothingToShow) {
@@ -514,7 +530,7 @@ export const FilesTreeFileConnected = memo(
       !resolveConflicts &&
       (!!resolvedSide || storedResolution === ConflictResolutionSide.MANUAL);
 
-    if (isSupportedImage(file?.path ?? filePath)) {
+    if (isImageFile) {
       isImageView = true;
       if (hasConflict && fileBinaryConflict) {
         if (isResolved) {
@@ -547,6 +563,7 @@ export const FilesTreeFileConnected = memo(
             repositoryPath={repositoryPath ?? ""}
             filePath={filePath}
             byteLength={file?.byteLength ?? 0}
+            onLoad={onImageLoad}
           />
         );
       }

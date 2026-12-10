@@ -11,6 +11,7 @@ import {
 import { backgroundFailureMiddleware } from "./backgroundFailureMiddleware";
 import { backgroundProcessesMiddleware } from "./backgroundProcessesMiddleware";
 import {
+  branchListRefreshOutcome,
   branchListRefreshRule,
   dispatchBranchListRefresh,
 } from "./branchListRefreshRules";
@@ -31,7 +32,8 @@ import type { BranchListTrigger } from "./branchListRefreshRules";
 const { awaitLoreInvokeMock } = vi.hoisted(() => ({
   awaitLoreInvokeMock: vi.fn(),
 }));
-vi.mock("@renderer/utils/awaitLoreInvoke", () => ({
+vi.mock("@renderer/utils/awaitLoreInvoke", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
   awaitLoreInvoke: awaitLoreInvokeMock,
 }));
 
@@ -176,6 +178,43 @@ describe("dispatchBranchListRefresh follows the Remote filter", () => {
   it("local-only repo never lists remote even with remote on", async () => {
     await run(makeStore(true, true), "manual" as never);
     expect(locations()).toEqual(["local"]);
+  });
+
+  describe("outcome", () => {
+    const failing = (location: "local" | "remote", error: Error) => {
+      awaitLoreInvokeMock.mockImplementation(async (opts) => {
+        const remote = !!opts.args.loreGlobalArgs?.remote;
+        if ((location === "remote") === remote) throw error;
+        return undefined;
+      });
+    };
+
+    const outcome = async () =>
+      branchListRefreshOutcome(
+        await dispatchBranchListRefresh(
+          makeStore(true).dispatch as never,
+          { id: "repo-1", repositoryPath: "/repo" },
+          branchListRefreshRule("sync")
+        )
+      );
+
+    const abortError = () =>
+      Object.assign(new Error("aborted"), { name: "AbortError" });
+
+    it("is ok when only the remote listing fails", async () => {
+      failing("remote", new Error("offline"));
+      expect(await outcome()).toBe("ok");
+    });
+
+    it("is error when the local listing fails", async () => {
+      failing("local", new Error("broken"));
+      expect(await outcome()).toBe("error");
+    });
+
+    it("is cancelled when the local listing is cancelled", async () => {
+      failing("local", abortError());
+      expect(await outcome()).toBe("cancelled");
+    });
   });
 });
 

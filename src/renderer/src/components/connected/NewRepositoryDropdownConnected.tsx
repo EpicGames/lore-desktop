@@ -19,7 +19,10 @@ import {
   themeVars,
   Tooltip,
 } from "@epicgames/eds-react";
-import { loreLoadRepository } from "@renderer/state/actions/loreLoadRepository";
+import {
+  loreLoadRepository,
+  openRepositoryOperation,
+} from "@renderer/state/actions/loreLoadRepository";
 import { useAppDispatch, useAppSelector } from "@renderer/state/hooks";
 import { selectHasRemoteServers } from "@renderer/state/selectors/remoteServersSelector";
 import { spacing } from "@renderer/theme/spacing";
@@ -100,6 +103,7 @@ export function NewRepositoryDropdownConnected({
             showProgress: true,
             activate: false,
             isImport: true,
+            operation: openRepositoryOperation("user", false),
           })
         ).unwrap();
         setImportFailure(null);

@@ -11,6 +11,8 @@ export interface ObservabilityHooks {
   loreObservability: CommandObservability | undefined;
   descriptionImageRecorder: CommandObservability | undefined;
   afterDatabaseReady(ipcMain: Electron.IpcMain): void;
+  markAppReady(): void;
+  markWindowShown(): void;
   onRepositoryLoaded(root: string): void;
   onRepositoryUnloaded(root: string): void;
   beforeDatabaseClose(): void;
@@ -49,13 +51,31 @@ export function startObservability(deps: {
     }
   }
 
+  guarded("process start mark", () =>
+    runtime?.markProcessStart(performance.timeOrigin)
+  );
+
   const commandObservability = runtime
     ? { timeline: runtime.timeline, handles: runtime.handles }
     : undefined;
 
   return {
-    loreObservability: commandObservability,
+    loreObservability: runtime
+      ? {
+          timeline: runtime.timeline,
+          handles: runtime.handles,
+          operations: runtime.operations,
+        }
+      : undefined,
     descriptionImageRecorder: commandObservability,
+
+    markAppReady() {
+      guarded("app ready mark", () => runtime?.markAppReady());
+    },
+
+    markWindowShown() {
+      guarded("window shown mark", () => runtime?.markWindowShown());
+    },
 
     afterDatabaseReady(ipcMain) {
       guarded("IPC setup", () => runtime?.initIPC(ipcMain));

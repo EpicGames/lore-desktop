@@ -5,7 +5,10 @@ import { ProgressIndicator, Text, themeVars } from "@epicgames/eds-react";
 import { CloneRepositoryModalConnected } from "@renderer/components/connected/CloneRepositoryModalConnected";
 import { CreateRepositoryFormConnected } from "@renderer/components/connected/CreateRepositoryFormConnected";
 import { LandingActions } from "@renderer/components/LandingActions";
-import { loreLoadRepository } from "@renderer/state/actions/loreLoadRepository";
+import {
+  loreLoadRepository,
+  openRepositoryOperation,
+} from "@renderer/state/actions/loreLoadRepository";
 import { useAppDispatch, useAppSelector } from "@renderer/state/hooks";
 import { selectHasRemoteServers } from "@renderer/state/selectors/remoteServersSelector";
 import { spacing } from "@renderer/theme/spacing";
@@ -63,6 +66,7 @@ export function LandingActionsConnected() {
           authToken: token,
           forceCheckAuth: true,
           activate: false,
+          operation: openRepositoryOperation("user", false),
         })
       ).unwrap();
     } catch (error) {

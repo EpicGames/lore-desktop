@@ -88,6 +88,8 @@ function harness(
       repositoryRoot: string;
       enqueuedAt: unknown;
       requestedAt: unknown;
+      operationId: string;
+      senderId: number;
     }> = {}
   ) {
     return timeline.start(id, {
@@ -390,6 +392,123 @@ describe("lock-holder candidates", () => {
       "command",
       "storeHandle",
     ]);
+  });
+});
+
+describe("operation id", () => {
+  it("carries the id given at start, and null without one", () => {
+    const h = harness();
+    h.start("a", { operationId: "op-1" });
+    h.start("b");
+    for (const id of ["a", "b"]) {
+      h.timeline.end(id, { status: 0, cancelled: false, refused: true });
+    }
+    expect(h.commands().map((r) => r.operationId)).toEqual(["op-1", null]);
+  });
+
+  it("names the operation on a burst whose members all share it", () => {
+    const h = harness();
+    for (const id of ["a", "b", "c"]) {
+      h.start(id, { command: "revisionHistory", operationId: "op-1" });
+    }
+    for (const id of ["a", "b", "c"]) {
+      h.timeline.end(id, { status: 0, cancelled: false });
+    }
+    h.advance(500);
+    expect(h.bursts()[0].operationId).toBe("op-1");
+  });
+
+  it("names no operation on a burst with mixed or missing ids", () => {
+    const h = harness();
+    h.start("a", { command: "revisionHistory", operationId: "op-1" });
+    h.start("b", { command: "revisionHistory", operationId: "op-2" });
+    h.timeline.end("a", { status: 0, cancelled: false });
+    h.timeline.end("b", { status: 0, cancelled: false });
+    h.advance(600);
+    h.start("c", { command: "revisionHistory", operationId: "op-1" });
+    h.start("d", { command: "revisionHistory" });
+    h.timeline.end("c", { status: 0, cancelled: false });
+    h.timeline.end("d", { status: 0, cancelled: false });
+    h.advance(600);
+
+    expect(h.bursts()).toHaveLength(2);
+    for (const b of h.bursts()) expect(b).not.toHaveProperty("operationId");
+  });
+
+  it.each([
+    ["too long", "a".repeat(65)],
+    ["not opaque", "op 1"],
+    ["empty", ""],
+  ])("records no malformed id (%s)", (_label, malformed) => {
+    const h = harness();
+    h.start("a", { operationId: malformed });
+    h.timeline.end("a", { status: 0, cancelled: false, refused: true });
+
+    expect(h.commands()[0].operationId).toBeNull();
+  });
+});
+
+describe("recordIdFor", () => {
+  it("resolves only for the sender that started the command", () => {
+    const h = harness();
+    const minted = h.start("a", { senderId: 1 });
+
+    expect(h.timeline.recordIdFor(1, "a")).toBe(minted);
+    expect(h.timeline.recordIdFor("1", "a")).toBe(minted);
+    expect(h.timeline.recordIdFor(2, "a")).toBeUndefined();
+    expect(h.timeline.recordIdFor(1, "unknown")).toBeUndefined();
+    expect(h.timeline.recordIdFor(1, "__proto__")).toBeUndefined();
+  });
+
+  it("knows no command started without a sender", () => {
+    const h = harness();
+    h.start("a");
+
+    expect(h.timeline.recordIdFor(1, "a")).toBeUndefined();
+  });
+
+  it("still resolves after the command has ended and emitted", () => {
+    const h = harness();
+    const minted = h.start("a", { senderId: 1 });
+    h.timeline.end("a", { status: 0, cancelled: false });
+    h.timeline.handled("a", h.now());
+
+    expect(h.commands()).toHaveLength(1);
+    expect(h.timeline.recordIdFor(1, "a")).toBe(minted);
+  });
+
+  it("follows a reused renderer id to its latest command", () => {
+    const h = harness();
+    h.start("a", { senderId: 1 });
+    h.timeline.end("a", { status: 0, cancelled: false, refused: true });
+    const second = h.start("a", { senderId: 2 });
+
+    expect(h.timeline.recordIdFor(1, "a")).toBeUndefined();
+    expect(h.timeline.recordIdFor(2, "a")).toBe(second);
+  });
+
+  it("forgets the oldest command beyond 1,024", () => {
+    const h = harness();
+    const minted: Array<string | undefined> = [];
+    for (let i = 0; i <= 1024; i++) {
+      minted.push(h.start(`c${i}`, { senderId: 1 }));
+    }
+
+    expect(h.timeline.recordIdFor(1, "c0")).toBeUndefined();
+    expect(h.timeline.recordIdFor(1, "c1")).toBe(minted[1]);
+    expect(h.timeline.recordIdFor(1, "c1024")).toBe(minted[1024]);
+  });
+
+  it("is not evicted by its own older slot when an id is reused", () => {
+    const h = harness();
+    h.start("a", { senderId: 1 });
+    h.timeline.end("a", { status: 0, cancelled: false, refused: true });
+    const reused = h.start("a", { senderId: 1 });
+    // The last of these overwrites the first "a"'s slot.
+    for (let i = 2; i <= 1024; i++) h.start(`c${i}`, { senderId: 1 });
+
+    expect(h.timeline.recordIdFor(1, "c2")).toBeDefined();
+    expect(h.timeline.recordIdFor(1, "a")).toBe(reused);
   });
 });
 

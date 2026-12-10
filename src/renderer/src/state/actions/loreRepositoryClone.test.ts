@@ -27,6 +27,7 @@ vi.mock("@renderer/state/actions/loreLoadRepository", () => ({
     () => ({ type: "lore/loadRepository/fulfilled" }),
     { fulfilled: { match: () => true } }
   ),
+  openRepositoryOperation: () => "op-test",
 }));
 
 // Auth passes with a token, so the thunk goes straight to the clone invoke.

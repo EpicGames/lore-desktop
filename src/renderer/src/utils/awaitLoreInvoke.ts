@@ -7,6 +7,7 @@ import { subscribeToCommand } from "@renderer/utils/loreEventDispatcher";
 import { recordCommandHandled } from "@renderer/utils/recordCommandHandled";
 
 import type { LoreEvent } from "@lore-vcs/sdk/types/events";
+import type { OperationHandle } from "@renderer/observability/operation";
 import type { InvokeArguments, LoreInvokeResult } from "@shared/invoke";
 
 const noop = () => {};
@@ -53,6 +54,12 @@ export type AwaitLoreInvokeOptions<T> = {
   // loreQueue's enqueue mark, passed through so main can split queue wait from
   // the rest of the command's latency.
   enqueuedAt?: number;
+
+  // Ties the command to a user-level operation so main can attribute it.
+  operation?: OperationHandle;
+
+  // loreQueue's run, told the commandId so joiners of this run can record it.
+  queueRun?: { reportCommandId(id: string): void };
 };
 
 // Distinct, matchable cancellation rejection. Callers (and RTK reducers via
@@ -93,12 +100,16 @@ export async function awaitLoreInvoke<T>(
     resolveOnComplete,
     signal,
     enqueuedAt,
+    operation,
+    queueRun,
   } = options;
 
   // Already-superseded call: don't start the invoke at all.
   if (signal?.aborted) {
     return Promise.reject(createAbortError());
   }
+
+  const operationId = operation?.id();
 
   return new Promise<LoreInvokeResult>((settleResolve, settleReject) => {
     // Every settle path funnels through these, so commandHandled is recorded
@@ -172,11 +183,14 @@ export async function awaitLoreInvoke<T>(
       }
     });
 
+    queueRun?.reportCommandId(args.commandId);
     window.api
       .loreInvoke({
         ...args,
         enqueuedAt: enqueuedAt ?? args.enqueuedAt,
         requestedAt: hiResNow(),
+        // Spread only when known, so callers asserting exact args are unaffected.
+        ...(operationId !== undefined && { operationId }),
       })
       .then((result) => {
         if (settled) {

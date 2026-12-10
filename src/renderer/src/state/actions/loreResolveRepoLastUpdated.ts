@@ -44,6 +44,7 @@ export const loreResolveRepoLastUpdated = createAsyncThunk<
         try {
           await awaitLoreInvoke<LoreRevisionInfoArgs>({
             enqueuedAt: context?.enqueuedAt,
+            queueRun: context?.run,
             args: {
               commandId: ulid(),
               loreLibCall: "revisionInfo",

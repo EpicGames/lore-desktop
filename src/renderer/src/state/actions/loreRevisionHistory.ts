@@ -3,6 +3,7 @@
 
 import { LoreEventTag } from "@lore-vcs/sdk/types/enums";
 import { createAsyncThunk } from "@reduxjs/toolkit";
+import { fromOperationRef } from "@renderer/observability/operationRefs";
 import { awaitLoreInvoke, isAbortError } from "@renderer/utils/awaitLoreInvoke";
 import { enqueueLoreCall } from "@renderer/utils/loreQueue";
 import {
@@ -85,6 +86,9 @@ interface RevisionsHistoryRequest {
   // fetched fully via the selected branch) so large repos don't load—and
   // OOM rendering—the same deep history once per branch.
   onlyBranch?: boolean;
+  // From toOperationRef; whoever opened the operation settles it. Page walks
+  // forward it through `...request`.
+  operation?: string;
   // `fromRevision` is the caller's paging cursor, not a branch tip.
   fromRevisionIsCursor?: boolean;
   // Set only by the thunk's own gap-fill continuation.
@@ -109,6 +113,7 @@ export const loreRevisionHistory = createAsyncThunk<
     date = undefined,
     onlyBranch = false,
   } = request;
+  const operation = fromOperationRef(request.operation);
 
   // Storage key in revisionsSlice: the branch the user is viewing. SDK's
   // METADATA(branch) reports the original branch of each revision, which
@@ -189,6 +194,8 @@ export const loreRevisionHistory = createAsyncThunk<
       (context) =>
         awaitLoreInvoke<LoreRevisionHistoryArgs>({
           enqueuedAt: context?.enqueuedAt,
+          queueRun: context?.run,
+          operation,
           // Resolve on the COMPLETE event, not the invoke reply: the caller
           // reads the revisions slice on resolve, and the reply can outrace
           // the streamed entries' ingestion (returning a partial history).
@@ -248,6 +255,7 @@ export const loreRevisionHistory = createAsyncThunk<
           branchKey !== state.branches.selectedBranchId
             ? "background"
             : "foreground",
+        operation,
       }
     );
     completed = true;

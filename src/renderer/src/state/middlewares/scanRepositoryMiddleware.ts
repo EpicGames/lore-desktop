@@ -1,6 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
+import { openOperation } from "@renderer/observability/operation";
+import {
+  fromOperationRef,
+  toOperationRef,
+} from "@renderer/observability/operationRefs";
 import {
   scansStartedCount,
   trackRunningScan,
@@ -16,8 +21,10 @@ import {
   setRepositoryScanState,
 } from "../slices/repositoriesSlice";
 
+import type { ScanReason } from "../actions/loreRepositoryScan";
 import type { AppDispatch, RootState } from "../store";
 import type { Middleware, MiddlewareAPI } from "@reduxjs/toolkit";
+import type { OperationHandle } from "@renderer/observability/operation";
 
 // Decides between auto-scan and the "Scan now" banner after a repo loads.
 // The tracked-tree count runs once per repo and is persisted as fileCount;
@@ -26,6 +33,10 @@ import type { Middleware, MiddlewareAPI } from "@reduxjs/toolkit";
 export const scanRepositoryMiddleware: Middleware = (
   storeApi: MiddlewareAPI<AppDispatch, RootState>
 ) => {
+  // A refresh load settles its operation before its fulfilled action, which
+  // drops the ref, so the handle is captured while the load is pending.
+  const loadOperations: Record<string, OperationHandle> = Object.create(null);
+
   // Tracked here, not via scanState: a load settling mid-count overwrites it.
   // The value is the scan total when the count began.
   const countingRepositories: Record<string, number> = Object.create(null);
@@ -52,11 +63,27 @@ export const scanRepositoryMiddleware: Middleware = (
       return;
     }
 
+    if (loreLoadRepository.pending.match(action)) {
+      const pending = action as ReturnType<typeof loreLoadRepository.pending>;
+      const operation = fromOperationRef(pending.meta.arg.operation);
+      if (operation) loadOperations[pending.meta.requestId] = operation;
+      return;
+    }
+    if (loreLoadRepository.rejected.match(action)) {
+      const rejected = action as ReturnType<typeof loreLoadRepository.rejected>;
+      delete loadOperations[rejected.meta.requestId];
+      return;
+    }
+
     if (!loreLoadRepository.fulfilled.match(action)) {
       return;
     }
 
     const fulfilled = action as ReturnType<typeof loreLoadRepository.fulfilled>;
+    const loadOperation =
+      loadOperations[fulfilled.meta.requestId] ??
+      fromOperationRef(fulfilled.meta.arg.operation);
+    delete loadOperations[fulfilled.meta.requestId];
 
     // Non-activating loads (import) would scan the wrong repo:
     // lastLoadedRepository still resolves to the currently-open one.
@@ -72,6 +99,37 @@ export const scanRepositoryMiddleware: Middleware = (
     if (!repositoryPath || !repositoryId) {
       return;
     }
+
+    // Opened only once a count or scan is dispatched. The scan inherits the
+    // trigger of the load that caused it, and falls back to "user" when there's
+    // no load operation.
+    let refresh: OperationHandle | undefined;
+    const refreshOperation = (): OperationHandle => {
+      refresh ??= openOperation(
+        "backgroundRefresh",
+        loadOperation?.trigger ?? "user",
+        {
+          cause: loadOperation,
+        }
+      );
+      return refresh;
+    };
+    const dispatchScan = (reason: ScanReason): void => {
+      const operation = refreshOperation();
+      const scan = storeApi.dispatch(
+        loreRepositoryScan({
+          reason,
+          repositoryPath,
+          repositoryId,
+          operation: toOperationRef(operation),
+        })
+      );
+      // Promise.resolve: a mocked dispatch may return a plain action.
+      void Promise.resolve(scan).then(
+        (result) => operation.settle(scanOutcome(result)),
+        () => operation.settle("error")
+      );
+    };
 
     // Gate ONLY the FS scan during conflict: loreRepositoryScan overwrites
     // statusFiles and reconciliation strips flagConflict, losing it on reopen.
@@ -113,14 +171,10 @@ export const scanRepositoryMiddleware: Middleware = (
         // commit button doesn't flip off mid-flow; checkDirty covers live edits.
         // Skipped while a conflict is present (scan would strip flagConflict);
         // a later conflict-free open picks up the auto-scan.
-        storeApi.dispatch(
-          loreRepositoryScan({
-            reason: isFreshOpen
-              ? "repository-open"
-              : `repository-refresh (was ${repository.scanState ?? "unset"})`,
-            repositoryPath,
-            repositoryId,
-          })
+        dispatchScan(
+          isFreshOpen
+            ? "repository-open"
+            : `repository-refresh (was ${repository.scanState ?? "unset"})`
         );
       }
       return;
@@ -144,10 +198,17 @@ export const scanRepositoryMiddleware: Middleware = (
       setRepositoryScanState({ repositoryPath, scanState: "counting" })
     );
 
+    const countOperation = refreshOperation();
     let count: number;
     try {
       const result = await storeApi
-        .dispatch(loreRepositoryCount({ repositoryPath, repositoryId }))
+        .dispatch(
+          loreRepositoryCount({
+            repositoryPath,
+            repositoryId,
+            operation: toOperationRef(countOperation),
+          })
+        )
         .unwrap();
       count = result.files;
 
@@ -167,6 +228,7 @@ export const scanRepositoryMiddleware: Middleware = (
       storeApi.dispatch(
         setRepositoryScanState({ repositoryPath, scanState: "unscanned" })
       );
+      countOperation.settle("error");
       return;
     } finally {
       delete countingRepositories[repositoryPath];
@@ -174,24 +236,36 @@ export const scanRepositoryMiddleware: Middleware = (
 
     // A scan running before or started during the count (even one that has
     // finished) owns scanState; auto-scanning now would discard its result.
-    if (scanInFlight || scansStartedCount(repositoryPath) !== scansBeforeCount)
+    if (
+      scanInFlight ||
+      scansStartedCount(repositoryPath) !== scansBeforeCount
+    ) {
+      countOperation.settle("ok");
       return;
+    }
 
     if (count > SCAN_AUTO_THRESHOLD) {
       // Big repo: never auto-scan, surface the "Scan now" banner instead.
       storeApi.dispatch(
         setRepositoryScanState({ repositoryPath, scanState: "unscanned" })
       );
+      countOperation.settle("ok");
     } else if (!hasConflict) {
       // Small repo: auto-scan unless a conflict is present (scan would strip
       // flagConflict); a later conflict-free open picks up the auto-scan.
-      storeApi.dispatch(
-        loreRepositoryScan({
-          reason: "after-count",
-          repositoryPath,
-          repositoryId,
-        })
-      );
+      dispatchScan("after-count");
+    } else {
+      countOperation.settle("ok");
     }
   };
 };
+
+// A cancelled scan rejects with an AbortError (loreRepositoryScan).
+function scanOutcome(result: unknown): "ok" | "error" | "cancelled" {
+  const settled = result as {
+    meta?: { requestStatus?: unknown };
+    error?: { name?: unknown };
+  } | null;
+  if (settled?.meta?.requestStatus !== "rejected") return "ok";
+  return settled.error?.name === "AbortError" ? "cancelled" : "error";
+}

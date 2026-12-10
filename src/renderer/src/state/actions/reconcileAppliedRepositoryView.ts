@@ -13,6 +13,11 @@
 // reason to carry.
 
 import { createAsyncThunk } from "@reduxjs/toolkit";
+import { openOperation } from "@renderer/observability/operation";
+import {
+  fromOperationRef,
+  toOperationRef,
+} from "@renderer/observability/operationRefs";
 import { isCancellation } from "@renderer/utils/awaitLoreInvoke";
 import { hashRepositoryPath } from "@renderer/utils/hashRepositoryPath";
 import { isSameRepositoryPath } from "@renderer/utils/loreReadCancellation";
@@ -38,6 +43,8 @@ export interface ReconcileAppliedRepositoryViewRequest {
   // own timeout-bounded wait for a previous apply's settlement — see there
   // for why a stale reconciliation that wait lets through still needs this.
   generation: number;
+  // Ref of the view-apply sync's operation, the cause of the refresh here.
+  operation?: string;
 }
 
 // One counter per repository (keyed by hashRepositoryPath, not raw path —
@@ -128,9 +135,18 @@ export const reconcileAppliedRepositoryView = createAsyncThunk<
 >(
   "lore/reconcileAppliedRepositoryView",
   async (
-    { repositoryPath, repositoryId, view, previousOutOfViewPaths, generation },
+    {
+      repositoryPath,
+      repositoryId,
+      view,
+      previousOutOfViewPaths,
+      generation,
+      operation: syncOperationRef,
+    },
     { dispatch, getState }
   ) => {
+    // Resolved now: the sync may settle, dropping its ref, before the refresh.
+    const syncOperation = fromOperationRef(syncOperationRef);
     // A root-exclude view's newly-excluded paths are implicit — "**" names
     // nothing a folder-scoped scan could target — so this needs the one
     // unscoped scan instead of the per-folder loop below. Skipped for a big
@@ -225,6 +241,11 @@ export const reconcileAppliedRepositoryView = createAsyncThunk<
         activate: false,
         background: true,
         statusArgs: { staged: true, checkDirty: true },
+        operation: toOperationRef(
+          openOperation("backgroundRefresh", "postWrite", {
+            cause: syncOperation,
+          })
+        ),
       })
     );
   }

@@ -2,8 +2,12 @@
 // SPDX-License-Identifier: MIT
 
 import { ArrowRotateRightIcon, Button, Tooltip } from "@epicgames/eds-react";
+import { openOperation } from "@renderer/observability/operation";
+import { toOperationRef } from "@renderer/observability/operationRefs";
+import { useFirstVisible } from "@renderer/observability/useFirstVisible";
 import { useAppDispatch, useAppSelector } from "@renderer/state/hooks";
 import {
+  branchListRefreshOutcome,
   dispatchBranchListRefresh,
   branchListRefreshRule,
 } from "@renderer/state/middlewares/branchListRefreshRules";
@@ -13,8 +17,10 @@ import {
   lastLoadedRepositoryIdSelector,
   lastLoadedRepositoryRepositoryPathSelector,
 } from "@renderer/state/selectors/lastLoadedRepositorySelector";
-import { useCallback } from "react";
+import { useCallback, useState } from "react";
 import { useTranslation } from "react-i18next";
+
+import type { OperationHandle } from "@renderer/observability/operation";
 
 export const ReloadBranchesButtonConnected = () => {
   const { t } = useTranslation();
@@ -39,14 +45,38 @@ export const ReloadBranchesButtonConnected = () => {
       lastLoadedRepositoryBranchListStatusSelector(state, "remote").listing
   );
 
+  const [operation, setOperation] = useState<OperationHandle>();
+  const [listedOperation, setListedOperation] = useState<OperationHandle>();
+  // The rows sit beside this button, so they re-render in the commit that
+  // lands the list; that commit is the first one showing the reload.
+  useFirstVisible(
+    operation,
+    operation !== undefined && listedOperation === operation
+  );
+
   const onButtonClick = useCallback(() => {
     if (repositoryId && repositoryPath && selectedBranchId) {
       const rule = branchListRefreshRule("manual");
-      dispatchBranchListRefresh(
-        dispatch,
-        { id: repositoryId, repositoryPath },
-        isListingRemote ? { ...rule, remote: "none" } : rule,
-        { showProgress: true }
+      const listOperation = openOperation("branchesList", "user");
+      setOperation(listOperation);
+      void Promise.resolve(
+        dispatchBranchListRefresh(
+          dispatch,
+          { id: repositoryId, repositoryPath },
+          isListingRemote ? { ...rule, remote: "none" } : rule,
+          { showProgress: true, operation: toOperationRef(listOperation) }
+        )
+      ).then(
+        (finals) => {
+          const outcome = branchListRefreshOutcome(finals);
+          if (outcome !== "ok") {
+            listOperation.settle(outcome);
+            return;
+          }
+          setListedOperation(listOperation);
+          listOperation.settleWhenVisible("ok");
+        },
+        () => listOperation.settle("error")
       );
     }
   }, [

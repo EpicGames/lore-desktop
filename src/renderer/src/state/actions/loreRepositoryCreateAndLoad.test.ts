@@ -63,6 +63,7 @@ const REPO_PATH = "/disk/my-repo";
 
 vi.mock("./loreLoadRepository", () => ({
   loreLoadRepository: () => ({ type: "lore/loadRepository/fulfilled" }),
+  openRepositoryOperation: () => "op-test",
 }));
 
 describe("loreRepositoryCreateAndLoad creator stamping", () => {

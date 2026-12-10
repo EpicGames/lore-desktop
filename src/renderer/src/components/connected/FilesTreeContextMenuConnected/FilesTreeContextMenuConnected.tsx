@@ -26,7 +26,10 @@ import { filesTreeOpenItemWith } from "@renderer/state/actions/filesTreeOpenItem
 import { loreFileReset } from "@renderer/state/actions/loreFileReset";
 import { loreFileStage } from "@renderer/state/actions/loreFileStage";
 import { loreFileUnstage } from "@renderer/state/actions/loreFileUnstage";
-import { loreLoadRepository } from "@renderer/state/actions/loreLoadRepository";
+import {
+  loreLoadRepository,
+  openRepositoryOperation,
+} from "@renderer/state/actions/loreLoadRepository";
 import { loreRepositoryScan } from "@renderer/state/actions/loreRepositoryScan";
 import { useAppDispatch, useAppSelector } from "@renderer/state/hooks";
 import {
@@ -409,7 +412,10 @@ export const FilesTreeContextMenuConnected = () => {
         void (async () => {
           try {
             const loaded = await dispatch(
-              loreLoadRepository({ path: nestedRepositoryPath })
+              loreLoadRepository({
+                path: nestedRepositoryPath,
+                operation: openRepositoryOperation("user"),
+              })
             ).unwrap();
             dispatch(
               push(

@@ -90,6 +90,7 @@ describe("confirmAndSyncToRevision", () => {
       reset: true,
       showProgress: true,
       force: true,
+      operation: expect.any(String),
     });
   });
 

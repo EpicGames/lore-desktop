@@ -3,6 +3,9 @@
 
 import { Text, themeVars } from "@epicgames/eds-react";
 import { createAsyncThunk } from "@reduxjs/toolkit";
+import { openOperation } from "@renderer/observability/operation";
+import { toOperationRef } from "@renderer/observability/operationRefs";
+import { isCancellation } from "@renderer/utils/awaitLoreInvoke";
 import i18n from "@renderer/utils/i18n";
 import { Trans } from "react-i18next";
 import { ulid } from "ulid";
@@ -22,6 +25,7 @@ import { addAlertBanner } from "../slices/alertBannersSlice";
 
 import type { RootState } from "../store";
 import type { CssProps } from "@renderer/theme/styles";
+import type { OperationTrigger } from "@shared/observabilityOperations";
 
 // Shared by the revision-history CTA and the branch-explorer bridge so both
 // render the same dialog. Rejects if the sync fails.
@@ -30,6 +34,9 @@ export interface ConfirmAndSyncToRevisionArgs {
   revisionNumber: number;
   title: string;
   branchId?: string;
+  // Who asked; the sync operation opens only once the dialog is confirmed, so
+  // its duration excludes the user's think time.
+  trigger?: Extract<OperationTrigger, "user" | "plugin">;
 }
 
 const dialogPrimaryTextStyle: CssProps = {
@@ -56,7 +63,7 @@ export const confirmAndSyncToRevision = createAsyncThunk<
 >(
   "lore/confirmAndSyncToRevision",
   async (
-    { revision, revisionNumber, title, branchId },
+    { revision, revisionNumber, title, branchId, trigger = "user" },
     { dispatch, getState }
   ) => {
     const t = i18n.t;
@@ -145,16 +152,24 @@ export const confirmAndSyncToRevision = createAsyncThunk<
     const repository = lastLoadedRepositorySelector(getState());
     if (!repository) return;
 
-    await dispatch(
-      loreRevisionSync({
-        repositoryPath: repository.repositoryPath,
-        repositoryId: repository.id,
-        revision,
-        branchId,
-        reset: true,
-        showProgress: true,
-        force: true,
-      })
-    ).unwrap();
+    const operation = openOperation("sync", trigger);
+    try {
+      await dispatch(
+        loreRevisionSync({
+          repositoryPath: repository.repositoryPath,
+          repositoryId: repository.id,
+          revision,
+          branchId,
+          reset: true,
+          showProgress: true,
+          force: true,
+          operation: toOperationRef(operation),
+        })
+      ).unwrap();
+    } catch (error) {
+      operation.settle(isCancellation(error) ? "cancelled" : "error");
+      throw error;
+    }
+    operation.settle("ok");
   }
 );

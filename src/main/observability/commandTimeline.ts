@@ -38,6 +38,13 @@ const NO_ROOT_BURST = "__none__";
 // Bounds memory if commands start and never end; a burst is one entry.
 const MAX_ENTRIES = 5000;
 
+// Kept after a command ends: a join report can arrive after a fast command
+// has finished.
+const RECENT_COMMANDS = 1024;
+
+// operationId was issued by main, but the check keeps a malformed id out of records.
+const OPERATION_ID = /^[0-9A-Za-z_-]{1,64}$/;
+
 // Both processes share one epoch domain, so a renderer mark further than this
 // from main's clock is broken rather than skewed.
 const SKEW_WINDOW_MS = 600_000;
@@ -112,6 +119,13 @@ export interface StartInfo {
   receivedAt: number;
   enqueuedAt?: unknown;
   requestedAt?: unknown;
+  operationId?: string;
+  senderId?: number;
+}
+
+interface RecentCommand {
+  sender: string;
+  recordId: string;
 }
 
 interface Entry {
@@ -122,6 +136,7 @@ interface Entry {
   command: string;
   lane: Lane;
   correlationId: string;
+  operationId?: string;
   root: string | undefined;
   marks: CommandMarks;
   dialogStart?: number;
@@ -155,6 +170,8 @@ interface Burst {
   errors: number;
   cancelled: number;
   buckets: Buckets;
+  // undefined before the first member; null once members disagree or one had none.
+  operationId?: string | null;
   cancelIdle?: () => void;
 }
 
@@ -228,6 +245,11 @@ export function createCommandTimeline(deps: CommandTimelineDeps) {
   let burstCount = 0;
   let nonBurstEntries = 0;
   let dropped = 0;
+  // Keyed by the renderer's commandId, which is renderer-controlled.
+  const recent: Record<string, RecentCommand> = Object.create(null);
+  // A ring in start order, so the oldest is evicted first.
+  const recentOrder: Array<{ commandId: string; recordId: string }> = [];
+  let recentNext = 0;
 
   function safeEmit(record: CommandRecord | RevisionHistoryBurstRecord) {
     try {
@@ -324,7 +346,7 @@ export function createCommandTimeline(deps: CommandTimelineDeps) {
       timestamp: deps.nowIso(),
       commandId: e.recordId,
       correlationId: e.correlationId,
-      operationId: null,
+      operationId: e.operationId ?? null,
       command: e.command,
       lane: e.lane,
       marks: { ...e.marks },
@@ -351,6 +373,17 @@ export function createCommandTimeline(deps: CommandTimelineDeps) {
     if (e.errorCode !== undefined) record.errorCode = e.errorCode;
     if (e.refused) record.refused = true;
     return record;
+  }
+
+  function remember(commandId: string, sender: string, recordId: string) {
+    const evicted = recentOrder[recentNext];
+    // A reused commandId owns a newer slot; only that slot may evict it.
+    if (evicted && recent[evicted.commandId]?.recordId === evicted.recordId) {
+      delete recent[evicted.commandId];
+    }
+    recentOrder[recentNext] = { commandId, recordId };
+    recentNext = (recentNext + 1) % RECENT_COMMANDS;
+    recent[commandId] = { sender, recordId };
   }
 
   function cacheStateOf(e: Entry): "cold" | "warm" {
@@ -390,7 +423,7 @@ export function createCommandTimeline(deps: CommandTimelineDeps) {
         max: sorted[sorted.length - 1],
       };
     }
-    safeEmit({
+    const record: RevisionHistoryBurstRecord = {
       kind: "revisionHistoryBurst",
       schemaVersion: OBSERVABILITY_SCHEMA_VERSION,
       timestamp: deps.nowIso(),
@@ -403,7 +436,9 @@ export function createCommandTimeline(deps: CommandTimelineDeps) {
       branches: b.buckets.branches,
       errors: b.errors,
       cancelled: b.cancelled,
-    });
+    };
+    if (b.operationId) record.operationId = b.operationId;
+    safeEmit(record);
   }
 
   function joinBurst(e: Entry) {
@@ -431,6 +466,12 @@ export function createCommandTimeline(deps: CommandTimelineDeps) {
     burst.count++;
     burst.inFlight++;
     burst.peak = Math.max(burst.peak, burst.inFlight);
+    // A burst names an operation only when every member came from it.
+    if (burst.operationId === undefined) {
+      burst.operationId = e.operationId ?? null;
+    } else if (burst.operationId !== e.operationId) {
+      burst.operationId = null;
+    }
     e.burst = burst;
   }
 
@@ -488,6 +529,12 @@ export function createCommandTimeline(deps: CommandTimelineDeps) {
           cancelled: false,
           refused: false,
         };
+        if (
+          typeof info.operationId === "string" &&
+          OPERATION_ID.test(info.operationId)
+        ) {
+          entry.operationId = info.operationId;
+        }
         if (WRITE_COMMANDS[info.command]) {
           entry.writePhases = Object.create(null);
           entry.openPhases = Object.create(null);
@@ -497,6 +544,9 @@ export function createCommandTimeline(deps: CommandTimelineDeps) {
         if (info.repositoryRoot) knownRoots[info.repositoryRoot] = true;
         if (isBurst) joinBurst(entry);
         else nonBurstEntries++;
+        if (info.senderId !== undefined) {
+          remember(commandId, String(info.senderId), entry.recordId);
+        }
         recordId = entry.recordId;
       });
       return recordId;
@@ -628,6 +678,18 @@ export function createCommandTimeline(deps: CommandTimelineDeps) {
         clampHandled(e);
         if (e.ended) emitCommand(e);
       });
+    },
+
+    // Only the sender that started a command may name it, so one renderer
+    // cannot attach another's command to its operation.
+    recordIdFor(
+      senderId: number | string,
+      commandId: string
+    ): string | undefined {
+      const known = recent[commandId];
+      return known && known.sender === String(senderId)
+        ? known.recordId
+        : undefined;
     },
 
     // Quit cannot wait for handled marks or a burst's idle timer, so this

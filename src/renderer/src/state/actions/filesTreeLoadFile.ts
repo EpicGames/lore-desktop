@@ -3,6 +3,7 @@
 
 import { LoreEventTag } from "@lore-vcs/sdk/types/enums";
 import { createAction, createAsyncThunk } from "@reduxjs/toolkit";
+import { fromOperationRef } from "@renderer/observability/operationRefs";
 import { awaitLoreInvoke } from "@renderer/utils/awaitLoreInvoke";
 import { isSupportedImage } from "@renderer/utils/isSupportedImage";
 import { ulid } from "ulid";
@@ -46,16 +47,22 @@ export const filesTreeLoadFile = createAsyncThunk<
     path: string;
     repositoryPath: string;
     filePath?: string;
+    operation?: string;
   },
   { state: RootState }
 >(
   "filesTree/loadFile",
   async (
-    { hashId, path, repositoryPath, filePath },
+    { hashId, path, repositoryPath, filePath, operation: operationRef },
     { dispatch, getState, requestId, signal }
   ) => {
+    const operation = fromOperationRef(operationRef);
     // Skip loading content for supported images - protocol will serve them directly
-    const fileResult = await window.api.loadRepositoryFile(path);
+    const fileResult = await (operation
+      ? operation.ipc("loadRepositoryFile", () =>
+          window.api.loadRepositoryFile(path)
+        )
+      : window.api.loadRepositoryFile(path));
     const file = isSupportedImage(path)
       ? { ...fileResult, content: EMPTY_BUFFER }
       : fileResult;
@@ -82,6 +89,7 @@ export const filesTreeLoadFile = createAsyncThunk<
     // file's diff doesn't queue behind a stale one.
     await awaitLoreInvoke<LoreFileDiffArgs>({
       signal,
+      operation,
       args: {
         commandId: ulid(),
         repositoryPath: repositoryPath,

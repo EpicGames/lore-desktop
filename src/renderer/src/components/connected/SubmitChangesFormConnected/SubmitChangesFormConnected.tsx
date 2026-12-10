@@ -3,6 +3,8 @@
 
 import { Button, Text, TextField, themeVars } from "@epicgames/eds-react";
 import { ajvResolver } from "@hookform/resolvers/ajv";
+import { openOperation } from "@renderer/observability/operation";
+import { toOperationRef } from "@renderer/observability/operationRefs";
 import {
   confirmationDialog,
   ConfirmationDialogResponse,
@@ -29,6 +31,7 @@ import {
 } from "@renderer/state/slices/submitFlowSlice";
 import { history } from "@renderer/state/store";
 import { spacing } from "@renderer/theme/spacing";
+import { isCancellation } from "@renderer/utils/awaitLoreInvoke";
 import { FIELD_LIMITS } from "@renderer/utils/fieldLimits";
 import { STABLE_EMPTY_OBJECT } from "@renderer/utils/stableReferences";
 import {
@@ -343,6 +346,7 @@ export const SubmitChangesFormConnected = () => {
       if (repositoryId) {
         // Flush any pending debounced draft so Redux state is consistent
         flushDraft();
+        const operation = openOperation("commit", "user");
         try {
           await dispatch(
             loreRevisionCommit({
@@ -350,8 +354,10 @@ export const SubmitChangesFormConnected = () => {
               repositoryId,
               message: `${summary}\n${description}`,
               showProgress: true,
+              operation: toOperationRef(operation),
             })
           ).unwrap();
+          operation.settle("ok");
           reset();
 
           // Live location, scoped to this repository: the user may have left
@@ -364,6 +370,7 @@ export const SubmitChangesFormConnected = () => {
             dispatch(push(buildRevisionsUrl(repositoryId)));
           }
         } catch (error) {
+          operation.settle(isCancellation(error) ? "cancelled" : "error");
           // don't clear form if the commit fails
           console.error((error as Error).message ?? String(error));
         }

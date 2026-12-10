@@ -79,6 +79,9 @@ function observe(fn: () => void) {
   }
 }
 
+// operationId is renderer-supplied; same shape rule as the recorders' ids.
+const OPAQUE_ID = /^[0-9A-Za-z_-]{1,64}$/;
+
 function laneOf(args: InvokeArguments): Lane {
   if (!isCancellable(args)) return "in-process";
   if (usesDedicatedWorker(args)) return "dedicated-worker";
@@ -193,18 +196,40 @@ export function initLoreIPC(
 
   const invokeClaimed = async (
     event: IpcMainInvokeEvent,
-    rawArgs: InvokeArguments,
+    labelledArgs: InvokeArguments,
     loreLibCall: LoreCommandName,
     receivedAt: number
   ): Promise<LoreInvokeResult> => {
+    // Dropped from the args before anything else sees them, so the broadcast,
+    // the console, workers and the SDK never carry it.
+    const { operationId: claimedOperationId, ...rawArgs } = labelledArgs;
     // One per command, minted here: a renderer-supplied one is stripped.
     const correlationId = randomUUID();
     const commandId = rawArgs.commandId;
     const timeline = observability?.timeline;
     const handles = observability?.handles;
-    const startTimeline = (lane: Lane, repositoryRoot: string | undefined) =>
-      observe(() =>
-        timeline?.start(commandId, {
+    const operations = observability?.operations;
+    // The renderer's operation key links the command; only the id main minted
+    // for it is recorded.
+    let operationKey: string | undefined;
+    let operationId: string | undefined;
+    observe(() => {
+      if (
+        typeof claimedOperationId === "string" &&
+        OPAQUE_ID.test(claimedOperationId) &&
+        operations?.owns(event.sender.id, claimedOperationId)
+      ) {
+        operationId = operations.recordIdFor(
+          event.sender.id,
+          claimedOperationId
+        );
+        if (operationId !== undefined) operationKey = claimedOperationId;
+      }
+    });
+    const startTimeline = (lane: Lane, repositoryRoot: string | undefined) => {
+      let recordId: string | undefined;
+      observe(() => {
+        recordId = timeline?.start(commandId, {
           command: loreLibCall,
           lane,
           correlationId,
@@ -212,8 +237,17 @@ export function initLoreIPC(
           receivedAt,
           enqueuedAt: rawArgs.enqueuedAt,
           requestedAt: rawArgs.requestedAt,
-        })
-      );
+          operationId,
+          senderId: event.sender.id,
+        });
+      });
+      // The minted id, never the renderer's commandId, goes into the record.
+      if (operationKey !== undefined && recordId !== undefined) {
+        const key = operationKey;
+        const linked = recordId;
+        observe(() => operations?.addCommand(event.sender.id, key, linked));
+      }
+    };
 
     // Confine repository and paths to main's roots before dispatch.
     let args: InvokeArguments;

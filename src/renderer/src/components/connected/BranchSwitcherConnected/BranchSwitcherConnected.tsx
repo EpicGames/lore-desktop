@@ -15,6 +15,8 @@ import {
 } from "@epicgames/eds-react";
 import { BranchFilterChipsConnected } from "@renderer/components/connected/BranchFilterChipsConnected";
 import { Popover } from "@renderer/components/Popover";
+import { openOperation } from "@renderer/observability/operation";
+import { toOperationRef } from "@renderer/observability/operationRefs";
 import { loreBranchSwitch } from "@renderer/state/actions/loreBranchSwitch";
 import { useAppDispatch, useAppSelector } from "@renderer/state/hooks";
 import {
@@ -39,6 +41,7 @@ import {
   lastLoadedRepositoryRepositoryPathSelector,
 } from "@renderer/state/selectors/lastLoadedRepositorySelector";
 import { spacing } from "@renderer/theme/spacing";
+import { isCancellation } from "@renderer/utils/awaitLoreInvoke";
 import { FIELD_LIMITS } from "@renderer/utils/fieldLimits";
 import { isDefaultBranch } from "@renderer/utils/sortBranchList";
 import { debounce } from "radash";
@@ -261,6 +264,7 @@ export const BranchSwitcherConnected = () => {
   const onBranchClick = useCallback(
     async (branch: LoreBranchListEntryEventData) => {
       if (repositoryId && repositoryPath) {
+        const operation = openOperation("switchBranch", "user");
         try {
           handlePopoverToggle(false);
           await dispatch(
@@ -269,9 +273,12 @@ export const BranchSwitcherConnected = () => {
               repositoryPath,
               branch: branch.name,
               showProgress: true,
+              operation: toOperationRef(operation),
             })
           ).unwrap();
+          operation.settle("ok");
         } catch (error) {
+          operation.settle(isCancellation(error) ? "cancelled" : "error");
           console.error((error as Error).message ?? String(error));
         }
       }

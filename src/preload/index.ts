@@ -19,6 +19,7 @@ import type {
   OpenFileResult,
   OpenViewFileResult,
   RepositoryActionResult,
+  RepositoryMetaChange,
 } from "@shared/fs";
 import type {
   InProgressCommand,
@@ -31,6 +32,7 @@ import type {
   ObservabilityConsentChoice,
   ObservabilityConsentSetResult,
   ObservabilityConsentState,
+  ObservabilityOperationOpenRequest,
   ObservabilityRecordPayload,
 } from "@shared/observability";
 import type {
@@ -95,7 +97,11 @@ export interface Api {
   onRepositoryFsOverflow(
     cb: (event: IpcRendererEvent, folder: string) => void
   ): IpcUnsubscribe;
-  onRepositoryMetaChange(cb: (event: IpcRendererEvent) => void): IpcUnsubscribe;
+  // Null when main replays a change it held back during Desktop's own Lore
+  // activity: the kinds of that change were not kept.
+  onRepositoryMetaChange(
+    cb: (change: RepositoryMetaChange | null) => void
+  ): IpcUnsubscribe;
   onRepositoryMetadataMissing(
     cb: (event: IpcRendererEvent) => void
   ): IpcUnsubscribe;
@@ -117,6 +123,9 @@ export interface Api {
 
   // Fire-and-forget (ipcRenderer.send): recording must never block the UI.
   recordObservability(payload: ObservabilityRecordPayload): void;
+  openObservabilityOperation(
+    request: ObservabilityOperationOpenRequest
+  ): Promise<boolean>;
   getObservabilityCapabilities(): Promise<ObservabilityCapabilities>;
   getObservabilityConsent(): Promise<ObservabilityConsentState>;
   setObservabilityConsent(
@@ -315,9 +324,13 @@ const api: Api = {
       ipcRenderer.removeListener(ipcEvent.REPOSITORY_FS_OVERFLOW, cb);
   },
   onRepositoryMetaChange: (cb) => {
-    ipcRenderer.on(ipcEvent.REPOSITORY_META_CHANGE, cb);
+    const listener = (
+      _event: IpcRendererEvent,
+      change: RepositoryMetaChange | null
+    ) => cb(change);
+    ipcRenderer.on(ipcEvent.REPOSITORY_META_CHANGE, listener);
     return () =>
-      ipcRenderer.removeListener(ipcEvent.REPOSITORY_META_CHANGE, cb);
+      ipcRenderer.removeListener(ipcEvent.REPOSITORY_META_CHANGE, listener);
   },
   onRepositoryMetadataMissing: (cb) => {
     ipcRenderer.on(ipcEvent.REPOSITORY_METADATA_MISSING, cb);
@@ -347,6 +360,8 @@ const api: Api = {
   // Observability
   recordObservability: (payload) =>
     ipcRenderer.send(ipcEvent.OBSERVABILITY_RECORD, payload),
+  openObservabilityOperation: (request) =>
+    ipcRenderer.invoke(ipcEvent.OBSERVABILITY_OPERATION_OPEN, request),
   getObservabilityCapabilities: () =>
     ipcRenderer.invoke(ipcEvent.OBSERVABILITY_CAPABILITIES),
   getObservabilityConsent: () =>

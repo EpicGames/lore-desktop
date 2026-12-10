@@ -30,7 +30,10 @@ import {
   confirmationDialog,
   ConfirmationDialogResponse,
 } from "@renderer/state/actions/confirmationDialog";
-import { loreLoadRepository } from "@renderer/state/actions/loreLoadRepository";
+import {
+  loreLoadRepository,
+  openRepositoryOperation,
+} from "@renderer/state/actions/loreLoadRepository";
 import { loreRefreshLocalRepositories } from "@renderer/state/actions/loreRefreshLocalRepositories";
 import {
   useAppDispatch,
@@ -223,6 +226,7 @@ export function RepositoriesLocalActionsConnected({
             path: repo.repositoryPath,
             authToken: token,
             forceCheckAuth: true,
+            operation: openRepositoryOperation("user"),
           })
         ).unwrap();
         dispatch(
@@ -292,6 +296,7 @@ export function RepositoriesLocalActionsConnected({
             forceCheckAuth: true,
             showProgress: true,
             activate: false,
+            operation: openRepositoryOperation("user", false),
           })
         ).unwrap();
         // The load canonicalizes the dialog path (symlinks, casing) before

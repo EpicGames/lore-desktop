@@ -292,6 +292,9 @@ function createWindow(settings: AppSettings = {}): BrowserWindow {
       }
       mainWindow?.show();
       browserWindowShown = true;
+      // A window recreated on activate shows again; the recorder keeps only
+      // the first mark, so startup is measured to the first window.
+      observabilityHooks?.markWindowShown();
     }
   });
 
@@ -602,6 +605,7 @@ app
       }).confirm,
     });
     observabilityHooks = observability;
+    observability.markAppReady();
 
     ipcMain.handle(ipcEvent.LOAD_RUNTIME_SETTINGS, () => {
       return {

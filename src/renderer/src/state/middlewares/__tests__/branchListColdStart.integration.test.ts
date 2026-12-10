@@ -158,12 +158,14 @@ describe("branch list cold start (wired)", () => {
       force: true,
       background: true,
       location: "local",
+      operation: expect.any(String),
     });
     expect(loreBranchList).toHaveBeenCalledWith({
       repositoryId: REPO_ID,
       path: REPO_PATH,
       force: false,
       location: "remote",
+      operation: expect.any(String),
       showDeferredProgress: true,
     });
   });

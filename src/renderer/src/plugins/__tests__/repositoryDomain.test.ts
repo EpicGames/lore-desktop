@@ -1523,6 +1523,7 @@ describe("repository domain — mutation commands", () => {
       repositoryId: REPO_ID,
       branch: "feat",
       showProgress: true,
+      operation: expect.any(String),
     });
   });
 

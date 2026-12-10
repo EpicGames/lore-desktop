@@ -3,7 +3,10 @@
 
 import { LoreEventTag } from "@lore-vcs/sdk/types/enums";
 import { createAsyncThunk } from "@reduxjs/toolkit";
-import { loreLoadRepository } from "@renderer/state/actions/loreLoadRepository";
+import {
+  loreLoadRepository,
+  openRepositoryOperation,
+} from "@renderer/state/actions/loreLoadRepository";
 import { loreRepositoryCreate } from "@renderer/state/actions/loreRepositoryCreate";
 import { loreRepositoryList } from "@renderer/state/actions/loreRepositoryList";
 import { selectCurrentUserOrgName } from "@renderer/state/selectors/currentUserOrgNameSelector";
@@ -241,6 +244,7 @@ export const loreRepositoryCreateAndLoad = createAsyncThunk<
         authToken,
         // No server selected → local-only repo; flag it so it's persisted.
         localOnly: !serverUrl,
+        operation: openRepositoryOperation("user"),
       })
     ).unwrap();
 

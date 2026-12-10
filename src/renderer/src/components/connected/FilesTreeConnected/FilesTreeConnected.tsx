@@ -2,6 +2,15 @@
 // SPDX-License-Identifier: MIT
 
 import { RepositoryViewModalConnected } from "@renderer/components/connected/RepositoryViewModalConnected";
+import { getActiveOperation } from "@renderer/observability/activeOperations";
+import {
+  afterPaint,
+  markAfterPaint,
+} from "@renderer/observability/markAfterPaint";
+import { markFirstUsable } from "@renderer/observability/markFirstUsable";
+import { openOperation } from "@renderer/observability/operation";
+import { toOperationRef } from "@renderer/observability/operationRefs";
+import { useFirstVisible } from "@renderer/observability/useFirstVisible";
 import { addRepositoryViewPath } from "@renderer/state/actions/addRepositoryViewPath";
 import { filesTreeListDirectory } from "@renderer/state/actions/filesTreeListDirectory";
 import { filesTreeListTrackedChildren } from "@renderer/state/actions/filesTreeListTrackedChildren";
@@ -17,12 +26,19 @@ import {
   lastLoadedRepositoryRevisionLocalSelector,
 } from "@renderer/state/selectors/lastLoadedRepositorySelector";
 import { buildFileBrowserUrl } from "@renderer/utils/urlHelpers";
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { push } from "redux-first-history";
 
 import { FilesTree } from "../../FilesTree";
 import { FilesTreeContextMenuConnected } from "../FilesTreeContextMenuConnected";
 
+import type { OperationHandle } from "@renderer/observability/operation";
 import type { FsNode } from "@shared/fs";
 
 // Lore's "no revision yet" sentinel (repoLastUpdatedMiddleware.ts has the
@@ -108,7 +124,7 @@ export const FilesTreeConnected = ({
   );
 
   const fetchTrackedChildren = useCallback(
-    (path: string, parentNodeId: number) => {
+    (path: string, parentNodeId: number, operation?: string) => {
       if (!hashId || hashId === ZERO_HASH) return;
       if (!repositoryId || !repositoryPath) return;
       const pendingKey = `${hashId}:${path}`;
@@ -123,6 +139,7 @@ export const FilesTreeConnected = ({
           revision: hashId,
           path,
           parentNodeId,
+          ...(operation ? { operation } : {}),
         })
       )
         .then((action) => {
@@ -228,6 +245,23 @@ export const FilesTreeConnected = ({
     [dispatch]
   );
 
+  // Expand marks scheduled but not yet painted; null once unmounted, so a
+  // listing that lands afterwards is settled instead of marked.
+  const pendingExpandMarksRef = useRef<Map<OperationHandle, () => void> | null>(
+    null
+  );
+  useEffect(() => {
+    const pendingMarks = new Map<OperationHandle, () => void>();
+    pendingExpandMarksRef.current = pendingMarks;
+    return () => {
+      pendingExpandMarksRef.current = null;
+      for (const [op, cancel] of pendingMarks) {
+        cancel();
+        op.settle("cancelled");
+      }
+    };
+  }, []);
+
   const onDirectoryClick = useCallback(
     (node: FsNode, willOpen: boolean) => {
       if (!willOpen) {
@@ -239,14 +273,33 @@ export const FilesTreeConnected = ({
       // A tracked-only node has no disk path to list — readDirTree would
       // just error, and applyDirectoryListing already drops a reply for a
       // path never in filesTree.list.
+      // FilesTree calls this with willOpen only for an unfetched folder, so an
+      // already-fetched expand opens no operation.
+      let operation: string | undefined;
       if (!node.isTrackedOnly) {
+        const op = openOperation("expandFolder", "user");
+        operation = toOperationRef(op);
         dispatch(
           filesTreeListDirectory({
             hashId,
             level: 0,
             path: `/${node.relativePath}`,
+            operation,
           })
-        );
+        ).then((action) => {
+          if (filesTreeListDirectory.fulfilled.match(action)) {
+            const pendingMarks = pendingExpandMarksRef.current;
+            if (!pendingMarks) {
+              op.settle("cancelled");
+              return;
+            }
+            pendingMarks.set(op, markAfterPaint(op));
+            void op.whenFirstVisible().then(() => pendingMarks.delete(op));
+            op.settleWhenVisible("ok");
+          } else {
+            op.settle("error");
+          }
+        });
       }
       // The backfill effect above covers an already-fetched node (where
       // FilesTree never calls this at all); this covers a first-time
@@ -258,7 +311,7 @@ export const FilesTreeConnected = ({
         trackedChildrenForRevision?.[node.relativePath] === undefined &&
         mightRevealExcludedContent(node.relativePath, outOfViewPaths)
       ) {
-        fetchTrackedChildren(node.relativePath, node.trackedNodeId);
+        fetchTrackedChildren(node.relativePath, node.trackedNodeId, operation);
       }
     },
     [
@@ -294,6 +347,18 @@ export const FilesTreeConnected = ({
   );
 
   const onCloseViewModal = useCallback(() => setIsViewModalOpen(false), []);
+
+  // FilesTree has no empty-repository placeholder; a listed-but-empty root is
+  // the empty state.
+  const rootListedEmpty = useAppSelector((state) =>
+    hashId ? state.filesTree.list[hashId]?.length === 0 : false
+  );
+  const isTreeReady = filesTree.length > 0 || rootListedEmpty;
+  useFirstVisible(getActiveOperation("openRepository"), isTreeReady);
+  useLayoutEffect(() => {
+    if (!isTreeReady) return;
+    return afterPaint(() => markFirstUsable("tree"));
+  }, [isTreeReady]);
 
   return (
     <>

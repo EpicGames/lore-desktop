@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { LoreEventTag } from "@lore-vcs/sdk/types/enums";
+import { openOperation } from "@renderer/observability/operation";
 
 import {
   awaitLoreInvoke,
@@ -12,6 +13,7 @@ import { subscribeToCommand } from "./loreEventDispatcher";
 
 import type { LoreEventHandler } from "./loreEventDispatcher";
 import type { LoreEvent } from "@lore-vcs/sdk/types/events";
+import type { OperationHandle } from "@renderer/observability/operation";
 import type { LoreInvokeResult } from "@shared/invoke";
 
 // awaitLoreInvoke now subscribes via the shared dispatcher's subscribeToCommand
@@ -588,6 +590,94 @@ describe("awaitLoreInvoke", () => {
       await expect(awaitLoreInvoke({ args: makeArgs() })).rejects.toThrow(
         "real"
       );
+    });
+  });
+
+  describe("operation", () => {
+    function makeOperation(id: string | undefined): OperationHandle {
+      return { id: vi.fn(() => id) } as unknown as OperationHandle;
+    }
+
+    it("invokes synchronously with operationId set to the operation's key", async () => {
+      const deferred = makeDeferred<LoreInvokeResult>();
+      mockLoreInvoke.mockReturnValue(deferred.promise);
+      window.api = {
+        ...window.api,
+        openObservabilityOperation: vi.fn().mockResolvedValue(true),
+        recordObservability: vi.fn(),
+      } as unknown as typeof window.api;
+      const operation = openOperation("sync", "user");
+
+      const promise = awaitLoreInvoke({ args: makeArgs(), operation });
+
+      expect(mockLoreInvoke).toHaveBeenCalledTimes(1);
+      expect(mockLoreInvoke.mock.calls[0][0].operationId).toBe(operation.id());
+      expect(operation.id()).toMatch(/^[0-9A-Za-z_-]{22}$/);
+      deferred.resolve({ status: 0 });
+      await expect(promise).resolves.toEqual({ status: 0 });
+    });
+
+    it("sends operationId when the operation has an id", async () => {
+      mockLoreInvoke.mockResolvedValue({ status: 0 });
+
+      await awaitLoreInvoke({
+        args: makeArgs(),
+        operation: makeOperation("op-1"),
+      });
+
+      expect(mockLoreInvoke.mock.calls[0][0].operationId).toBe("op-1");
+    });
+
+    it("omits operationId when the operation has no id", async () => {
+      mockLoreInvoke.mockResolvedValue({ status: 0 });
+
+      await awaitLoreInvoke({
+        args: makeArgs(),
+        operation: makeOperation(undefined),
+      });
+
+      expect(mockLoreInvoke.mock.calls[0][0]).not.toHaveProperty("operationId");
+    });
+
+    it("omits operationId without an operation, invoking synchronously", async () => {
+      mockLoreInvoke.mockResolvedValue({ status: 0 });
+
+      const promise = awaitLoreInvoke({ args: makeArgs() });
+
+      expect(mockLoreInvoke).toHaveBeenCalledTimes(1);
+      expect(mockLoreInvoke.mock.calls[0][0]).not.toHaveProperty("operationId");
+      await promise;
+    });
+
+    it("does not invoke with an operation when already aborted", async () => {
+      const controller = new AbortController();
+      controller.abort();
+
+      const promise = awaitLoreInvoke({
+        args: makeArgs(),
+        operation: makeOperation("op-1"),
+        signal: controller.signal,
+      });
+
+      await expect(promise).rejects.toMatchObject({ name: "AbortError" });
+      expect(mockLoreInvoke).not.toHaveBeenCalled();
+    });
+
+    it("reports the commandId to queueRun before invoking", async () => {
+      const order: string[] = [];
+      const reportCommandId = vi.fn(() => order.push("report"));
+      mockLoreInvoke.mockImplementation(async () => {
+        order.push("invoke");
+        return { status: 0 };
+      });
+
+      await awaitLoreInvoke({
+        args: makeArgs("cmd-q"),
+        queueRun: { reportCommandId },
+      });
+
+      expect(reportCommandId).toHaveBeenCalledWith("cmd-q");
+      expect(order).toEqual(["report", "invoke"]);
     });
   });
 });

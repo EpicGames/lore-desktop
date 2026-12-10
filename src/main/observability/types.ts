@@ -1,6 +1,15 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
+import type {
+  IpcStepChannel,
+  MetaChangeKind,
+  OperationKind,
+  OperationOutcome,
+  OperationTrigger,
+  StepName,
+} from "@shared/observabilityOperations";
+
 export const OBSERVABILITY_SCHEMA_VERSION = 1;
 
 export type Lane =
@@ -71,7 +80,7 @@ export interface CommandRecord {
   timestamp: string;
   commandId: string;
   correlationId: string;
-  operationId: null;
+  operationId: string | null;
   command: string;
   lane: Lane;
   marks: CommandMarks;
@@ -112,6 +121,7 @@ export interface RevisionHistoryBurstRecord {
   branches: BranchesBucket;
   errors: number;
   cancelled: number;
+  operationId?: string;
 }
 
 export interface JournalDropRecord {
@@ -121,10 +131,92 @@ export interface JournalDropRecord {
   dropped: number;
 }
 
+export type OperationStep =
+  | { type: "step"; name: StepName; durationMs: number; startOffsetMs: number }
+  | {
+      type: "ipc";
+      channel: IpcStepChannel;
+      durationMs: number;
+      startOffsetMs: number;
+      ok: boolean;
+    };
+
+export interface OperationRecord {
+  kind: "operation";
+  schemaVersion: 1;
+  timestamp: string;
+  operationId: string;
+  operationKind: OperationKind;
+  trigger: OperationTrigger;
+  // Epoch ms in main's clock.
+  marks: { start: number; firstVisible?: number; settled?: number };
+  firstVisibleFallback?: boolean;
+  outcome: OperationOutcome;
+  // Command ids only; ids not shaped like random ids become "non-opaque".
+  commands: {
+    started: string[];
+    joined: string[];
+    cached: number;
+    // Ids past the per-list cap, counted rather than listed.
+    droppedCommands?: number;
+  };
+  steps: OperationStep[];
+  droppedSteps?: number;
+  cause?: string;
+  supersededBy?: string;
+  metaKinds?: MetaChangeKind[];
+  files: FilesBucket;
+  revisions: RevisionsBucket;
+  branches: BranchesBucket;
+  viewScope: ViewScope;
+  sharedStore: SharedStoreUse;
+  // Absent means not measured, never zero.
+  overlaps?: { stalls?: number; longTasks?: number };
+}
+
+export interface StartupRecord {
+  kind: "startup";
+  schemaVersion: 1;
+  timestamp: string;
+  marks: {
+    processStart: number;
+    appReady?: number;
+    windowShown?: number;
+    firstUsable?: number;
+  };
+  firstUsableScreen?: "tree" | "repositoryList";
+}
+
+export interface StateSaveSummaryRecord {
+  kind: "stateSaveSummary";
+  schemaVersion: 1;
+  timestamp: string;
+  count: number;
+  // Absent when there were no samples.
+  sendMs?: PhaseStats;
+  stringifyMs?: PhaseStats;
+  writeMs?: PhaseStats;
+  sizeBucket: "<100KB" | "100KB-1MB" | "1MB-10MB" | ">10MB" | "unknown";
+  reason: "quit" | "cap";
+}
+
+export interface MetaChangeCountsRecord {
+  kind: "metaChangeCounts";
+  schemaVersion: 1;
+  timestamp: string;
+  droppedOwnWrite: number;
+  droppedInFlight: number;
+  received: number;
+}
+
 export type ObservabilityRecord =
   | CommandRecord
   | RevisionHistoryBurstRecord
-  | JournalDropRecord;
+  | JournalDropRecord
+  | OperationRecord
+  | StartupRecord
+  | StateSaveSummaryRecord
+  | MetaChangeCountsRecord;
 
 export interface JournalSink {
   append(entry: object): void;

@@ -7,7 +7,10 @@ import {
   HouseFilledIcon,
   themeVars,
 } from "@epicgames/eds-react";
-import { loreLoadRepository } from "@renderer/state/actions/loreLoadRepository";
+import {
+  loreLoadRepository,
+  openRepositoryOperation,
+} from "@renderer/state/actions/loreLoadRepository";
 import { useAppDispatch, useAppSelector } from "@renderer/state/hooks";
 import {
   repositoryNameSelector,
@@ -64,7 +67,12 @@ export const RepositoryBreadcrumbConnected = () => {
 
   const handleRepoClick = useCallback(() => {
     if (!repositoryPath) return;
-    dispatch(loreLoadRepository({ path: repositoryPath }));
+    dispatch(
+      loreLoadRepository({
+        path: repositoryPath,
+        operation: openRepositoryOperation("user"),
+      })
+    );
   }, [dispatch, repositoryPath]);
 
   return (

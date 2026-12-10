@@ -4,11 +4,19 @@
 import { Text, themeVars } from "@epicgames/eds-react";
 import { BranchListItem } from "@renderer/components/BranchListItem";
 import { BRANCH_GRID_COLUMNS } from "@renderer/components/BranchListItem/branchGridColumns";
+import { openOperation } from "@renderer/observability/operation";
+import { toOperationRef } from "@renderer/observability/operationRefs";
+import {
+  RowCommitContext,
+  RowCommitItem,
+} from "@renderer/observability/RowCommitItem";
+import { useFirstVisible } from "@renderer/observability/useFirstVisible";
 import { loreBranchListArchived } from "@renderer/state/actions/loreBranchListArchived";
 import { loreBranchRestore } from "@renderer/state/actions/loreBranchRestore";
 import { loreBranchSwitch } from "@renderer/state/actions/loreBranchSwitch";
 import { useAppDispatch, useAppSelector } from "@renderer/state/hooks";
 import {
+  branchListRefreshOutcome,
   dispatchBranchListRefresh,
   branchListRefreshRule,
 } from "@renderer/state/middlewares/branchListRefreshRules";
@@ -25,12 +33,14 @@ import {
   lastLoadedRepositoryRepositoryPathSelector,
 } from "@renderer/state/selectors/lastLoadedRepositorySelector";
 import { spacing } from "@renderer/theme/spacing";
+import { isCancellation } from "@renderer/utils/awaitLoreInvoke";
 import { isDefaultBranch } from "@renderer/utils/sortBranchList";
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Virtualizer } from "virtua";
 
 import type { LoreBranchListEntryEventData } from "@lore-vcs/sdk/types/events";
+import type { OperationHandle } from "@renderer/observability/operation";
 import type { CssProps } from "@renderer/theme/styles";
 import type { RefObject } from "react";
 
@@ -126,14 +136,45 @@ export const BranchesListConnected = ({
 
   const margin = marginRef?.current?.getBoundingClientRect().height ?? 0;
 
+  const [listOperation, setListOperation] = useState<OperationHandle>();
+  const [landedOperation, setLandedOperation] = useState<OperationHandle>();
+  const [rowsRenderedFor, setRowsRenderedFor] = useState<OperationHandle>();
+  // Rows mounted before the result landed show stale data; the new callback
+  // identity makes every mounted row report again once it has.
+  const onRowCommit = useMemo(
+    () =>
+      landedOperation ? () => setRowsRenderedFor(landedOperation) : undefined,
+    [landedOperation]
+  );
+  const resultLanded = !!listOperation && landedOperation === listOperation;
+  useFirstVisible(
+    listOperation,
+    resultLanded && (rowsRenderedFor === listOperation || branches.length === 0)
+  );
+
   useEffect(() => {
     if (!repositoryId || !repositoryPath) return;
 
-    dispatchBranchListRefresh(
-      dispatch,
-      { id: repositoryId, repositoryPath },
-      branchListRefreshRule("view"),
-      { showProgress: true }
+    const operation = openOperation("branchesList", "user");
+    setListOperation(operation);
+    void Promise.resolve(
+      dispatchBranchListRefresh(
+        dispatch,
+        { id: repositoryId, repositoryPath },
+        branchListRefreshRule("view"),
+        { showProgress: true, operation: toOperationRef(operation) }
+      )
+    ).then(
+      (finals) => {
+        const outcome = branchListRefreshOutcome(finals);
+        if (outcome !== "ok") {
+          operation.settle(outcome);
+          return;
+        }
+        setLandedOperation(operation);
+        operation.settleWhenVisible("ok");
+      },
+      () => operation.settle("error")
     );
   }, [dispatch, repositoryId, repositoryPath]);
 
@@ -163,6 +204,7 @@ export const BranchesListConnected = ({
         return;
       }
 
+      const operation = openOperation("switchBranch", "user");
       try {
         await dispatch(
           loreBranchSwitch({
@@ -170,9 +212,12 @@ export const BranchesListConnected = ({
             repositoryPath,
             branch: branchName,
             showProgress: true,
+            operation: toOperationRef(operation),
           })
         ).unwrap();
+        operation.settle("ok");
       } catch (error) {
+        operation.settle(isCancellation(error) ? "cancelled" : "error");
         console.error((error as Error).message ?? String(error));
       }
     },
@@ -214,42 +259,45 @@ export const BranchesListConnected = ({
       </div>
       <div css={branchesListGridStyle}>
         <div css={branchContentWrapperStyle}>
-          <Virtualizer
-            scrollRef={scrollRef}
-            startMargin={margin}
-            itemSize={BRANCHES_LIST_ROW_SIZE}
-          >
-            {branches.map((branch, index) => {
-              const isFirst = index === 0;
-              const isLast = index === branches.length - 1;
-              const isSelected = branch.id === currentBranch?.id;
-              const hasStagedFiles =
-                isSelected && !!currentBranchHasStagedFiles;
-              const isDefault = isDefaultBranch(
-                branch,
-                defaultBranchId,
-                defaultBranchName
-              );
+          <RowCommitContext.Provider value={onRowCommit}>
+            <Virtualizer
+              scrollRef={scrollRef}
+              startMargin={margin}
+              itemSize={BRANCHES_LIST_ROW_SIZE}
+              item={RowCommitItem}
+            >
+              {branches.map((branch, index) => {
+                const isFirst = index === 0;
+                const isLast = index === branches.length - 1;
+                const isSelected = branch.id === currentBranch?.id;
+                const hasStagedFiles =
+                  isSelected && !!currentBranchHasStagedFiles;
+                const isDefault = isDefaultBranch(
+                  branch,
+                  defaultBranchId,
+                  defaultBranchName
+                );
 
-              return (
-                <BranchListItem
-                  key={`branch-${branch.id}`}
-                  isFirst={isFirst}
-                  isLast={isLast}
-                  isCurrent={isSelected}
-                  isDefault={isDefault}
-                  branch={branch}
-                  hasStagedFiles={hasStagedFiles}
-                  isSwitchingBranch={isSwitchingBranch}
-                  isArchiving={!!archiving?.[branch.name]}
-                  isLocalOnly={isLocalOnly}
-                  localIdentity={localIdentity}
-                  onItemDoubleClick={handleBranchDoubleClick}
-                  onRestore={handleRestore}
-                />
-              );
-            })}
-          </Virtualizer>
+                return (
+                  <BranchListItem
+                    key={`branch-${branch.id}`}
+                    isFirst={isFirst}
+                    isLast={isLast}
+                    isCurrent={isSelected}
+                    isDefault={isDefault}
+                    branch={branch}
+                    hasStagedFiles={hasStagedFiles}
+                    isSwitchingBranch={isSwitchingBranch}
+                    isArchiving={!!archiving?.[branch.name]}
+                    isLocalOnly={isLocalOnly}
+                    localIdentity={localIdentity}
+                    onItemDoubleClick={handleBranchDoubleClick}
+                    onRestore={handleRestore}
+                  />
+                );
+              })}
+            </Virtualizer>
+          </RowCommitContext.Provider>
         </div>
       </div>
     </div>

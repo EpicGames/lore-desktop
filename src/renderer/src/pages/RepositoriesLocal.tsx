@@ -8,6 +8,8 @@ import {
   type FilterType,
 } from "@renderer/components/RepositoriesSidebar";
 import { CenteredContentLayout } from "@renderer/layouts/CenteredContentLayout";
+import { afterPaint } from "@renderer/observability/markAfterPaint";
+import { markFirstUsable } from "@renderer/observability/markFirstUsable";
 import { useAppDispatch, useAppSelector } from "@renderer/state/hooks";
 import { selectCurrentUserOrgName } from "@renderer/state/selectors/currentUserOrgNameSelector";
 import { selectInFlightClones } from "@renderer/state/selectors/inFlightClonesSelector";
@@ -16,7 +18,7 @@ import { type InFlightClone } from "@renderer/state/slices/cloneSlice";
 import { type SliceRepository } from "@renderer/state/slices/repositoriesSlice";
 import { hashRepositoryPath } from "@renderer/utils/hashRepositoryPath";
 import config from "@shared/config";
-import { useCallback, useEffect, useMemo } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { useParams, useSearchParams } from "react-router-dom";
 import { push } from "redux-first-history";
@@ -52,6 +54,12 @@ const toCloningRepo = (clone: InFlightClone): SliceRepository => ({
 export function RepositoriesLocal() {
   const { t } = useTranslation();
   const dispatch = useAppDispatch();
+
+  // The startup record has no fallback flag, so a hidden window still marks.
+  useLayoutEffect(
+    () => afterPaint(() => markFirstUsable("repositoryList")),
+    []
+  );
 
   const { orgName: orgParam } = useParams<{ orgName?: string }>();
   const [searchParams, setSearchParams] = useSearchParams();

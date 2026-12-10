@@ -8,10 +8,35 @@ import { MAX_PENDING_PATHS, REPOSITORY_WATCH_DEBOUNCE_MS } from "@shared/fs";
 import log from "electron-log";
 import { debounce } from "radash";
 
-import type { FsChangeSet } from "@shared/fs";
+import { VIEW_FILE_NAME } from "./readActiveViewRules";
+
+import type {
+  FsChangeSet,
+  MetaChangeKind,
+  RepositoryMetaChange,
+} from "@shared/fs";
 import type { FSWatcher } from "fs";
 
 type EntryInfo = { mtimeMs: number; size: number; isDir: boolean };
+
+const META_KIND_BY_NAME: Readonly<Record<string, MetaChangeKind>> =
+  Object.assign(Object.create(null), {
+    "config.toml": "config",
+    lock: "lock",
+    [VIEW_FILE_NAME]: "view",
+    id: "identity",
+    instance: "identity",
+  });
+
+// Takes a name relative to the metadata folder. Only the kind leaves this
+// function: the name must never reach IPC, a record or a log.
+export function classifyMetaEntry(relativeName: string): MetaChangeKind {
+  const first = relativeName.split(/[\\/]/, 1)[0];
+  const known = META_KIND_BY_NAME[first];
+  if (known) return known;
+  if (first.endsWith(".lock")) return "lock";
+  return "other";
+}
 
 const EXTRA_CREATED_TIME_WINDOW = 1500;
 const DEBOUNCE_CHANGES_MS = REPOSITORY_WATCH_DEBOUNCE_MS;
@@ -131,7 +156,9 @@ export function watchRepo(
   onChanges: (changes: FsChangeSet) => void,
   // Fired (debounced) when an excluded metadata dir (.lore/.urc) changes, e.g.
   // a CLI commit on the same repo. No file list — it's a repo-wide signal.
-  onMetaChange: ((firstEventAt: number) => void) | undefined,
+  onMetaChange:
+    | ((firstEventAt: number, change: RepositoryMetaChange) => void)
+    | undefined,
   // Fired instead of onChanges for a burst above MAX_PENDING_PATHS, with the
   // deepest folder holding every changed path. Its contents need a rescan.
   onOverflow: (folder: string) => void
@@ -158,6 +185,10 @@ export function watchRepo(
 
   const isStaticExcluded = (p: string) =>
     staticExcluded.some((dir) => hasPathPrefix(p, dir));
+  const staticExcludedRelative = (p: string) => {
+    const dir = staticExcluded.find((d) => hasPathPrefix(p, d));
+    return dir === undefined ? "" : p.slice(dir.length + 1);
+  };
   const isDynamicExcluded = (p: string) => {
     if (dynamicExcluded.size === 0) return false;
     for (let cur = p; cur.length > repoAbs.length; cur = dirname(cur)) {
@@ -313,11 +344,14 @@ export function watchRepo(
   };
 
   const metaChanges = createMetaChangeLog();
+  const pendingMetaKinds = new Set<MetaChangeKind>();
   const debouncedMetaFlush = onMetaChange
     ? debounce({ delay: DEBOUNCE_CHANGES_MS }, () => {
         const firstEventAt = metaChanges.firstEventAt() ?? Date.now();
         log.info(metaChanges.drain());
-        onMetaChange(firstEventAt);
+        const kinds = [...pendingMetaKinds].sort();
+        pendingMetaKinds.clear();
+        onMetaChange(firstEventAt, { kinds });
       })
     : undefined;
 
@@ -342,6 +376,7 @@ export function watchRepo(
       // Metadata dir: repo-wide signal (e.g. CLI commit).
       if (debouncedMetaFlush) {
         metaChanges.add(fileName);
+        pendingMetaKinds.add(classifyMetaEntry(staticExcludedRelative(full)));
         debouncedMetaFlush();
       }
       return;

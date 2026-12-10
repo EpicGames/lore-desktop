@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 import { createAsyncThunk } from "@reduxjs/toolkit";
+import { replaceActiveOperation } from "@renderer/observability/activeOperations";
+import { fromOperationRef } from "@renderer/observability/operationRefs";
 import { awaitLoreInvoke } from "@renderer/utils/awaitLoreInvoke";
 import {
   cancelReads,
@@ -31,6 +33,8 @@ interface BranchSwitchRequest {
   showProgress?: boolean;
   // See ProgressRowRequest.
   showDeferredProgress?: boolean;
+  // From toOperationRef; whoever opened the operation settles it.
+  operation?: string;
 }
 
 export const loreBranchSwitch = createAsyncThunk<
@@ -47,9 +51,19 @@ export const loreBranchSwitch = createAsyncThunk<
       repositoryId,
       showProgress,
       showDeferredProgress,
+      operation: operationRef,
     },
     { dispatch, getState, requestId }
   ) => {
+    const operation = fromOperationRef(operationRef);
+    // Only a switch of its own competes for the slot: a sync's nested switch
+    // carries the sync's handle.
+    if (operation?.kind === "switchBranch") {
+      replaceActiveOperation("switchBranch", operation)?.supersededBy(
+        operation
+      );
+    }
+
     // Switching branches supersedes this repository's in-flight revision
     // reads — they'd keep streaming the old branch's history into a bucket the
     // user is leaving while holding queue keys the new branch's reads need.
@@ -77,6 +91,7 @@ export const loreBranchSwitch = createAsyncThunk<
 
     await awaitLoreInvoke<LoreBranchSwitchArgs>({
       onEvent,
+      operation,
       // Resolve on COMPLETE, not BRANCH_SWITCH_END: the SDK keeps
       // synchronizing state after BRANCH_SWITCH_END, and fulfilling early let
       // a concurrent status read (dispatched off this thunk's .fulfilled, see

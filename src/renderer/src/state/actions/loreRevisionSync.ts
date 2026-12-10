@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { createAsyncThunk } from "@reduxjs/toolkit";
+import { fromOperationRef } from "@renderer/observability/operationRefs";
 import { awaitLoreInvoke } from "@renderer/utils/awaitLoreInvoke";
 import { createSyncProgressReporter } from "@renderer/utils/syncProgress";
 import { ulid } from "ulid";
@@ -34,6 +35,8 @@ type LoreRevisionSyncRequest = Omit<LoreRevisionSyncArgs, "view"> & {
   // (zero rules) — the two are not the same. Main turns these into `view`
   // via writeViewFile and strips any renderer-supplied `view` regardless.
   viewRules?: readonly string[];
+  // From toOperationRef; whoever opened the operation settles it.
+  operation?: string;
 };
 
 export const loreRevisionSync = createAsyncThunk<
@@ -52,6 +55,7 @@ export const loreRevisionSync = createAsyncThunk<
       reset,
       viewRules,
       showProgress,
+      operation,
     },
     { dispatch, getState, requestId }
   ) => {
@@ -76,6 +80,7 @@ export const loreRevisionSync = createAsyncThunk<
           branch: switchBranchName,
           force: true,
           showProgress: true,
+          operation,
         })
       ).unwrap();
     }
@@ -94,6 +99,7 @@ export const loreRevisionSync = createAsyncThunk<
             dispatch(setBackgroundProcessProgress({ id: requestId, progress }))
           )
         : undefined,
+      operation: fromOperationRef(operation),
       args: {
         commandId: ulid(),
         loreLibCall: "revisionSync",

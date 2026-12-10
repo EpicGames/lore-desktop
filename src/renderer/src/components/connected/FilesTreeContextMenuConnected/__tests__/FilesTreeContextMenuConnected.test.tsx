@@ -130,6 +130,7 @@ vi.mock("@renderer/state/actions/loreFileUnstage", () => ({
 
 vi.mock("@renderer/state/actions/loreLoadRepository", () => ({
   loreLoadRepository: vi.fn((arg) => ({ type: "lore/loadRepository", arg })),
+  openRepositoryOperation: () => "op-test",
 }));
 
 const makeStatusFile = (path: string, over: Record<string, unknown> = {}) =>

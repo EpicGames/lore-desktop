@@ -1,6 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
+import { replaceActiveOperation } from "@renderer/observability/activeOperations";
+import { openOperation } from "@renderer/observability/operation";
+import { toOperationRef } from "@renderer/observability/operationRefs";
 import { findFirstStatusFilePath } from "@renderer/utils/findFirstStatusFilePath";
 import { isSupportedImage } from "@renderer/utils/isSupportedImage";
 import {
@@ -45,8 +48,24 @@ import {
 
 import type { AppDispatch, RootState } from "../store";
 import type { Middleware, MiddlewareAPI } from "@reduxjs/toolkit";
+import type { OperationHandle } from "@renderer/observability/operation";
 
 const lastFileBrowserPathByBranch: Record<string, string> = Object.create(null);
+
+interface FileSelection {
+  key: string;
+  op: OperationHandle;
+  // Set once the load outcome is reported; later supersession of the
+  // navigation no longer cuts the work short.
+  settling: boolean;
+}
+
+// Aborted loads are supersession, handled where the next navigation opens.
+const isFailedLoad = (result: unknown): boolean =>
+  typeof result === "object" &&
+  result !== null &&
+  "error" in result &&
+  !(result as { meta?: { aborted?: boolean } }).meta?.aborted;
 
 // Dispatches tree fetches based on the current URL to compose the required tree of folders and files
 export const filesTreeMiddleware: Middleware = (
@@ -86,6 +105,39 @@ export const filesTreeMiddleware: Middleware = (
   // superseded run must bail after each await or it would keep dispatching
   // loads for a file the user already left.
   let fileNavGeneration = 0;
+
+  // The file the latest navigation selected. A re-navigation to the same file
+  // (sync or status-read `replace`) keeps its operation instead of opening a
+  // user selection nobody made.
+  let lastSelection: FileSelection | undefined;
+  const selectFile = (
+    previous: FileSelection | undefined,
+    key: string
+  ): FileSelection => {
+    if (previous?.key === key) {
+      lastSelection = previous;
+      return previous;
+    }
+    const op = openOperation("selectFile", "user");
+    replaceActiveOperation("selectFile", op)?.supersededBy(op);
+    lastSelection = { key, op, settling: false };
+    return lastSelection;
+  };
+  const settleSelection = (
+    selection: FileSelection,
+    outcome: "ok" | "error"
+  ): void => {
+    selection.settling = true;
+    if (outcome === "ok") selection.op.settleWhenVisible("ok");
+    else selection.op.settle("error");
+  };
+  // A later navigation that selected no file cut this one short.
+  const releaseSelection = (selection: FileSelection | undefined): void => {
+    if (!selection || selection === lastSelection || selection.settling) {
+      return;
+    }
+    selection.op.settle("cancelled");
+  };
 
   // isReloading covers watcher-dispatched reloads, which bypass
   // inFlightContentPaths.
@@ -269,6 +321,11 @@ export const filesTreeMiddleware: Middleware = (
       for (const load of pendingFileLoads) load.abort();
       pendingFileLoads.clear();
       const generation = ++fileNavGeneration;
+      // Superseded by selectFile below when this navigation selects a file.
+      const previousSelection = lastSelection;
+      lastSelection = undefined;
+      let selection: FileSelection | undefined;
+      let operation: string | undefined;
 
       const location = storeApi.getState().router.location;
       if (location && location.pathname !== config.paths.frontend.notFound) {
@@ -345,21 +402,32 @@ export const filesTreeMiddleware: Middleware = (
               // branchSwitchMiddleware pushes the new URL after isSwitchingBranch is cleared,
               // triggering a fresh LOCATION_CHANGE where this block runs normally.
               if (!storeApi.getState().branches.isSwitchingBranch) {
+                const currentSelection = selectFile(
+                  previousSelection,
+                  `${repository.id}\u0000/${path}`
+                );
+                selection = currentSelection;
+                operation = currentSelection.op.isDone()
+                  ? undefined
+                  : toOperationRef(currentSelection.op);
                 const loadFileCommonArgs = {
                   hashId,
                   repositoryPath: repository.repositoryPath,
+                  ...(operation ? { operation } : {}),
                 };
 
                 if (statusFile?.flagConflict) {
                   const mainKey = `/${path}`;
                   const mainEntry = state.filesTree.files[hashId]?.[mainKey];
                   let isBinary = false;
+                  let loadedContent = false;
                   if (mainEntry && isCached(state, hashId, mainKey)) {
                     isBinary = mainEntry.file.isBinary;
                     storeApi.dispatch(
                       filesTreeFileOpenedFromCache({ path: mainKey })
                     );
                   } else {
+                    loadedContent = true;
                     try {
                       // Load main file first to determine binary status
                       // May not exist on disk if the remote side deleted it (delete conflict)
@@ -378,7 +446,10 @@ export const filesTreeMiddleware: Middleware = (
                     }
                     // Superseded (incl. aborted) — don't load variants for a
                     // file the user already switched away from.
-                    if (generation !== fileNavGeneration) return;
+                    if (generation !== fileNavGeneration) {
+                      releaseSelection(currentSelection);
+                      return;
+                    }
                   }
 
                   const isImage = isSupportedImage(path);
@@ -446,8 +517,12 @@ export const filesTreeMiddleware: Middleware = (
                     }
 
                     if (fileLoads.length > 0) {
+                      loadedContent = true;
                       await Promise.all(fileLoads);
-                      if (generation !== fileNavGeneration) return;
+                      if (generation !== fileNavGeneration) {
+                        releaseSelection(currentSelection);
+                        return;
+                      }
                     }
 
                     // Back up the original conflict content for text conflict resolution
@@ -458,7 +533,10 @@ export const filesTreeMiddleware: Middleware = (
                           filePath: path,
                         })
                       );
-                      if (generation !== fileNavGeneration) return;
+                      if (generation !== fileNavGeneration) {
+                        releaseSelection(currentSelection);
+                        return;
+                      }
 
                       // Apply a pending whole-file resolution (e.g. bulk "resolve
                       // all with…") now that content is loaded, so the result panel
@@ -534,12 +612,19 @@ export const filesTreeMiddleware: Middleware = (
                       );
                     }
                   }
+
+                  // A missing main file is expected here (delete conflict),
+                  // so the conflict flow has no failure outcome.
+                  if (!loadedContent) currentSelection.op.cached();
+                  settleSelection(currentSelection, "ok");
                 } else if (isCached(state, hashId, `/${path}`)) {
                   storeApi.dispatch(
                     filesTreeFileOpenedFromCache({ path: `/${path}` })
                   );
+                  currentSelection.op.cached();
+                  settleSelection(currentSelection, "ok");
                 } else {
-                  await trackFileLoad(
+                  const result = await trackFileLoad(
                     storeApi.dispatch(
                       filesTreeLoadFile({
                         ...loadFileCommonArgs,
@@ -548,7 +633,15 @@ export const filesTreeMiddleware: Middleware = (
                     ),
                     contentKey(hashId, `/${path}`)
                   );
-                  if (generation !== fileNavGeneration) return;
+                  if (filesTreeLoadFile.fulfilled.match(result)) {
+                    settleSelection(currentSelection, "ok");
+                  } else if (isFailedLoad(result)) {
+                    settleSelection(currentSelection, "error");
+                  }
+                  if (generation !== fileNavGeneration) {
+                    releaseSelection(currentSelection);
+                    return;
+                  }
                 }
 
                 if (fileBrowserMatch && repository.statusRevision?.branchName) {
@@ -579,12 +672,16 @@ export const filesTreeMiddleware: Middleware = (
                   hashId,
                   level: 0,
                   path: `/${chunk}`,
+                  ...(operation ? { operation } : {}),
                 })
               );
             }
             // A superseded run must not reach the saved-path push below — it
             // would navigate the user based on a location they already left.
-            if (generation !== fileNavGeneration) return;
+            if (generation !== fileNavGeneration) {
+              releaseSelection(selection);
+              return;
+            }
 
             if (fileBrowserMatch && !isPointingToFile) {
               const branchName = repository.statusRevision?.branchName;

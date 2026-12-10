@@ -3,6 +3,7 @@
 
 import { LoreEventTag } from "@lore-vcs/sdk/types/enums";
 import { createAsyncThunk } from "@reduxjs/toolkit";
+import { fromOperationRef } from "@renderer/observability/operationRefs";
 import { awaitLoreInvoke } from "@renderer/utils/awaitLoreInvoke";
 import { loreNodeTypeToFsNodeTypeMap } from "@shared/fs";
 import { ulid } from "ulid";
@@ -78,6 +79,7 @@ export interface RevisionTreeListChildrenRequest extends RepositoryRevisionPin {
   repositoryPath: string;
   // Node whose children are listed; omit (or 0) for the tree root.
   parentNodeId?: number;
+  operation?: string;
 }
 
 const toFsNodeType = (kind: number): FsNodeType =>
@@ -90,12 +92,20 @@ export const loreRevisionTreeListChildren = createAsyncThunk<
   RevisionTreeListChildrenRequest
 >(
   "lore/revisionTreeListChildren",
-  async ({ repositoryPath, repository, revision, parentNodeId = 0 }) => {
+  async ({
+    repositoryPath,
+    repository,
+    revision,
+    parentNodeId = 0,
+    operation: operationRef,
+  }) => {
+    const operation = fromOperationRef(operationRef);
     let storeHandleId: number | undefined;
     let treeHandleId: number | undefined;
 
     try {
       await awaitLoreInvoke<LoreStorageOpenArgs>({
+        operation,
         resolveOnComplete: true,
         args: {
           commandId: ulid(),
@@ -116,6 +126,7 @@ export const loreRevisionTreeListChildren = createAsyncThunk<
       }
 
       await awaitLoreInvoke<LoreRevisionTreeLoadArgs>({
+        operation,
         resolveOnComplete: true,
         args: {
           commandId: ulid(),
@@ -141,6 +152,7 @@ export const loreRevisionTreeListChildren = createAsyncThunk<
 
       const children: RemoteTreeEntry[] = [];
       await awaitLoreInvoke<LoreRevisionTreeListChildrenArgs>({
+        operation,
         resolveOnComplete: true,
         args: {
           commandId: ulid(),
@@ -170,6 +182,7 @@ export const loreRevisionTreeListChildren = createAsyncThunk<
       // Best-effort: a close failure must not shadow a real error above — a leaked handle is reaped by the SDK's own cleanup.
       if (treeHandleId !== undefined) {
         await awaitLoreInvoke<LoreRevisionTreeCloseArgs>({
+          operation,
           args: {
             commandId: ulid(),
             loreLibCall: "revisionTreeClose",
@@ -180,6 +193,7 @@ export const loreRevisionTreeListChildren = createAsyncThunk<
       }
       if (storeHandleId !== undefined) {
         await awaitLoreInvoke<LoreStorageCloseArgs>({
+          operation,
           args: {
             commandId: ulid(),
             loreLibCall: "storageClose",

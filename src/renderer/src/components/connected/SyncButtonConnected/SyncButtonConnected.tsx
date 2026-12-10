@@ -16,6 +16,8 @@ import {
   Tooltip,
 } from "@epicgames/eds-react";
 import { RepositoryViewModalConnected } from "@renderer/components/connected/RepositoryViewModalConnected";
+import { openOperation } from "@renderer/observability/operation";
+import { toOperationRef } from "@renderer/observability/operationRefs";
 import {
   confirmationDialog,
   ConfirmationDialogResponse,
@@ -29,6 +31,7 @@ import {
   lastLoadedRepositoryIsLocalOnlySelector,
   lastLoadedRepositoryRepositoryPathSelector,
 } from "@renderer/state/selectors/lastLoadedRepositorySelector";
+import { isCancellation } from "@renderer/utils/awaitLoreInvoke";
 import { useCallback, useState } from "react";
 import { Trans, useTranslation } from "react-i18next";
 
@@ -111,6 +114,7 @@ export const SyncButtonConnected = () => {
 
         if (dialogResult.response === ConfirmationDialogResponse.CONFIRM) {
           if (repositoryId && repositoryPath) {
+            const operation = openOperation("sync", "user");
             try {
               await dispatch(
                 loreRevisionSync({
@@ -118,15 +122,19 @@ export const SyncButtonConnected = () => {
                   repositoryId,
                   force,
                   showProgress: true,
+                  operation: toOperationRef(operation),
                 })
               ).unwrap();
+              operation.settle("ok");
             } catch (error) {
+              operation.settle(isCancellation(error) ? "cancelled" : "error");
               console.error((error as Error).message ?? String(error));
             }
           }
         }
       } else {
         if (repositoryId && repositoryPath) {
+          const operation = openOperation("sync", "user");
           try {
             await dispatch(
               loreRevisionSync({
@@ -134,9 +142,12 @@ export const SyncButtonConnected = () => {
                 repositoryId,
                 force: false,
                 showProgress: true,
+                operation: toOperationRef(operation),
               })
             ).unwrap();
+            operation.settle("ok");
           } catch (error) {
+            operation.settle(isCancellation(error) ? "cancelled" : "error");
             console.error((error as Error).message ?? String(error));
           }
         }

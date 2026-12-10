@@ -7,6 +7,11 @@ import {
   type MiddlewareAPI,
   type UnknownAction,
 } from "@reduxjs/toolkit";
+import { openOperation } from "@renderer/observability/operation";
+import {
+  fromOperationRef,
+  toOperationRef,
+} from "@renderer/observability/operationRefs";
 import {
   branchListQueueKey,
   type BranchListLocation,
@@ -14,6 +19,7 @@ import {
 import { cancelReads } from "@renderer/utils/loreReadCancellation";
 
 import {
+  branchListRefreshOutcome,
   branchListRefreshRule,
   dispatchBranchListRefresh,
   type BranchListTrigger,
@@ -43,6 +49,7 @@ import {
 } from "../slices/repositoriesSlice";
 
 import type { AppDispatch, RootState } from "../store";
+import type { OperationHandle } from "@renderer/observability/operation";
 
 function isServerOnlyBranch(
   state: RootState,
@@ -98,6 +105,26 @@ function refreshTrigger(
   if (loreBranchPush.fulfilled.match(action)) return "push";
   if (loreRevisionSync.fulfilled.match(action)) return "sync";
   return null;
+}
+
+// Only a sync, a commit and a session's first load are measured; the other
+// refresh triggers stay unattributed.
+function refreshOperation(
+  action: UnknownAction,
+  isFirstLoad: boolean
+): OperationHandle | undefined {
+  if (isFirstLoad) return openOperation("branchesList", "startup");
+  if (
+    loreRevisionSync.fulfilled.match(action) ||
+    loreRevisionCommit.fulfilled.match(action)
+  ) {
+    // Read now: the writer settles its operation once this dispatch returns,
+    // after which the ref no longer resolves.
+    return openOperation("branchesList", "postWrite", {
+      cause: fromOperationRef(action.meta.arg.operation),
+    });
+  }
+  return undefined;
 }
 
 export const branchListMiddleware: Middleware = (
@@ -308,12 +335,23 @@ export const branchListMiddleware: Middleware = (
         // Set before dispatch so a load landing mid-stream cannot start a
         // second overlapping `force` refresh.
         refreshedRepositoryKeys[getRepositoryEntryKey(repository)] = true;
-        dispatchBranchListRefresh(
+        const operation = refreshOperation(action, isFirstLoadThisSession);
+        const listed = dispatchBranchListRefresh(
           storeApi.dispatch,
           repository,
           branchListRefreshRule(trigger),
-          { background: true }
+          {
+            background: true,
+            ...(operation && { operation: toOperationRef(operation) }),
+          }
         );
+        if (operation) {
+          // Off screen, so there is no first paint to wait for.
+          void Promise.resolve(listed).then(
+            (finals) => operation.settle(branchListRefreshOutcome(finals)),
+            () => operation.settle("error")
+          );
+        }
       }
     }
   };

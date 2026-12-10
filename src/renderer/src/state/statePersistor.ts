@@ -7,6 +7,7 @@ import { debounce } from "radash";
 import { runMigrations, type MigrationState } from "./migrations";
 import { selectPersistableState } from "./selectPersistableState";
 import { store } from "./store";
+import { hiResNow } from "../utils/hiResNow";
 
 import type { RootState } from "./store";
 
@@ -32,7 +33,15 @@ export const stateLoader = async (): Promise<Partial<RootState>> => {
 export const statePersist = async () => {
   const start = performance.now();
   const stateToPersist = selectPersistableState(store.getState());
-  await window.api.saveReduxState(stateToPersist);
+  const t0 = hiResNow();
+  const pending = window.api.saveReduxState(stateToPersist);
+  const sendMs = hiResNow() - t0;
+  try {
+    window.api.recordObservability?.({ kind: "stateSaveSend", sendMs });
+  } catch {
+    // Observability is best-effort.
+  }
+  await pending;
   const tickMs = Math.round(performance.now() - start);
   log.debug(`[persist] redux_state tickMs=${tickMs}`);
 };

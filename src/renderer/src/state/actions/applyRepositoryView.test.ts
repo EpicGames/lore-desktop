@@ -198,6 +198,7 @@ describe("applyRepositoryView", () => {
       activate: false,
       background: true,
       statusArgs: { staged: true, checkDirty: true },
+      operation: expect.any(String),
     });
   });
 
@@ -709,6 +710,7 @@ describe("applyRepositoryView", () => {
       activate: false,
       background: true,
       statusArgs: { staged: true, checkDirty: true },
+      operation: expect.any(String),
     });
   });
 
@@ -751,6 +753,7 @@ describe("applyRepositoryView", () => {
       activate: false,
       background: true,
       statusArgs: { staged: true, checkDirty: true },
+      operation: expect.any(String),
     });
   });
 

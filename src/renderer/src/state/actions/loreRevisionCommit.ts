@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { createAsyncThunk } from "@reduxjs/toolkit";
+import { fromOperationRef } from "@renderer/observability/operationRefs";
 import { awaitLoreInvoke } from "@renderer/utils/awaitLoreInvoke";
 import { hashRepositoryPath } from "@renderer/utils/hashRepositoryPath";
 import { nextCommitProgress } from "@renderer/utils/operationProgress";
@@ -29,9 +30,12 @@ export const loreRevisionCommit = createAsyncThunk<
     repositoryPath: string;
     message: string;
     showProgress?: boolean;
+    // From toOperationRef; whoever opened the operation settles it.
+    operation?: string;
   } & RevisionCommitMetadata
 >("lore/revisionCommit", async (request, { getState, dispatch, requestId }) => {
-  const { repositoryPath, message, repositoryId } = request;
+  const { repositoryPath, message, repositoryId, operation } = request;
+  const handle = fromOperationRef(operation);
   const rowId = progressRowIdFor(request, requestId);
   const state = getState() as RootState;
   const conflictResolutions =
@@ -61,6 +65,7 @@ export const loreRevisionCommit = createAsyncThunk<
         repositoryPath,
         paths: oursPaths,
         repositoryId,
+        operation,
       })
     ).unwrap();
   }
@@ -71,6 +76,7 @@ export const loreRevisionCommit = createAsyncThunk<
         repositoryPath,
         paths: theirsPaths,
         repositoryId,
+        operation,
       })
     ).unwrap();
   }
@@ -81,6 +87,7 @@ export const loreRevisionCommit = createAsyncThunk<
         repositoryPath,
         paths: manualPaths,
         repositoryId,
+        operation,
       })
     ).unwrap();
   }
@@ -90,7 +97,11 @@ export const loreRevisionCommit = createAsyncThunk<
   const originalContents =
     freshStateForCleanup.submitFlow.conflictOriginalContents[repositoryId] ??
     {};
-  await removeTempFiles(Object.keys(originalContents));
+  const tempPaths = Object.keys(originalContents);
+  // An empty batch makes no IPC call, so it is not recorded as one.
+  await (handle && tempPaths.length
+    ? handle.ipc("removeTempFile", () => removeTempFiles(tempPaths))
+    : removeTempFiles(tempPaths));
 
   // Re-read state after the awaited merge-resolve dispatches so the
   // stage/unstage reconcile reflects any staging toggles the user made
@@ -134,6 +145,7 @@ export const loreRevisionCommit = createAsyncThunk<
           repositoryId,
           paths: toStagePaths,
           progressRowId: rowId,
+          operation,
         })
       ).unwrap();
     }
@@ -145,6 +157,7 @@ export const loreRevisionCommit = createAsyncThunk<
           repositoryId,
           paths: toUnstagePaths,
           progressRowId: rowId,
+          operation,
         })
       ).unwrap();
     }
@@ -152,6 +165,7 @@ export const loreRevisionCommit = createAsyncThunk<
 
   await awaitLoreInvoke<LoreRevisionCommitArgs>({
     onEvent: createRowProgressReporter(dispatch, rowId, nextCommitProgress),
+    operation: handle,
     args: {
       commandId: ulid(),
       loreLibCall: "revisionCommit",

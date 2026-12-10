@@ -17,6 +17,10 @@ function fakeRuntime() {
   return {
     timeline: { id: "timeline" },
     handles: { id: "handles" },
+    operations: { id: "operations" },
+    markProcessStart: vi.fn(),
+    markAppReady: vi.fn(),
+    markWindowShown: vi.fn(),
     initIPC: vi.fn(),
     onRepositoryLoaded: vi.fn(),
     onRepositoryUnloaded: vi.fn(),
@@ -49,8 +53,27 @@ describe("startObservability", () => {
   it("exposes the runtime's timeline and handles to both recorders", () => {
     const hooks = start();
     const expected = { timeline: runtime.timeline, handles: runtime.handles };
-    expect(hooks.loreObservability).toEqual(expected);
+    expect(hooks.loreObservability).toEqual({
+      ...expected,
+      operations: runtime.operations,
+    });
     expect(hooks.descriptionImageRecorder).toEqual(expected);
+  });
+
+  it("marks the process start from performance.timeOrigin", () => {
+    start();
+    expect(runtime.markProcessStart).toHaveBeenCalledTimes(1);
+    expect(runtime.markProcessStart).toHaveBeenCalledWith(
+      performance.timeOrigin
+    );
+  });
+
+  it("forwards the app-ready and window-shown marks", () => {
+    const hooks = start();
+    hooks.markAppReady();
+    hooks.markWindowShown();
+    expect(runtime.markAppReady).toHaveBeenCalledTimes(1);
+    expect(runtime.markWindowShown).toHaveBeenCalledTimes(1);
   });
 
   it("forwards confirmGrant and the logs directory to the runtime", () => {
@@ -97,6 +120,9 @@ describe("startObservability", () => {
       runtime.initIPC,
       runtime.onRepositoryLoaded,
       runtime.onRepositoryUnloaded,
+      runtime.markProcessStart,
+      runtime.markAppReady,
+      runtime.markWindowShown,
     ]) {
       fn.mockImplementation(() => {
         throw new Error("boom");
@@ -108,6 +134,8 @@ describe("startObservability", () => {
     ).not.toThrow();
     expect(() => hooks.onRepositoryLoaded("/repo")).not.toThrow();
     expect(() => hooks.onRepositoryUnloaded("/repo")).not.toThrow();
+    expect(() => hooks.markAppReady()).not.toThrow();
+    expect(() => hooks.markWindowShown()).not.toThrow();
   });
 
   it("shuts the runtime down with the deadline after the workers stop", async () => {
@@ -132,6 +160,8 @@ describe("startObservability", () => {
       hooks.afterDatabaseReady({} as Electron.IpcMain)
     ).not.toThrow();
     expect(() => hooks.beforeDatabaseClose()).not.toThrow();
+    expect(() => hooks.markAppReady()).not.toThrow();
+    expect(() => hooks.markWindowShown()).not.toThrow();
     await expect(hooks.afterWorkersStopped()).resolves.toBeUndefined();
     expect(log.warn).toHaveBeenCalled();
   });

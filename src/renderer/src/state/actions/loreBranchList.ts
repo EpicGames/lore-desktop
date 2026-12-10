@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { createAction, createAsyncThunk } from "@reduxjs/toolkit";
+import { fromOperationRef } from "@renderer/observability/operationRefs";
 import { awaitLoreInvoke } from "@renderer/utils/awaitLoreInvoke";
 import {
   BRANCH_LIST_SPLIT_ENABLED,
@@ -34,6 +35,8 @@ type BranchListArgs = {
   showDeferredProgress?: boolean;
   // See loreLoadRepository's `background`.
   background?: boolean;
+  // From toOperationRef; whoever opened the operation settles it.
+  operation?: string;
 } & BranchListMetadata;
 
 // Dispatched when the queue runs a listing, before the invoke: the latest started
@@ -78,9 +81,10 @@ export const loreBranchList = createAsyncThunk<
 >(
   "lore/branchList",
   async (
-    { path, repositoryId, location, force = false },
+    { path, repositoryId, location, force = false, operation: operationRef },
     { signal, requestId, getState, dispatch }
   ) => {
+    const operation = fromOperationRef(operationRef);
     if (
       BRANCH_LIST_SPLIT_ENABLED &&
       location === "remote" &&
@@ -127,6 +131,8 @@ export const loreBranchList = createAsyncThunk<
           );
           const invoke = awaitLoreInvoke<LoreBranchListArgs>({
             enqueuedAt: context?.enqueuedAt,
+            queueRun: context?.run,
+            operation,
             signal: controller.signal,
             // Settling retires the stream in branchesSlice and may open the
             // list gate, so it must follow BRANCH_LIST_END's prune.
@@ -156,6 +162,7 @@ export const loreBranchList = createAsyncThunk<
           // waited ~12 s behind history loads. Remote listings are rare.
           priority: "foreground",
           signal: controller.signal,
+          operation,
         }
       );
     } finally {

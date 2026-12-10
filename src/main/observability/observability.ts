@@ -13,6 +13,10 @@ const KNOWN_KINDS: Record<string, true> = Object.assign(Object.create(null), {
   command: true,
   revisionHistoryBurst: true,
   journalDrop: true,
+  operation: true,
+  startup: true,
+  stateSaveSummary: true,
+  metaChangeCounts: true,
 });
 
 type WarnLog = { warn(...a: unknown[]): void };

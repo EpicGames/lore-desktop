@@ -3,6 +3,15 @@
 
 import { type Middleware, type MiddlewareAPI } from "@reduxjs/toolkit";
 import {
+  getActiveOperation,
+  setActiveOperation,
+} from "@renderer/observability/activeOperations";
+import { openOperation } from "@renderer/observability/operation";
+import {
+  startBranchExplorerReads,
+  stopBranchExplorerReads,
+} from "@renderer/plugins/domains/repository";
+import {
   pluginPageKey,
   pluginPageKeyFromPath,
   setActivePluginPage,
@@ -52,8 +61,17 @@ export const pluginPageActivationMiddleware: Middleware = (
     // the new scope state.
     if (activeKey === BRANCH_EXPLORER_PAGE_KEY) {
       openReadScope("branchExplorer");
+      // Settled "ok" by the plugin repository domain once its reads go idle,
+      // or when none has started within the first-read grace.
+      const operation = openOperation("branchExplorer", "user");
+      setActiveOperation("branchExplorer", operation);
+      startBranchExplorerReads(operation);
     } else if (leftExplorer) {
       closeReadScope("branchExplorer");
+      stopBranchExplorerReads();
+      // A no-op once the reads went idle and settled it "ok".
+      getActiveOperation("branchExplorer")?.settle("cancelled");
+      setActiveOperation("branchExplorer", undefined);
     }
 
     setActivePluginPage(activeKey);

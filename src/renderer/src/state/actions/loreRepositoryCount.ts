@@ -3,6 +3,7 @@
 
 import { LoreEventTag } from "@lore-vcs/sdk/types/enums";
 import { createAsyncThunk } from "@reduxjs/toolkit";
+import { fromOperationRef } from "@renderer/observability/operationRefs";
 import { awaitLoreInvoke } from "@renderer/utils/awaitLoreInvoke";
 import { enqueueLoreCall } from "@renderer/utils/loreQueue";
 import { repositoryStatusKey } from "@renderer/utils/repositoryStatusKey";
@@ -16,6 +17,8 @@ export interface LoreRepositoryCountRequest {
   repositoryId: string;
   // Absolute paths to count under; omitted counts the whole repository.
   paths?: string[];
+  // Ref of the operation this count runs for (toOperationRef).
+  operation?: string;
 }
 
 export interface LoreRepositoryCountResult {
@@ -31,41 +34,51 @@ export interface LoreRepositoryCountResult {
 export const loreRepositoryCount = createAsyncThunk<
   LoreRepositoryCountResult,
   LoreRepositoryCountRequest
->("lore/repositoryCount", async ({ repositoryPath, repositoryId, paths }) => {
-  const statusArgs: LoreRepositoryStatusArgs = paths
-    ? { count: true, paths }
-    : { count: true };
+>(
+  "lore/repositoryCount",
+  async ({ repositoryPath, repositoryId, paths, operation: operationRef }) => {
+    const operation = fromOperationRef(operationRef);
+    const statusArgs: LoreRepositoryStatusArgs = paths
+      ? { count: true, paths }
+      : { count: true };
 
-  const counts = await enqueueLoreCall<{ directories: number; files: number }>(
-    repositoryStatusKey(repositoryPath, statusArgs),
-    async (context) => {
-      let countEvent: LoreRepositoryStatusCountEvent | null = null;
-      await awaitLoreInvoke<LoreRepositoryStatusArgs>({
-        enqueuedAt: context?.enqueuedAt,
-        args: {
-          commandId: ulid(),
-          loreLibCall: "repositoryStatus",
-          repositoryPath,
-          loreLibArgs: statusArgs,
-        },
-        onEvent: (event) => {
-          if (event.tag === LoreEventTag.REPOSITORY_STATUS_COUNT) {
-            countEvent = event as LoreRepositoryStatusCountEvent;
-          }
-        },
-        errorFallback: "Error during repository count",
-      });
-      const data = (countEvent as LoreRepositoryStatusCountEvent | null)?.data;
-      return { directories: data?.directories ?? 0, files: data?.files ?? 0 };
-    },
-    // minIntervalMs: 0 — counts must never be served stale; in-flight dedup only.
-    { minIntervalMs: 0, force: false, scope: repositoryPath }
-  );
+    const counts = await enqueueLoreCall<{
+      directories: number;
+      files: number;
+    }>(
+      repositoryStatusKey(repositoryPath, statusArgs),
+      async (context) => {
+        let countEvent: LoreRepositoryStatusCountEvent | null = null;
+        await awaitLoreInvoke<LoreRepositoryStatusArgs>({
+          enqueuedAt: context?.enqueuedAt,
+          queueRun: context?.run,
+          operation,
+          args: {
+            commandId: ulid(),
+            loreLibCall: "repositoryStatus",
+            repositoryPath,
+            loreLibArgs: statusArgs,
+          },
+          onEvent: (event) => {
+            if (event.tag === LoreEventTag.REPOSITORY_STATUS_COUNT) {
+              countEvent = event as LoreRepositoryStatusCountEvent;
+            }
+          },
+          errorFallback: "Error during repository count",
+        });
+        const data = (countEvent as LoreRepositoryStatusCountEvent | null)
+          ?.data;
+        return { directories: data?.directories ?? 0, files: data?.files ?? 0 };
+      },
+      // minIntervalMs: 0 — counts must never be served stale; in-flight dedup only.
+      { minIntervalMs: 0, force: false, scope: repositoryPath, operation }
+    );
 
-  return {
-    repositoryPath,
-    repositoryId,
-    directories: counts.directories,
-    files: counts.files,
-  };
-});
+    return {
+      repositoryPath,
+      repositoryId,
+      directories: counts.directories,
+      files: counts.files,
+    };
+  }
+);

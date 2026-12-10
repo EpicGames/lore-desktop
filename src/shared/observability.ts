@@ -1,11 +1,19 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
+import type {
+  IpcStepChannel,
+  MetaChangeKind,
+  OperationKind,
+  OperationTrigger,
+  StepName,
+} from "./observabilityOperations";
+
 export type ObservabilityConsentChoice = "granted" | "denied";
 
 // Bump when the list of collected data changes: a stored choice made against an
 // older list no longer counts, so the user is asked again.
-export const OBSERVABILITY_DATA_LIST_VERSION = 1;
+export const OBSERVABILITY_DATA_LIST_VERSION = 2;
 
 export interface ObservabilityCapabilities {
   remote: boolean;
@@ -43,9 +51,60 @@ export interface RepositoryContextPayload {
   branchCount?: number;
 }
 
+// key is the renderer's own random id (/^[0-9A-Za-z_-]{1,64}$/), usable at
+// once; record payloads and cause name operations by it, and main records the
+// id it mints instead.
+export interface ObservabilityOperationOpenRequest {
+  key: string;
+  kind: OperationKind;
+  trigger: OperationTrigger;
+  cause?: string;
+  metaKinds?: MetaChangeKind[];
+}
+
+// Epoch marks (at) are performance.timeOrigin + performance.now().
 export type ObservabilityRecordPayload =
   | CommandHandledPayload
-  | RepositoryContextPayload;
+  | RepositoryContextPayload
+  | {
+      kind: "operationStep";
+      operationId: string;
+      step:
+        | {
+            type: "step";
+            name: StepName;
+            durationMs: number;
+            startOffsetMs: number;
+          }
+        | {
+            type: "ipc";
+            channel: IpcStepChannel;
+            durationMs: number;
+            startOffsetMs: number;
+            ok: boolean;
+          };
+    }
+  | { kind: "operationJoined"; operationId: string; commandId: string }
+  | { kind: "operationCached"; operationId: string }
+  | {
+      kind: "operationFirstVisible";
+      operationId: string;
+      at: number;
+      fallback: boolean;
+    }
+  | {
+      kind: "operationSettled";
+      operationId: string;
+      outcome: "ok" | "error" | "cancelled";
+      at: number;
+    }
+  | { kind: "operationSuperseded"; operationId: string; by: string }
+  | { kind: "firstUsable"; at: number; screen: "tree" | "repositoryList" }
+  | { kind: "stateSaveSend"; sendMs: number }
+  | {
+      kind: "metaChange";
+      outcome: "received" | "droppedOwnWrite" | "droppedInFlight";
+    };
 
 // Only the dedicated consent path may write these; the generic app-settings
 // save strips them, because plugins share window.api.

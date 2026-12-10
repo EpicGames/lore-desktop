@@ -316,9 +316,10 @@ export function initFsIPC(
     (changes) => {
       broadcast(ipcEvent.REPOSITORY_FS_CHANGE, changes);
     },
-    (firstEventAt) => {
+    (firstEventAt, change) => {
       const signal = metaChangeSignal(repositoryPath, firstEventAt);
-      if (signal) broadcast(signal, null);
+      if (signal === ipcEvent.REPOSITORY_META_CHANGE) broadcast(signal, change);
+      else if (signal) broadcast(signal, null);
     },
     (folder) => {
       broadcast(ipcEvent.REPOSITORY_FS_OVERFLOW, folder);

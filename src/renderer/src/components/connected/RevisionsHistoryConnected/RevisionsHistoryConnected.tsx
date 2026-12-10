@@ -9,9 +9,17 @@ import {
   REVISION_TITLE_COLUMN,
   revisionsNarrowQuery,
 } from "@renderer/components/RevisionHistoryItem/revisionGridColumns";
+import { openOperation } from "@renderer/observability/operation";
+import { toOperationRef } from "@renderer/observability/operationRefs";
+import {
+  RowCommitContext,
+  RowCommitItem,
+} from "@renderer/observability/RowCommitItem";
+import { useFirstVisible } from "@renderer/observability/useFirstVisible";
 import { loreRevisionHistory } from "@renderer/state/actions/loreRevisionHistory";
 import { useAppDispatch, useAppSelector } from "@renderer/state/hooks";
 import { anyRevisionFetchUnconfirmed } from "@renderer/state/middlewares/anyRevisionFetchUnconfirmed";
+import { revisionFetchOutcome } from "@renderer/state/middlewares/refreshRevisionsMiddleware";
 import { lastLoadedRepositoryCombinedBranchesSelector } from "@renderer/state/selectors/lastLoadedRepositoryCombinedBranches";
 import { lastLoadedRepositoryRevisionsSelector } from "@renderer/state/selectors/lastLoadedRepositoryRevisionsSelector";
 import {
@@ -43,6 +51,7 @@ import { useTranslation } from "react-i18next";
 import { Virtualizer } from "virtua";
 
 import type { LoreRevisionHistoryEntryEventData } from "@lore-vcs/sdk/types/events";
+import type { OperationHandle } from "@renderer/observability/operation";
 import type { CssProps } from "@renderer/theme/styles";
 
 const REVISIONS_LIST_ROW_SIZE = 32;
@@ -116,6 +125,24 @@ export const RevisionsHistoryConnected = ({
   );
   const isLoadingMore = useAppSelector(revisionsIsLoadingMoreSelector);
   const [selectedRevision, setSelectedRevision] = useState<string | null>(null);
+  // Load-more pages extend this list rather than open one of their own.
+  const [historyOperation, setHistoryOperation] = useState<OperationHandle>();
+  const [landedOperation, setLandedOperation] = useState<OperationHandle>();
+  const [rowsRenderedFor, setRowsRenderedFor] = useState<OperationHandle>();
+  // Stale rows stay mounted through a refetch; the new callback identity makes
+  // every mounted row report again once the result has landed.
+  const onRowCommit = useMemo(
+    () =>
+      landedOperation ? () => setRowsRenderedFor(landedOperation) : undefined,
+    [landedOperation]
+  );
+  const resultLanded =
+    !!historyOperation && landedOperation === historyOperation;
+  useFirstVisible(
+    historyOperation,
+    resultLanded &&
+      (rowsRenderedFor === historyOperation || revisions.length === 0)
+  );
 
   // Mirrored during render rather than in an effect: Virtualizer resolves
   // scrollRef once on mount and never retries, so a ref still empty at that
@@ -186,6 +213,9 @@ export const RevisionsHistoryConnected = ({
 
     let cancelled = false;
     const branchId = selectedRevisionsBranchId;
+    const operation = openOperation("historyList", "user");
+    const operationRef = toOperationRef(operation);
+    setHistoryOperation(operation);
 
     // Mark stale instead of clearing so the list stays populated during the
     // refetch; stale-only entries are pruned once both fetches complete.
@@ -209,6 +239,7 @@ export const RevisionsHistoryConnected = ({
           // and the page's loading bar stays reserved for the remote read.
           showDeferredProgress: true,
           surface: "revisionsPage",
+          operation: operationRef,
         })
       ),
     ];
@@ -228,18 +259,24 @@ export const RevisionsHistoryConnected = ({
             onlyBranch: true,
             force: true,
             surface: "revisionsPage",
+            operation: operationRef,
           })
         )
       );
     }
 
     void Promise.allSettled(fetches).then((results) => {
+      // Settled even after a dep change, so it is never left open.
+      const outcome = revisionFetchOutcome(results);
+      if (outcome === "ok") operation.settleWhenVisible("ok");
+      else operation.settle(outcome);
       // On dep change or unmount the old effect's promises still settle;
       // pruning for the now-stale branch would delete valid entries.
       if (cancelled) return;
       if (!anyRevisionFetchUnconfirmed(results)) {
         dispatch(pruneStaleBranchRevisions({ repositoryId, branchId }));
       }
+      if (outcome === "ok") setLandedOperation(operation);
     });
 
     return () => {
@@ -353,7 +390,7 @@ export const RevisionsHistoryConnected = ({
   const onBranchPointClick = useCallback(() => {}, []);
 
   return (
-    <>
+    <RowCommitContext.Provider value={onRowCommit}>
       <div css={revisionsHistoryWrapperStyle}>
         <div css={revisionItemRowStyle}>
           <div />
@@ -384,6 +421,7 @@ export const RevisionsHistoryConnected = ({
                 scrollRef={scrollRef}
                 startMargin={LIST_START_MARGIN}
                 itemSize={REVISIONS_LIST_ROW_SIZE}
+                item={RowCommitItem}
               >
                 {revisions.map((item, index) => {
                   const isFirst = index === 0;
@@ -437,6 +475,6 @@ export const RevisionsHistoryConnected = ({
           </div>
         </div>
       </div>
-    </>
+    </RowCommitContext.Provider>
   );
 };

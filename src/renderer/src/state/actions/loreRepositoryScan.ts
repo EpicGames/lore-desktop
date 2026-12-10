@@ -3,6 +3,7 @@
 
 import { LoreEventTag } from "@lore-vcs/sdk/types/enums";
 import { createAsyncThunk } from "@reduxjs/toolkit";
+import { fromOperationRef } from "@renderer/observability/operationRefs";
 import {
   awaitLoreInvoke,
   createAbortError,
@@ -47,6 +48,8 @@ export interface LoreRepositoryScanRequest {
   folderRelativePath?: string;
   // Shows a "Scanning repository" entry in the status bar.
   showProgress?: boolean;
+  // Ref of the operation this scan runs for (toOperationRef).
+  operation?: string;
 }
 
 export interface LoreRepositoryScanResult {
@@ -67,9 +70,17 @@ export const loreRepositoryScan = createAsyncThunk<
 >(
   "lore/repositoryScan",
   async (
-    { reason, repositoryPath, repositoryId, folderPath, folderRelativePath },
+    {
+      reason,
+      repositoryPath,
+      repositoryId,
+      folderPath,
+      folderRelativePath,
+      operation: operationRef,
+    },
     { signal, requestId }
   ) => {
+    const operation = fromOperationRef(operationRef);
     logScanStart(requestId, reason);
     // The key is built from these flags, so scans with different flags/paths
     // stay distinct.
@@ -107,6 +118,8 @@ export const loreRepositoryScan = createAsyncThunk<
               // drops the tail of a large scan.
               resolveOnComplete: true,
               enqueuedAt: context?.enqueuedAt,
+              queueRun: context?.run,
+              operation,
               args: {
                 commandId,
                 loreLibCall: "repositoryStatus",
@@ -136,7 +149,7 @@ export const loreRepositoryScan = createAsyncThunk<
               outOfViewPaths: collectedOutOfView,
             };
           },
-          { force: true }
+          { force: true, operation }
         );
 
       return {

@@ -72,6 +72,29 @@ describe("index.ts observability wiring", () => {
     expect(passed).toBe(true);
   });
 
+  it("marks app ready right after the hooks are created", () => {
+    const start = onlyCall(allCalls, "startObservability");
+    const ready = onlyCall(allCalls, "markAppReady");
+    expect(ready.getStart()).toBeGreaterThan(start.getEnd());
+    const whenReady = onlyCall(allCalls, "whenReady");
+    const chain = whenReady.parent.parent as CallExpression;
+    expect(calleeName(chain)).toBe("then");
+    expect(callsIn(chain)).toContain(ready);
+    expect(callsIn(chain)).toContain(start);
+  });
+
+  it("marks the window shown when the main window is first shown", () => {
+    const shown = onlyCall(allCalls, "markWindowShown");
+    let node: Node = shown;
+    while (!ts.isCallExpression(node) || calleeName(node) !== "on") {
+      node = node.parent;
+    }
+    expect((node as CallExpression).arguments[0].getText()).toBe(
+      '"ready-to-show"'
+    );
+    expect(mentions(node, "browserWindowShown")).toBe(true);
+  });
+
   it("reports every repository activation, not only LOAD_REPOSITORY", () => {
     const loaded = onlyCall(allCalls, "onRepositoryLoaded");
     let scope: Node = loaded;

@@ -18,6 +18,8 @@ import {
   Tooltip,
   TrashIcon,
 } from "@epicgames/eds-react";
+import { openOperation } from "@renderer/observability/operation";
+import { toOperationRef } from "@renderer/observability/operationRefs";
 import { confirmAndArchiveBranch } from "@renderer/state/actions/confirmAndArchiveBranch";
 import {
   confirmationDialog,
@@ -334,6 +336,7 @@ export const BranchListItemCTAConnected = ({
     async (e: React.MouseEvent<HTMLButtonElement>) => {
       e.currentTarget.blur();
       if (repositoryId && repositoryPath) {
+        const operation = openOperation("switchBranch", "user");
         try {
           await dispatch(
             loreBranchSwitch({
@@ -341,9 +344,12 @@ export const BranchListItemCTAConnected = ({
               repositoryPath,
               branch: branch.name,
               showProgress: true,
+              operation: toOperationRef(operation),
             })
           ).unwrap();
+          operation.settle("ok");
         } catch (error) {
+          operation.settle(isCancellation(error) ? "cancelled" : "error");
           console.error((error as Error).message ?? String(error));
         }
       }

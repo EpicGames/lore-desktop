@@ -31,6 +31,7 @@ vi.mock("@renderer/state/hooks", () => ({
 }));
 vi.mock("@renderer/state/actions/loreLoadRepository", () => ({
   loreLoadRepository: () => ({ type: "lore/loadRepository" }),
+  openRepositoryOperation: () => "op-test",
 }));
 vi.mock("@renderer/utils/runtimeSettings", () => ({
   runtimeSettings: Object.assign(Promise.resolve({ token: undefined }), {

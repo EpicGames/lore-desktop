@@ -3,6 +3,7 @@
 
 import { LoreEventTag } from "@lore-vcs/sdk/types/enums";
 import { createAsyncThunk } from "@reduxjs/toolkit";
+import { fromOperationRef } from "@renderer/observability/operationRefs";
 import { awaitLoreInvoke } from "@renderer/utils/awaitLoreInvoke";
 import { stagedFileCount } from "@renderer/utils/operationProgress";
 import { toRepositoryRelativePath } from "@renderer/utils/toRepositoryRelativePaths";
@@ -22,13 +23,15 @@ type LoreFileStageRequest = LoreFileStageArgs &
   ProgressRowRequest & {
     repositoryPath: string;
     paths: string[];
+    // From the caller's operation; whoever opened it settles it.
+    operation?: string;
   };
 
 export const loreFileStage = createAsyncThunk<
   void,
   LoreFileStageRequest & FileStageMetadata
 >("lore/fileStage", async (request, { dispatch, requestId }) => {
-  const { repositoryPath, repositoryId, paths } = request;
+  const { repositoryPath, repositoryId, paths, operation } = request;
   const counter = createCumulativeCountReporter(
     dispatch,
     progressRowIdFor(request, requestId),
@@ -52,6 +55,7 @@ export const loreFileStage = createAsyncThunk<
           }
         }
       : undefined,
+    operation: fromOperationRef(operation),
     args: {
       commandId: ulid(),
       loreLibCall: "fileStage",

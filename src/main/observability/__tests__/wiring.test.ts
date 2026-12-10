@@ -19,6 +19,7 @@ import {
   loadConsentState,
   saveConsentChoice,
 } from "../../database/consentStore";
+import { setStateSaveObserver } from "../../database/database";
 import { createObservabilityRuntime } from "../wiring";
 
 import type * as ConsentStoreModule from "../../database/consentStore";
@@ -47,6 +48,7 @@ vi.mock("../installedProvider", () => ({ installedProvider: fake.provider }));
 vi.mock("../../database/database", () => ({
   loadAppSettings: vi.fn(() => ({})),
   saveAppSettings: vi.fn(),
+  setStateSaveObserver: vi.fn(),
 }));
 
 vi.mock("../../database/consentStore", async (importActual) => {
@@ -68,6 +70,8 @@ vi.mock("electron", () => ({
   dialog: { showMessageBox: vi.fn() },
   BrowserWindow: { getFocusedWindow: vi.fn() },
 }));
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 type Handler = (event: unknown, ...args: unknown[]) => unknown;
 
@@ -131,9 +135,45 @@ function invoke(ipc: FakeIpcMain, channel: string, ...args: unknown[]) {
   return handler({}, ...args);
 }
 
+let nextKey = 0;
+// Returns the renderer key, which is what record payloads name.
+function openOp(ipc: FakeIpcMain, senderId: number, key?: string): string {
+  const handler = ipc.handlers[ipcEvent.OBSERVABILITY_OPERATION_OPEN];
+  const chosen = key ?? `wiringKey${String(nextKey++).padStart(13, "0")}`;
+  const accepted = handler(
+    { sender: { id: senderId } },
+    {
+      key: chosen,
+      kind: "selectFile",
+      trigger: "user",
+    }
+  );
+  if (!accepted) throw new Error("operation was not opened");
+  return chosen;
+}
+
+function mintedId(
+  runtime: ReturnType<typeof setup>["runtime"],
+  senderId: number,
+  key: string
+): string {
+  const id = runtime.operations.recordIdFor(senderId, key);
+  if (id === undefined) throw new Error(`no minted id for ${key}`);
+  return id;
+}
+
+function sendRecord(ipc: FakeIpcMain, senderId: number, payload: unknown) {
+  const listener = ipc.listeners[ipcEvent.OBSERVABILITY_RECORD] as (
+    event: unknown,
+    payload: unknown
+  ) => void;
+  listener({ sender: { id: senderId } }, payload);
+}
+
 function runCommand(
   runtime: ReturnType<typeof setup>["runtime"],
-  commandId: string
+  commandId: string,
+  senderId?: number
 ) {
   const { timeline } = runtime;
   // The timeline's own clock: marks far from it are discarded as clock skew.
@@ -143,6 +183,7 @@ function runCommand(
     lane: "in-process",
     correlationId: `corr-${commandId}`,
     receivedAt: now,
+    senderId,
   });
   timeline.mark(commandId, "dispatched");
   timeline.end(commandId, { status: 0, cancelled: false });
@@ -150,20 +191,28 @@ function runCommand(
   return recordId;
 }
 
-function journalCommandIds(): string[] {
+function journalRecords(): Array<Record<string, unknown>> {
   const file = join(logsDir, `diagnostics-${process.pid}.jsonl`);
   if (!existsSync(file)) return [];
   return readFileSync(file, "utf8")
     .split("\n")
     .filter(Boolean)
-    .map((line) => JSON.parse(line) as { commandId?: string })
-    .map((r) => r.commandId ?? "");
+    .map((line) => JSON.parse(line) as Record<string, unknown>);
+}
+
+// Session records (such as the .lore-change counts) are flushed at shutdown too.
+function journalCommandIds(): string[] {
+  return journalRecords()
+    .filter((r) => r.kind === "command")
+    .map((r) => String(r.commandId ?? ""));
 }
 
 const providerRecordIds = () =>
   vi
     .mocked(fake.provider.record)
-    .mock.calls.map(([r]) => (r as { commandId?: string }).commandId);
+    .mock.calls.map(([r]) => r as { kind?: string; commandId?: string })
+    .filter((r) => r.kind === "command")
+    .map((r) => r.commandId);
 
 beforeEach(() => {
   logsDir = mkdtempSync(join(tmpdir(), "obs-wiring-"));
@@ -643,7 +692,7 @@ describe("shutdownIPC", () => {
     runtime.shutdownIPC();
     await runtime.shutdown(0);
 
-    expect(ipcMain.removeHandler).toHaveBeenCalledTimes(3);
+    expect(ipcMain.removeHandler).toHaveBeenCalledTimes(4);
     expect(ipcMain.removeListener).toHaveBeenCalledTimes(1);
   });
 
@@ -651,6 +700,309 @@ describe("shutdownIPC", () => {
     const { runtime } = setup();
 
     expect(() => runtime.shutdownIPC()).not.toThrow();
+  });
+});
+
+describe("operations", () => {
+  const operationRecords = () =>
+    journalRecords().filter((r) => r.kind === "operation");
+
+  it("records one operation when its owner settles it", async () => {
+    const { runtime, ipcMain } = setup();
+    init(runtime, ipcMain);
+    const id = openOp(ipcMain, 1);
+    const joined = runCommand(runtime, "cmd-1", 1);
+    sendRecord(ipcMain, 1, {
+      kind: "operationStep",
+      operationId: id,
+      step: { type: "step", name: "readFile", durationMs: 3, startOffsetMs: 0 },
+    });
+    sendRecord(ipcMain, 1, {
+      kind: "operationJoined",
+      operationId: id,
+      commandId: "cmd-1",
+    });
+    sendRecord(ipcMain, 1, { kind: "operationCached", operationId: id });
+    sendRecord(ipcMain, 1, {
+      kind: "operationSettled",
+      operationId: id,
+      outcome: "ok",
+      at: performance.timeOrigin + performance.now(),
+    });
+
+    const minted = mintedId(runtime, 1, id);
+    expect(minted).toMatch(UUID);
+    expect(minted).not.toBe(id);
+
+    await runtime.shutdown(0);
+
+    expect(operationRecords()).toEqual([
+      expect.objectContaining({
+        operationId: minted,
+        operationKind: "selectFile",
+        outcome: "ok",
+        commands: { started: [], joined: [joined], cached: 1 },
+        steps: [
+          { type: "step", name: "readFile", durationMs: 3, startOffsetMs: 0 },
+        ],
+      }),
+    ]);
+  });
+
+  it("routes a key by sender, so the same key in two windows stays apart", async () => {
+    const { runtime, ipcMain } = setup();
+    init(runtime, ipcMain);
+    const key = openOp(ipcMain, 1);
+    openOp(ipcMain, 2, key);
+    sendRecord(ipcMain, 2, { kind: "operationCached", operationId: key });
+    sendRecord(ipcMain, 2, {
+      kind: "operationSettled",
+      operationId: key,
+      outcome: "ok",
+      at: performance.timeOrigin + performance.now(),
+    });
+    const ids = { 1: mintedId(runtime, 1, key), 2: mintedId(runtime, 2, key) };
+
+    await runtime.shutdown(0);
+
+    const records = operationRecords();
+    expect(records.find((r) => r.operationId === ids[2])).toMatchObject({
+      outcome: "ok",
+      commands: { started: [], joined: [], cached: 1 },
+    });
+    expect(records.find((r) => r.operationId === ids[1])).toMatchObject({
+      outcome: "abandoned",
+      commands: { started: [], joined: [], cached: 0 },
+    });
+    expect(JSON.stringify(records)).not.toContain(key);
+  });
+
+  it("drops payloads for an operation another sender owns", async () => {
+    const { runtime, ipcMain } = setup();
+    init(runtime, ipcMain);
+    const id = openOp(ipcMain, 1);
+    sendRecord(ipcMain, 2, { kind: "operationCached", operationId: id });
+    sendRecord(ipcMain, 2, {
+      kind: "operationFirstVisible",
+      operationId: id,
+      at: performance.timeOrigin + performance.now(),
+      fallback: false,
+    });
+    sendRecord(ipcMain, 2, {
+      kind: "operationSettled",
+      operationId: id,
+      outcome: "ok",
+      at: performance.timeOrigin + performance.now(),
+    });
+
+    await runtime.shutdown(0);
+
+    const [record] = operationRecords();
+    expect(record).toMatchObject({ outcome: "abandoned" });
+    expect(record.commands).toEqual({ started: [], joined: [], cached: 0 });
+    expect(record.marks).not.toHaveProperty("firstVisible");
+  });
+
+  it("drops a join naming another sender's or an unknown command", async () => {
+    const { runtime, ipcMain } = setup();
+    init(runtime, ipcMain);
+    const id = openOp(ipcMain, 1);
+    runCommand(runtime, "cmd-foreign", 2);
+    for (const commandId of ["cmd-foreign", "secret-branch-name"]) {
+      sendRecord(ipcMain, 1, {
+        kind: "operationJoined",
+        operationId: id,
+        commandId,
+      });
+    }
+
+    await runtime.shutdown(0);
+
+    const [record] = operationRecords();
+    expect(record.commands).toEqual({ started: [], joined: [], cached: 0 });
+    expect(JSON.stringify(record)).not.toContain("secret");
+  });
+
+  it("journals only minted ids for started and joined commands", async () => {
+    const { runtime, ipcMain } = setup();
+    init(runtime, ipcMain);
+    const id = openOp(ipcMain, 1);
+    const started = runtime.timeline.start("cmd-started", {
+      command: "branchList",
+      lane: "in-process",
+      correlationId: "corr-started",
+      receivedAt: performance.timeOrigin + performance.now(),
+      operationId: mintedId(runtime, 1, id),
+      senderId: 1,
+    });
+    expect(started).toMatch(UUID);
+    runtime.operations.addCommand(1, id, started as string);
+    runCommand(runtime, "cmd-joined", 1);
+    sendRecord(ipcMain, 1, {
+      kind: "operationJoined",
+      operationId: id,
+      commandId: "cmd-joined",
+    });
+
+    await runtime.shutdown(0);
+
+    const [record] = operationRecords();
+    const commands = record.commands as { started: string[]; joined: string[] };
+    expect(commands.started).toHaveLength(1);
+    expect(commands.joined).toHaveLength(1);
+    for (const commandId of [...commands.started, ...commands.joined]) {
+      expect(commandId).toMatch(UUID);
+    }
+    expect(JSON.stringify(record)).not.toContain("cmd-");
+    expect(JSON.stringify(record)).not.toContain(id);
+  });
+
+  it("names only a superseder the same sender owns", async () => {
+    const { runtime, ipcMain } = setup();
+    init(runtime, ipcMain);
+    const first = openOp(ipcMain, 1);
+    const foreign = openOp(ipcMain, 2);
+    const second = openOp(ipcMain, 1);
+    const third = openOp(ipcMain, 1);
+
+    sendRecord(ipcMain, 2, {
+      kind: "operationSuperseded",
+      operationId: first,
+      by: foreign,
+    });
+    expect(runtime.operations.openCount()).toBe(4);
+
+    sendRecord(ipcMain, 1, {
+      kind: "operationSuperseded",
+      operationId: first,
+      by: foreign,
+    });
+    sendRecord(ipcMain, 1, {
+      kind: "operationSuperseded",
+      operationId: third,
+      by: second,
+    });
+    const ids = {
+      first: mintedId(runtime, 1, first),
+      foreign: mintedId(runtime, 2, foreign),
+      second: mintedId(runtime, 1, second),
+      third: mintedId(runtime, 1, third),
+    };
+    await runtime.shutdown(0);
+
+    const records = operationRecords();
+    const firstRecord = records.find((r) => r.operationId === ids.first);
+    expect(firstRecord).toMatchObject({ outcome: "superseded" });
+    expect(firstRecord).not.toHaveProperty("supersededBy");
+    expect(records.find((r) => r.operationId === ids.third)).toEqual(
+      expect.objectContaining({
+        outcome: "superseded",
+        supersededBy: ids.second,
+      })
+    );
+    expect(records.find((r) => r.operationId === ids.foreign)).toMatchObject({
+      outcome: "abandoned",
+    });
+    expect(JSON.stringify(records)).not.toContain("wiringKey");
+  });
+
+  it("abandons a sender's operations when its webContents is destroyed", async () => {
+    const { runtime, ipcMain } = setup();
+    init(runtime, ipcMain);
+    const listeners: Array<() => void> = [];
+    const watched = {
+      id: 7,
+      once: (event: string, fn: () => void) => {
+        if (event === "destroyed") listeners.push(fn);
+      },
+    };
+    const open = ipcMain.handlers[ipcEvent.OBSERVABILITY_OPERATION_OPEN];
+    const keys = ["destroyedKeyA", "destroyedKeyB"];
+    for (const key of keys) {
+      expect(
+        open({ sender: watched }, { key, kind: "selectFile", trigger: "user" })
+      ).toBe(true);
+    }
+    const ids = keys.map((key) => mintedId(runtime, 7, key));
+    const survivor = openOp(ipcMain, 8);
+
+    for (const fn of listeners) fn();
+
+    expect(runtime.operations.openCount()).toBe(1);
+    expect(runtime.operations.owns(7, keys[0])).toBe(false);
+    sendRecord(ipcMain, 7, {
+      kind: "operationSettled",
+      operationId: keys[0],
+      outcome: "ok",
+      at: performance.timeOrigin + performance.now(),
+    });
+    await runtime.shutdown(0);
+
+    const records = operationRecords();
+    for (const id of ids) {
+      expect(records.filter((r) => r.operationId === id)).toEqual([
+        expect.objectContaining({ outcome: "abandoned" }),
+      ]);
+    }
+    expect(
+      records.find((r) => r.operationId === mintedId(runtime, 8, survivor))
+    ).toMatchObject({ outcome: "abandoned" });
+  });
+
+  it("watches each sender's destroyed event once", () => {
+    const { runtime, ipcMain } = setup();
+    init(runtime, ipcMain);
+    const once = vi.fn();
+    const open = ipcMain.handlers[ipcEvent.OBSERVABILITY_OPERATION_OPEN];
+    for (const key of ["watchOnceA", "watchOnceB"]) {
+      open(
+        { sender: { id: 9, once } },
+        { key, kind: "commit", trigger: "user" }
+      );
+    }
+    const destroyed = once.mock.calls.filter(([e]) => e === "destroyed");
+    // One from the open limiter, one from the operation registry.
+    expect(destroyed).toHaveLength(2);
+  });
+
+  it("opens against the loaded repository", () => {
+    const { runtime, ipcMain } = setup();
+    init(runtime, ipcMain);
+    const open = vi.spyOn(runtime.operations, "open");
+    runtime.onRepositoryLoaded("/repo");
+    openOp(ipcMain, 1);
+    runtime.onRepositoryUnloaded("/repo");
+    openOp(ipcMain, 1);
+
+    expect(open.mock.calls.map(([, req]) => req.repositoryRoot)).toEqual([
+      "/repo",
+      undefined,
+    ]);
+  });
+
+  it("records startup when the first screen is usable", async () => {
+    const { runtime, ipcMain } = setup();
+    init(runtime, ipcMain);
+    const start = performance.timeOrigin + performance.now() - 50;
+    runtime.markProcessStart(start);
+    runtime.markAppReady();
+    sendRecord(ipcMain, 1, {
+      kind: "firstUsable",
+      at: start + 10,
+      screen: "tree",
+    });
+
+    await runtime.shutdown(0);
+
+    expect(journalRecords().filter((r) => r.kind === "startup")).toEqual([
+      expect.objectContaining({
+        marks: expect.objectContaining({
+          processStart: start,
+          firstUsable: start + 10,
+        }),
+        firstUsableScreen: "tree",
+      }),
+    ]);
   });
 });
 
@@ -807,6 +1159,7 @@ describe("shutdown", () => {
         ipcEvent.OBSERVABILITY_CAPABILITIES,
         ipcEvent.OBSERVABILITY_CONSENT_GET,
         ipcEvent.OBSERVABILITY_CONSENT_SET,
+        ipcEvent.OBSERVABILITY_OPERATION_OPEN,
       ].sort()
     );
     expect(ipcMain.listeners[ipcEvent.OBSERVABILITY_RECORD]).toBeDefined();
@@ -815,6 +1168,40 @@ describe("shutdown", () => {
 
     expect(ipcMain.handlers).toEqual({});
     expect(ipcMain.listeners).toEqual({});
+  });
+
+  it("flushes open operations and the session records before the journal closes", async () => {
+    const { runtime, ipcMain } = setup();
+    init(runtime, ipcMain);
+    const id = mintedId(runtime, 1, openOp(ipcMain, 1));
+    sendRecord(ipcMain, 1, { kind: "stateSaveSend", sendMs: 4 });
+    sendRecord(ipcMain, 1, { kind: "metaChange", outcome: "droppedInFlight" });
+    const observer = vi.mocked(setStateSaveObserver).mock.calls.at(-1)?.[0];
+    observer?.({ stringifyMs: 1, writeMs: 2, bytes: 200 * 1024 });
+
+    await runtime.shutdown(0);
+
+    const records = journalRecords();
+    expect(records.filter((r) => r.kind === "operation")).toEqual([
+      expect.objectContaining({ operationId: id, outcome: "abandoned" }),
+    ]);
+    expect(records.filter((r) => r.kind === "stateSaveSummary")).toEqual([
+      expect.objectContaining({
+        count: 1,
+        reason: "quit",
+        sendMs: { p50: 4, p95: 4, max: 4 },
+        writeMs: { p50: 2, p95: 2, max: 2 },
+        sizeBucket: "100KB-1MB",
+      }),
+    ]);
+    expect(records.filter((r) => r.kind === "metaChangeCounts")).toEqual([
+      expect.objectContaining({
+        received: 0,
+        droppedOwnWrite: 0,
+        droppedInFlight: 1,
+      }),
+    ]);
+    expect(setStateSaveObserver).toHaveBeenLastCalledWith(undefined);
   });
 
   it("flushes the journal before resolving, without waiting on its timer", async () => {

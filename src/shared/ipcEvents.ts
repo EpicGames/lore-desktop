@@ -72,6 +72,9 @@ export enum ipcEvent {
   // (src/shared/observability.ts); main validates it, as plugins can send too.
   OBSERVABILITY_RECORD = "observability:record",
   OBSERVABILITY_CAPABILITIES = "observability:capabilities",
+  // Request/response: main issues the id so the renderer cannot forge one.
+  // Payload is ObservabilityOperationOpenRequest; resolves undefined when refused.
+  OBSERVABILITY_OPERATION_OPEN = "observability:operation-open",
   // Consent has its own channels because SAVE_APP_SETTINGS strips the consent
   // keys: only these can record a choice.
   OBSERVABILITY_CONSENT_GET = "observability:consent-get",

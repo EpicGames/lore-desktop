@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { createAsyncThunk } from "@reduxjs/toolkit";
+import { fromOperationRef } from "@renderer/observability/operationRefs";
 
 import { setDirectoryListings } from "../slices/filesTreeSlice";
 
@@ -58,8 +59,10 @@ function depthOf(path: string): number {
 // and commits against it, acts on `failedPaths`. Total failure still rejects.
 export const filesTreeListDirectories = createAsyncThunk<
   DirectoryListingsResult,
-  { hashId: string; paths: string[] }
->("filesTree/listDirectories", async ({ hashId, paths }, thunkApi) => {
+  { hashId: string; paths: string[]; operation?: string }
+>("filesTree/listDirectories", async (args, thunkApi) => {
+  const { hashId, paths, operation: operationRef } = args;
+  const operation = fromOperationRef(operationRef);
   // Shallowest first: the reducer drops a listing whose parent isn't grafted yet.
   const ordered = [...new Set(paths.map(normalize))].sort((a, b) => {
     const depth = depthOf(a) - depthOf(b);
@@ -77,7 +80,12 @@ export const filesTreeListDirectories = createAsyncThunk<
     while (next < ordered.length) {
       const index = next++;
       try {
-        results[index] = await window.api.getRepositoryFs(0, ordered[index]);
+        const path = ordered[index];
+        results[index] = await (operation
+          ? operation.ipc("getRepositoryFs", () =>
+              window.api.getRepositoryFs(0, path)
+            )
+          : window.api.getRepositoryFs(0, path));
       } catch {
         // Reported via failedPaths below.
       }

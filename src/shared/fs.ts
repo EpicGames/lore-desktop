@@ -118,6 +118,12 @@ export const REPOSITORY_METADATA_FOLDER_NAMES: readonly string[] = [
   ".lore",
 ];
 
+// Only the kind crosses IPC: the entry's name and path stay in main, because
+// the payload feeds observability records that must not carry paths.
+export type MetaChangeKind = "config" | "identity" | "lock" | "other" | "view";
+
+export type RepositoryMetaChange = { kinds: MetaChangeKind[] };
+
 // Expects a forward-slash, repo-relative path; matches the folder itself and
 // anything inside it, but not a same-named folder deeper in the tree.
 export const isRepositoryMetadataPath = (relativePath: string): boolean =>

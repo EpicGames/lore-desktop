@@ -9,6 +9,9 @@ import {
   MAX_CONCURRENT_PER_SCOPE,
 } from "./loreQueue";
 
+import type { LoreQueueCallContext } from "./loreQueue";
+import type { OperationHandle } from "@renderer/observability/operation";
+
 // Each test uses a UNIQUE key. loreQueue keeps module-level state (queue,
 // inFlightByKey, lastResultByKey) with no reset hook, so unique keys isolate
 // tests. Tests omitting minIntervalMs default to 0 (no time-cache).
@@ -406,6 +409,114 @@ describe("enqueueLoreCall enqueuedAt context", () => {
       enqueueLoreCall(key, cacheHit, { minIntervalMs: 60_000 })
     ).resolves.toBe("cached");
     expect(cacheHit).not.toHaveBeenCalled();
+  });
+});
+
+describe("enqueueLoreCall operation", () => {
+  function makeOperation() {
+    return {
+      joined: vi.fn(),
+      cached: vi.fn(),
+    } as unknown as OperationHandle & {
+      joined: ReturnType<typeof vi.fn>;
+      cached: ReturnType<typeof vi.fn>;
+    };
+  }
+
+  function contextOf(fn: ReturnType<typeof vi.fn>): LoreQueueCallContext {
+    return (fn.mock.calls[0] as unknown[])[0] as LoreQueueCallContext;
+  }
+
+  it("hands fn a run to report command ids on", async () => {
+    const fn = vi.fn(async () => "ok");
+
+    await enqueueLoreCall(uniqueKey("op-run"), fn);
+
+    expect(typeof contextOf(fn).run.reportCommandId).toBe("function");
+  });
+
+  it("records the in-flight run's command ids on a joiner, including later ones", async () => {
+    const key = uniqueKey("op-join");
+    const d = makeDeferred<string>();
+    const starterOp = makeOperation();
+    const joinerOp = makeOperation();
+    const first = vi.fn(() => d.promise);
+
+    const p1 = enqueueLoreCall(key, first, { operation: starterOp });
+    await Promise.resolve();
+    contextOf(first).run.reportCommandId("cmd-a");
+    const p2 = enqueueLoreCall(key, vi.fn(), { operation: joinerOp });
+    expect(joinerOp.joined.mock.calls).toEqual([["cmd-a"]]);
+
+    contextOf(first).run.reportCommandId("cmd-b");
+    d.resolve("shared");
+    await expect(Promise.all([p1, p2])).resolves.toEqual(["shared", "shared"]);
+
+    expect(joinerOp.joined.mock.calls).toEqual([["cmd-a"], ["cmd-b"]]);
+    expect(joinerOp.cached).not.toHaveBeenCalled();
+    expect(starterOp.joined).not.toHaveBeenCalled();
+    expect(starterOp.cached).not.toHaveBeenCalled();
+  });
+
+  it("records a queued same-tick dupe served by the run as a joiner", async () => {
+    const key = uniqueKey("op-dupe");
+    const d = makeDeferred<string>();
+    const first = vi.fn(() => d.promise);
+    const dupe = vi.fn(async () => "dupe");
+    const dupeOp = makeOperation();
+
+    const p1 = enqueueLoreCall(key, first);
+    const p2 = enqueueLoreCall(key, dupe, { operation: dupeOp });
+    await Promise.resolve();
+    contextOf(first).run.reportCommandId("cmd-a");
+    d.resolve("shared");
+
+    await expect(Promise.all([p1, p2])).resolves.toEqual(["shared", "shared"]);
+    expect(dupe).not.toHaveBeenCalled();
+    expect(dupeOp.joined.mock.calls).toEqual([["cmd-a"]]);
+  });
+
+  it("records cached on a cache hit, not on the call that filled it", async () => {
+    const key = uniqueKey("op-cache");
+    const fillOp = makeOperation();
+    await enqueueLoreCall(key, async () => "cached", {
+      minIntervalMs: 60_000,
+      operation: fillOp,
+    });
+    const hitOp = makeOperation();
+
+    await expect(
+      enqueueLoreCall(key, vi.fn(), { minIntervalMs: 60_000, operation: hitOp })
+    ).resolves.toBe("cached");
+
+    expect(hitOp.cached).toHaveBeenCalledTimes(1);
+    expect(hitOp.joined).not.toHaveBeenCalled();
+    expect(fillOp.cached).not.toHaveBeenCalled();
+    expect(fillOp.joined).not.toHaveBeenCalled();
+  });
+
+  it("does not attach a force caller's operation to the run it replaces", async () => {
+    const key = uniqueKey("op-force");
+    const d1 = makeDeferred<string>();
+    const d2 = makeDeferred<string>();
+    const first = vi.fn(() => d1.promise);
+    const forced = vi.fn(() => d2.promise);
+    const forceOp = makeOperation();
+
+    const p1 = enqueueLoreCall(key, first);
+    await Promise.resolve();
+    contextOf(first).run.reportCommandId("cmd-a");
+    const p2 = enqueueLoreCall(key, forced, {
+      force: true,
+      operation: forceOp,
+    });
+    d1.resolve("one");
+    await p1;
+    await Promise.resolve();
+    d2.resolve("two");
+    await expect(p2).resolves.toBe("two");
+
+    expect(forceOp.joined).not.toHaveBeenCalled();
   });
 });
 

@@ -3,6 +3,9 @@
 
 import { LoreBranchLocation, LoreEventTag } from "@lore-vcs/sdk/types/enums";
 import { createSelector } from "@reduxjs/toolkit";
+import { getActiveOperation } from "@renderer/observability/activeOperations";
+import { openOperation } from "@renderer/observability/operation";
+import { toOperationRef } from "@renderer/observability/operationRefs";
 import { loreBranchCreate } from "@renderer/state/actions/loreBranchCreate";
 import { loreBranchRestore } from "@renderer/state/actions/loreBranchRestore";
 import { loreBranchSwitch } from "@renderer/state/actions/loreBranchSwitch";
@@ -29,7 +32,10 @@ import {
   lastLoadedRepositorySelector,
 } from "@renderer/state/selectors/lastLoadedRepositorySelector";
 import { setBranchFilter } from "@renderer/state/slices/globalSlice";
-import { awaitLoreInvoke } from "@renderer/utils/awaitLoreInvoke";
+import {
+  awaitLoreInvoke,
+  isCancellation,
+} from "@renderer/utils/awaitLoreInvoke";
 import { branchCreateErrorMessage } from "@renderer/utils/branchCreateErrorMessage";
 import { validateBranchName } from "@renderer/utils/branchNameValidation";
 import i18nInstance from "@renderer/utils/i18n";
@@ -70,7 +76,9 @@ import type {
 } from "@lore-vcs/desktop-plugins-sdk";
 import type { LoreRevisionHistoryArgs } from "@lore-vcs/sdk/types/args";
 import type { LoreRevisionHistoryEntryEventData } from "@lore-vcs/sdk/types/events";
+import type { OperationHandle } from "@renderer/observability/operation";
 import type { RevisionHistoryMetadata } from "@renderer/state/actions/loreRevisionHistory";
+import type { BranchListRefreshRule } from "@renderer/state/middlewares/branchListRefreshRules";
 import type { RootState } from "@renderer/state/store";
 import type { MergedBranch } from "@renderer/utils/combineBranchListsByName";
 
@@ -423,6 +431,89 @@ function getActiveRepo(state: RootState): {
 }
 
 // ---------------------------------------------------------------------------
+// Branch Explorer operation: settled "ok" once its reads go quiet
+// ---------------------------------------------------------------------------
+
+// The graph has no paint mark and keeps fetching as it lays out, so the open
+// ends when no tagged read has been in flight for this long.
+const BRANCH_EXPLORER_IDLE_MS = 1000;
+// The plugin bundle loads before the graph starts its first read, which can
+// take seconds; an open with no read by then has nothing left to wait for.
+export const BRANCH_EXPLORER_FIRST_READ_GRACE_MS = 10_000;
+
+let explorerReads:
+  | {
+      operation: OperationHandle;
+      inFlight: number;
+      idleTimer?: ReturnType<typeof setTimeout>;
+    }
+  | undefined;
+
+// The first read cancels the grace timer through beginExplorerRead, which
+// shares its slot with the idle timer.
+export function startBranchExplorerReads(operation: OperationHandle): void {
+  clearTimeout(explorerReads?.idleTimer);
+  const reads: NonNullable<typeof explorerReads> = { operation, inFlight: 0 };
+  reads.idleTimer = setTimeout(() => {
+    reads.idleTimer = undefined;
+    operation.settle("ok");
+  }, BRANCH_EXPLORER_FIRST_READ_GRACE_MS);
+  explorerReads = reads;
+}
+
+export function stopBranchExplorerReads(): void {
+  clearTimeout(explorerReads?.idleTimer);
+  explorerReads = undefined;
+}
+
+// Tags one read with the open Branch Explorer operation, if any; call the
+// returned function exactly once when the read ends.
+function beginExplorerRead():
+  | { operation: OperationHandle; end: () => void }
+  | undefined {
+  const operation = getActiveOperation("branchExplorer");
+  if (!operation) return undefined;
+  if (explorerReads?.operation !== operation) {
+    clearTimeout(explorerReads?.idleTimer);
+    explorerReads = { operation, inFlight: 0 };
+  }
+  const reads = explorerReads;
+  reads.inFlight += 1;
+  clearTimeout(reads.idleTimer);
+  reads.idleTimer = undefined;
+  let ended = false;
+  const end = (): void => {
+    if (ended) return;
+    ended = true;
+    reads.inFlight -= 1;
+    // Stopped or replaced: the page closed, and its operation with it.
+    if (reads.inFlight > 0 || explorerReads !== reads) return;
+    reads.idleTimer = setTimeout(() => {
+      reads.idleTimer = undefined;
+      reads.operation.settle("ok");
+    }, BRANCH_EXPLORER_IDLE_MS);
+  };
+  return { operation, end };
+}
+
+// Branch list reads the plugin triggers, tagged so they keep the open alive.
+function dispatchExplorerBranchList(
+  host: RendererCommandHost,
+  repo: { id: string; repositoryPath: string },
+  rule: BranchListRefreshRule
+): Promise<unknown> {
+  const read = beginExplorerRead();
+  const listed = dispatchBranchListRefresh(
+    host.dispatch,
+    repo,
+    rule,
+    read ? { operation: toOperationRef(read.operation) } : {}
+  );
+  if (read) listed.then(read.end, read.end);
+  return listed;
+}
+
+// ---------------------------------------------------------------------------
 // Module-level cohort batcher — lazily created on first streaming command
 // invocation. Shared across all calls so same-tick requests coalesce.
 // ---------------------------------------------------------------------------
@@ -459,8 +550,8 @@ export const repository = defineRendererDomain({
         const state = host.getState();
         const repo = getActiveRepo(state);
         if (!repo) return;
-        dispatchBranchListRefresh(
-          host.dispatch,
+        void dispatchExplorerBranchList(
+          host,
           repo,
           branchListRefreshRule("view")
         );
@@ -472,8 +563,8 @@ export const repository = defineRendererDomain({
         const state = host.getState();
         const repo = getActiveRepo(state);
         if (!repo) return;
-        dispatchBranchListRefresh(
-          host.dispatch,
+        void dispatchExplorerBranchList(
+          host,
           repo,
           branchListRefreshRule("view")
         );
@@ -491,12 +582,15 @@ export const repository = defineRendererDomain({
         // @epicgames/eds-react CSS into the domain graph.
         import("@renderer/state/actions/loreBranchListArchived").then(
           ({ loreBranchListArchived }) => {
-            host.dispatch(
+            const read = beginExplorerRead();
+            const listed = host.dispatch(
               loreBranchListArchived({
                 repositoryId: repo.id,
                 path: repo.repositoryPath,
+                ...(read && { operation: toOperationRef(read.operation) }),
               })
             );
+            if (read) listed.then(read.end, read.end);
           }
         );
       },
@@ -510,7 +604,8 @@ export const repository = defineRendererDomain({
         const state = host.getState();
         const repo = getActiveRepo(state);
         if (!repo) return;
-        host.dispatch(
+        const read = beginExplorerRead();
+        const fetched = host.dispatch(
           loreRevisionHistory({
             path: repo.repositoryPath,
             repositoryId: repo.id,
@@ -518,8 +613,10 @@ export const repository = defineRendererDomain({
             branchKey: args.branchId,
             onlyBranch: true,
             surface: "branchExplorer",
+            ...(read && { operation: toOperationRef(read.operation) }),
           })
         );
+        if (read) fetched.then(read.end, read.end);
       },
     },
   } satisfies DataImplsFor<RepositoryData>,
@@ -542,28 +639,37 @@ export const repository = defineRendererDomain({
   } satisfies EventBindingsFor<RepositoryEvents>,
 
   commands: {
-    "repository.switch": (
+    "repository.switch": async (
       host: RendererCommandHost,
       args: { branch: string }
-    ) =>
-      host
-        .dispatch(
-          loreBranchSwitch({
-            repositoryPath:
-              host.getState().repositories.list[
-                host.getState().repositories.lastLoadedRepositoryHash
-              ]?.repositoryPath ?? "",
-            branch: args.branch,
-            repositoryId:
-              host.getState().repositories.list[
-                host.getState().repositories.lastLoadedRepositoryHash
-              ]?.id ?? "",
-            // Branch Explorer shows its own in-row busy indicator but swallows
-            // the rejection, so the failure has to be reported host-side.
-            showProgress: true,
-          })
-        )
-        .unwrap(),
+    ) => {
+      const operation = openOperation("switchBranch", "plugin");
+      try {
+        await host
+          .dispatch(
+            loreBranchSwitch({
+              repositoryPath:
+                host.getState().repositories.list[
+                  host.getState().repositories.lastLoadedRepositoryHash
+                ]?.repositoryPath ?? "",
+              branch: args.branch,
+              repositoryId:
+                host.getState().repositories.list[
+                  host.getState().repositories.lastLoadedRepositoryHash
+                ]?.id ?? "",
+              // Branch Explorer shows its own in-row busy indicator but swallows
+              // the rejection, so the failure has to be reported host-side.
+              showProgress: true,
+              operation: toOperationRef(operation),
+            })
+          )
+          .unwrap();
+      } catch (error) {
+        operation.settle(isCancellation(error) ? "cancelled" : "error");
+        throw error;
+      }
+      operation.settle("ok");
+    },
 
     "repository.create": async (
       host: RendererCommandHost,
@@ -680,6 +786,7 @@ export const repository = defineRendererDomain({
             revisionNumber,
             title,
             branchId,
+            trigger: "plugin",
           })
         )
         .unwrap();
@@ -688,8 +795,8 @@ export const repository = defineRendererDomain({
     "repository.refreshBranches": async (host: RendererCommandHost) => {
       const repo = getActiveRepo(host.getState());
       if (!repo) return;
-      await dispatchBranchListRefresh(
-        host.dispatch,
+      await dispatchExplorerBranchList(
+        host,
         repo,
         branchListRefreshRule("manual")
       );
@@ -993,10 +1100,13 @@ export const repository = defineRendererDomain({
         return;
       }
 
+      const read = beginExplorerRead();
+
       // The invoke runs concurrently; onEvent feeds the queue.
       const invokePromise = awaitLoreInvoke<LoreRevisionHistoryArgs>({
         resolveOnComplete: true,
         signal: controller.signal,
+        operation: read?.operation,
         args: {
           commandId,
           loreLibCall: "revisionHistory",
@@ -1056,6 +1166,7 @@ export const repository = defineRendererDomain({
       // On success or failure (including abort): fail-soft, deliver what
       // arrived, close the stream.
       const settle = () => {
+        read?.end();
         unregister();
         ctx.signal.removeEventListener("abort", stopWalk);
         finalizePartial();
