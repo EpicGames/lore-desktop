@@ -72,6 +72,7 @@ import { shutdownLoreWorker } from "./lore/loreWorkerManager";
 import { buildApplicationMenu } from "./menu";
 import { startObservability } from "./observability/bootstrap";
 import { createGrantConfirmer } from "./observability/confirmGrant";
+import { initPerformanceSettingsIPC } from "./performanceSettingsIPC";
 import { handleOpenFile } from "./plugins/install/openFileDialog";
 import {
   initPluginManagementIPC,
@@ -717,6 +718,7 @@ app
     const appSettings = await loadAppSettings();
 
     initDbIPC(ipcMain);
+    initPerformanceSettingsIPC(ipcMain);
     // After setupDatabase: it reads the stored consent choice.
     observability.afterDatabaseReady(ipcMain);
     initAutoUpdaterIPC(ipcMain);

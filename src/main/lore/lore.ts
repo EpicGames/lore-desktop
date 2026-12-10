@@ -60,6 +60,7 @@ import {
   isLoreCommandName,
   type LoreCommandName,
 } from "../lore-allowlist";
+import { getClonePerformanceOverrides } from "../performanceSettingsIPC";
 import { broadCastEventToViews } from "../utils/broadcastEventToViews";
 
 import type { Lane } from "../observability/types";
@@ -453,6 +454,12 @@ export function initLoreIPC(
         delete loreLibArgs.view;
         delete loreLibArgs.prefetch;
         delete loreLibArgs.sharedStorePath;
+        if (isClone && !loreLibArgs.bare) {
+          const cloneOverrides = await getClonePerformanceOverrides();
+          if (cloneOverrides.sharedStorePath) {
+            loreLibArgs.sharedStorePath = cloneOverrides.sharedStorePath;
+          }
+        }
         // Omitted means "leave alone"; empty array means "write empty file".
         if (args.viewRules !== undefined) {
           viewFilePath = await writeViewFile(args.viewRules);

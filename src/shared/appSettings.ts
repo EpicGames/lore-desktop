@@ -11,6 +11,8 @@ export type AppSettings = {
   pendingUpdateVersion?: string;
   observabilityConsent?: ObservabilityConsentChoice;
   observabilityDataListVersion?: number;
+  performanceSharedStorePath?: string;
+  performanceUseBackgroundService?: boolean;
 };
 
 export type RuntimeSettings = {

@@ -69,6 +69,7 @@ import longRunningOperationsReducer from "./slices/longRunningOperationsSlice";
 import observabilityReducer from "./slices/observabilitySlice";
 import orgsReducer from "./slices/orgsSlice";
 import pendingViewApplyReducer from "./slices/pendingViewApplySlice";
+import performanceSettingsReducer from "./slices/performanceSettingsSlice";
 import pluginContributionsReducer from "./slices/pluginContributionsSlice";
 import pluginsScreenReducer from "./slices/pluginsScreenSlice";
 import repositoriesReducer from "./slices/repositoriesSlice";
@@ -121,6 +122,7 @@ const combinedReducer = combineReducers({
   uefnDialog: uefnDialogReducer,
   workspaceViewRequest: workspaceViewRequestReducer,
   observability: observabilityReducer,
+  performanceSettings: performanceSettingsReducer,
   // add other reducers here
 });
 

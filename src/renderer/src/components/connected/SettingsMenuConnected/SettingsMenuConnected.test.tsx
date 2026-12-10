@@ -4,6 +4,7 @@
 // @vitest-environment jsdom
 
 import { openPrivacySettings } from "@renderer/state/slices/observabilitySlice";
+import { openPerformanceSettings } from "@renderer/state/slices/performanceSettingsSlice";
 import { openPluginsScreen } from "@renderer/state/slices/pluginsScreenSlice";
 import { openUpdatesModal } from "@renderer/state/slices/updatesSlice";
 import i18n from "@renderer/utils/i18n";
@@ -80,6 +81,15 @@ describe("SettingsMenuConnected", () => {
     fireEvent.click(screen.getByText(i18n.t("settings.menu.plugins")));
 
     expect(mockDispatch).toHaveBeenCalledWith(openPluginsScreen());
+  });
+
+  it("dispatches openPerformanceSettings for the Performance item", async () => {
+    renderMenu();
+    await openMenu();
+
+    fireEvent.click(screen.getByText(i18n.t("settings.menu.performance")));
+
+    expect(mockDispatch).toHaveBeenCalledWith(openPerformanceSettings());
   });
 
   it("dispatches openUpdatesModal for the About / Updates item", async () => {

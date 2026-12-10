@@ -13,6 +13,7 @@ import {
 } from "@epicgames/eds-react";
 import { useAppDispatch, useAppSelector } from "@renderer/state/hooks";
 import { openPrivacySettings } from "@renderer/state/slices/observabilitySlice";
+import { openPerformanceSettings } from "@renderer/state/slices/performanceSettingsSlice";
 import { openPluginsScreen } from "@renderer/state/slices/pluginsScreenSlice";
 import { openUpdatesModal } from "@renderer/state/slices/updatesSlice";
 import { useCallback, useRef } from "react";
@@ -22,8 +23,15 @@ import { setPluginsScreenOpener } from "../PluginsScreenConnected/pluginsScreenO
 
 import type { CssProps } from "@renderer/theme/styles";
 
-type SettingsMenuItem = { id: "plugins" | "privacy" | "about"; label: string };
+type SettingsMenuItem = {
+  id: "performance" | "plugins" | "privacy" | "about";
+  label: string;
+};
 
+const PERFORMANCE_ITEM: SettingsMenuItem = {
+  id: "performance",
+  label: "settings.menu.performance",
+};
 const PLUGINS_ITEM: SettingsMenuItem = {
   id: "plugins",
   label: "settings.menu.plugins",
@@ -38,8 +46,13 @@ const ABOUT_ITEM: SettingsMenuItem = {
 };
 // MenuSection only accepts MenuItem children, so a hidden item is left out of
 // the list rather than rendered as null.
-const LOCAL_MENU_ITEMS = [PLUGINS_ITEM, ABOUT_ITEM];
-const REMOTE_MENU_ITEMS = [PLUGINS_ITEM, PRIVACY_ITEM, ABOUT_ITEM];
+const LOCAL_MENU_ITEMS = [PERFORMANCE_ITEM, PLUGINS_ITEM, ABOUT_ITEM];
+const REMOTE_MENU_ITEMS = [
+  PERFORMANCE_ITEM,
+  PLUGINS_ITEM,
+  PRIVACY_ITEM,
+  ABOUT_ITEM,
+];
 
 const wrapperStyle: CssProps = {
   position: "relative",
@@ -73,7 +86,9 @@ export const SettingsMenuConnected = () => {
 
   const handleAction = useCallback(
     (id: string | number) => {
-      if (id === "plugins") {
+      if (id === "performance") {
+        dispatch(openPerformanceSettings());
+      } else if (id === "plugins") {
         setPluginsScreenOpener(triggerRef.current);
         dispatch(openPluginsScreen());
       } else if (id === "about") {

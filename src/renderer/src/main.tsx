@@ -16,6 +16,7 @@ import { BackgroundProcessesToastConnected } from "./components/connected/Backgr
 import { ConfirmationDialogConnected } from "./components/connected/ConfirmationDialogConnected";
 import { ConsentDialogConnected } from "./components/connected/ConsentDialogConnected";
 import { InstallPluginModalConnected } from "./components/connected/InstallPluginModalConnected";
+import { PerformanceSettingsModalConnected } from "./components/connected/PerformanceSettingsModalConnected";
 import { PluginsScreenConnected } from "./components/connected/PluginsScreenConnected";
 import { PrivacySettingsModalConnected } from "./components/connected/PrivacySettingsModalConnected";
 import { UefnUnsupportedDialogConnected } from "./components/connected/UefnUnsupportedDialogConnected";
@@ -65,6 +66,7 @@ createRoot(rootElement).render(
         <WorkspaceViewRequestModalConnected />
         <ConsentDialogConnected />
         <PrivacySettingsModalConnected />
+        <PerformanceSettingsModalConnected />
       </main>
     </Router>
   </Provider>

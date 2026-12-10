@@ -36,6 +36,12 @@ import type {
   ObservabilityRecordPayload,
 } from "@shared/observability";
 import type {
+  PerformanceSettings,
+  PerformanceSettingsResult,
+  PerformanceSettingsUpdate,
+  PerformanceSharedStorePickResult,
+} from "@shared/performanceSettings";
+import type {
   PluginMgmtChangedPayload,
   PluginMgmtInstallArgs,
   PluginMgmtInstallProgressPayload,
@@ -142,6 +148,12 @@ export interface Api {
   setObservabilityConsent(
     choice: ObservabilityConsentChoice
   ): Promise<ObservabilityConsentSetResult>;
+
+  getPerformanceSettings(): Promise<PerformanceSettings>;
+  setPerformanceSettings(
+    update: PerformanceSettingsUpdate
+  ): Promise<PerformanceSettingsResult>;
+  pickPerformanceSharedStorePath(): Promise<PerformanceSharedStorePickResult>;
 
   setConsoleHeight(height: number): void;
   onConsoleReplayInProgress(
@@ -385,6 +397,14 @@ const api: Api = {
     ipcRenderer.invoke(ipcEvent.OBSERVABILITY_CONSENT_GET),
   setObservabilityConsent: (choice) =>
     ipcRenderer.invoke(ipcEvent.OBSERVABILITY_CONSENT_SET, choice),
+
+  // Performance settings
+  getPerformanceSettings: () =>
+    ipcRenderer.invoke(ipcEvent.PERFORMANCE_SETTINGS_GET),
+  setPerformanceSettings: (update) =>
+    ipcRenderer.invoke(ipcEvent.PERFORMANCE_SETTINGS_SET, update),
+  pickPerformanceSharedStorePath: () =>
+    ipcRenderer.invoke(ipcEvent.PERFORMANCE_SETTINGS_PICK_SHARED_STORE_PATH),
 
   // Console commands
   setConsoleHeight: (height) =>

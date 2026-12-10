@@ -5,6 +5,7 @@ import path from "path";
 
 import { ipcEvent } from "@shared/ipcEvents";
 import { OBSERVABILITY_CONSENT_SETTING_KEYS } from "@shared/observability";
+import { PERFORMANCE_SETTING_KEYS } from "@shared/performanceSettings";
 import { isPersistedSliceKey } from "@shared/reduxStateSlices";
 import Database from "better-sqlite3";
 import { app } from "electron";
@@ -252,17 +253,21 @@ export const saveAppSettings = (settings: AppSettings) => {
   log.debug("App settings saved");
 };
 
-const consentSettingKeys: readonly string[] =
-  OBSERVABILITY_CONSENT_SETTING_KEYS;
+const restrictedSettingKeys: readonly string[] = [
+  ...OBSERVABILITY_CONSENT_SETTING_KEYS,
+  ...PERFORMANCE_SETTING_KEYS,
+];
 
 // The renderer, plugins included, is untrusted: accept only a plain object and
-// drop the consent keys, which only the dedicated consent path may write.
+// drop main-owned keys, which only their dedicated IPC paths may write.
 const sanitizeRendererAppSettings = (value: unknown): AppSettings | null => {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     return null;
   }
   return Object.fromEntries(
-    Object.entries(value).filter(([key]) => !consentSettingKeys.includes(key))
+    Object.entries(value).filter(
+      ([key]) => !restrictedSettingKeys.includes(key)
+    )
   ) as AppSettings;
 };
 

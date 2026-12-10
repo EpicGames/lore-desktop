@@ -110,6 +110,29 @@ describe("app settings merge", () => {
     });
   });
 
+  it("drops performance keys from renderer SAVE_APP_SETTINGS payloads", () => {
+    saveAppSettings({
+      performanceSharedStorePath: "/safe/store",
+      performanceUseBackgroundService: false,
+    });
+    const handlers = registerHandlers();
+
+    handlers[ipcEvent.SAVE_APP_SETTINGS](
+      {},
+      {
+        fileBrowserSidebarWidth: 280,
+        performanceSharedStorePath: "/forged/path",
+        performanceUseBackgroundService: true,
+      }
+    );
+
+    expect(loadAppSettings()).toEqual({
+      performanceSharedStorePath: "/safe/store",
+      performanceUseBackgroundService: false,
+      fileBrowserSidebarWidth: 280,
+    });
+  });
+
   it.each([null, undefined, "settings", 42, true, [{ width: 1 }]])(
     "ignores a %j payload from the renderer",
     (payload) => {

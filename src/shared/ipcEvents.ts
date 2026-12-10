@@ -84,6 +84,12 @@ export enum ipcEvent {
   OBSERVABILITY_CONSENT_GET = "observability:consent-get",
   OBSERVABILITY_CONSENT_SET = "observability:consent-set",
 
+  // Performance settings live in main so shared-store paths come only from
+  // main's folder picker and service/shared-store SDK toggles stay confined.
+  PERFORMANCE_SETTINGS_GET = "performance:settings-get",
+  PERFORMANCE_SETTINGS_SET = "performance:settings-set",
+  PERFORMANCE_SETTINGS_PICK_SHARED_STORE_PATH = "performance:pick-shared-store-path",
+
   LORE_INVOKE = "lore:invoke",
   LORE_INVOKE_END = "lore:invoke:end",
   LORE_EVENT = "lore:event",
