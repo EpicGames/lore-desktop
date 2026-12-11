@@ -14,10 +14,15 @@ import {
   releaseProgressRowCommand,
   runProgressRowCommand,
 } from "@renderer/utils/loreProgressRowCommands";
+import {
+  enqueueLoreCall,
+  MAX_CONCURRENT_PER_SCOPE,
+} from "@renderer/utils/loreQueue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { progressRowIdFor } from "../../actions/progressRow";
 import longRunningOperationsReducer, {
+  selectActivityRows,
   selectLockWaitingCommands,
   selectLongRunningOperationRows,
 } from "../../slices/longRunningOperationsSlice";
@@ -30,6 +35,8 @@ import type { ProgressRowRequest } from "../../actions/progressRow";
 import type { LoreEvent } from "@lore-vcs/sdk/types/events";
 import type { Middleware, UnknownAction } from "@reduxjs/toolkit";
 import type { IpcLoreEventBatch } from "@shared/invoke";
+
+vi.mock("@renderer/utils/hiResNow", () => ({ hiResNow: () => Date.now() }));
 
 const REPOSITORY_PATH = "/Users/me/projects/game";
 const T0 = 1_700_000_000_000;
@@ -374,6 +381,203 @@ describe("longRunningOperationsMiddleware", () => {
     expect(
       store.getState().longRunningOperations.inFlight.map((c) => c.commandId)
     ).toEqual(["b"]);
+  });
+
+  describe("renderer queue wait", () => {
+    const flush = async () => {
+      for (let i = 0; i < 5; i++) await Promise.resolve();
+    };
+    const activity = (id: string) => ({
+      id,
+      command: "repositoryStatus",
+      repositoryPath: "/queue-repo",
+      trigger: "background" as const,
+    });
+    const queueBehindBusy = (scope: string) => {
+      let release = () => {};
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const busy = Array.from({ length: MAX_CONCURRENT_PER_SCOPE }, (_, i) =>
+        enqueueLoreCall(`${scope}:busy:${i}`, () => gate, { scope })
+      );
+      return {
+        release: async () => {
+          release();
+          await Promise.all(busy);
+        },
+      };
+    };
+
+    it("shows a call that waited 3 s for a slot as one queued row", async () => {
+      const store = makeStore();
+      const scope = "/queue-repo-1";
+      const busy = queueBehindBusy(scope);
+      const call = enqueueLoreCall("q1", () => Promise.resolve("ok"), {
+        scope,
+        activity: activity("queued-1"),
+      });
+      await flush();
+
+      vi.advanceTimersByTime(LONG_RUNNING_THRESHOLD_MS - 1);
+      expect(selectActivityRows(store.getState()).background).toEqual([]);
+
+      vi.advanceTimersByTime(1);
+      expect(selectActivityRows(store.getState()).background).toEqual([
+        expect.objectContaining({
+          commandId: "queued-1",
+          phase: "queued",
+          startedAt: T0,
+        }),
+      ]);
+
+      await busy.release();
+      await call;
+      await flush();
+      expect(selectActivityRows(store.getState()).background).toEqual([]);
+    });
+
+    it("lets main's entry replace the queue row for the same command", async () => {
+      const store = makeStore();
+      const scope = "/queue-repo-2";
+      const busy = queueBehindBusy(scope);
+      let finish = () => {};
+      const call = enqueueLoreCall(
+        "q2",
+        () =>
+          new Promise<string>((resolve) => {
+            finish = () => resolve("ok");
+          }),
+        { scope, activity: activity("queued-2") }
+      );
+      vi.advanceTimersByTime(LONG_RUNNING_THRESHOLD_MS);
+      await busy.release();
+      await flush();
+      expect(selectActivityRows(store.getState()).background).toEqual([
+        expect.objectContaining({ commandId: "queued-2", phase: "working" }),
+      ]);
+
+      pushInFlight({
+        commands: [
+          {
+            commandId: "queued-2",
+            command: "repositoryStatus",
+            repositoryPath: "/queue-repo",
+            phase: "working",
+            trigger: "background",
+            cancellable: true,
+            startedAt: T0,
+          },
+        ],
+      });
+      const rowsNow = selectActivityRows(store.getState()).background;
+      expect(rowsNow).toHaveLength(1);
+      expect(rowsNow[0]).toMatchObject({ cancellable: true });
+
+      finish();
+      await call;
+    });
+
+    it("drops the queue row when the invoke ends, before the call settles", async () => {
+      const store = makeStore();
+      let finish = () => {};
+      const call = enqueueLoreCall(
+        "q4",
+        () =>
+          new Promise<string>((resolve) => {
+            finish = () => resolve("ok");
+          }),
+        { activity: activity("queued-4") }
+      );
+      vi.advanceTimersByTime(LONG_RUNNING_THRESHOLD_MS);
+      await flush();
+      expect(store.getState().longRunningOperations.queued).toHaveLength(1);
+
+      endInvoke("queued-4");
+      expect(store.getState().longRunningOperations.queued).toEqual([]);
+
+      let finishOther = () => {};
+      const other = enqueueLoreCall(
+        "q5",
+        () =>
+          new Promise<string>((resolve) => {
+            finishOther = () => resolve("ok");
+          }),
+        { activity: activity("queued-5") }
+      );
+      await flush();
+      vi.advanceTimersByTime(LONG_RUNNING_THRESHOLD_MS);
+      expect(
+        store.getState().longRunningOperations.queued.map((q) => q.commandId)
+      ).toEqual(["queued-5"]);
+
+      finish();
+      await call;
+      finishOther();
+      await other;
+    });
+
+    it("reveals a younger row at its own threshold after the oldest is removed", async () => {
+      const store = makeStore();
+      const scope = "/queue-repo-5";
+      const busy = queueBehindBusy(scope);
+      const controller = new AbortController();
+      const older = enqueueLoreCall("q6", () => Promise.resolve("never"), {
+        scope,
+        signal: controller.signal,
+        activity: activity("queued-6"),
+      });
+      older.catch(() => {});
+      await flush();
+      vi.advanceTimersByTime(1000);
+      const younger = enqueueLoreCall("q7", () => Promise.resolve("ok"), {
+        scope,
+        activity: activity("queued-7"),
+      });
+      await flush();
+
+      vi.advanceTimersByTime(1000);
+      controller.abort();
+      await flush();
+
+      vi.advanceTimersByTime(LONG_RUNNING_THRESHOLD_MS - 2000);
+      expect(selectActivityRows(store.getState()).background).toEqual([]);
+
+      vi.advanceTimersByTime(999);
+      expect(selectActivityRows(store.getState()).background).toEqual([]);
+
+      vi.advanceTimersByTime(1);
+      expect(
+        selectActivityRows(store.getState()).background.map(
+          (row) => row.commandId
+        )
+      ).toEqual(["queued-7"]);
+
+      await busy.release();
+      await younger;
+    });
+
+    it("never shows a call aborted while queued", async () => {
+      const store = makeStore();
+      const scope = "/queue-repo-3";
+      const busy = queueBehindBusy(scope);
+      const controller = new AbortController();
+      const call = enqueueLoreCall("q3", () => Promise.resolve("never"), {
+        scope,
+        signal: controller.signal,
+        activity: activity("queued-3"),
+      });
+      call.catch(() => {});
+      await flush();
+
+      vi.advanceTimersByTime(LONG_RUNNING_THRESHOLD_MS - 1);
+      controller.abort();
+      await flush();
+      vi.advanceTimersByTime(LONG_RUNNING_THRESHOLD_MS);
+      expect(selectActivityRows(store.getState()).background).toEqual([]);
+
+      await busy.release();
+    });
   });
 
   describe("loaded counts", () => {

@@ -29,6 +29,7 @@ export interface ILongRunningOperationsState {
   operations: Record<string, ILongRunningOperation>;
   // Main's latest summary of commands past the reveal threshold.
   inFlight: InFlightCommand[];
+  queued: InFlightCommand[];
   // Streamed branches/revisions so far, keyed by commandId; flushed in batches.
   loadedCounts: Record<string, number>;
 }
@@ -36,6 +37,7 @@ export interface ILongRunningOperationsState {
 export const initialStateValue: ILongRunningOperationsState = {
   operations: Object.create(null),
   inFlight: [],
+  queued: [],
   loadedCounts: Object.create(null),
 };
 
@@ -67,6 +69,14 @@ const longRunningOperationsSlice = createSlice({
     setInFlightCommands: (state, action: PayloadAction<InFlightCommand[]>) => {
       state.inFlight = action.payload;
     },
+    setQueuedActivity: (state, action: PayloadAction<InFlightCommand[]>) => {
+      state.queued = action.payload;
+    },
+    removeQueuedActivity: (state, action: PayloadAction<string>) => {
+      state.queued = state.queued.filter(
+        (command) => command.commandId !== action.payload
+      );
+    },
     removeInFlightCommand: (state, action: PayloadAction<string>) => {
       state.inFlight = state.inFlight.filter(
         (command) => command.commandId !== action.payload
@@ -86,6 +96,8 @@ export const {
   setLongRunningOperationLockWait,
   removeLongRunningOperation,
   setInFlightCommands,
+  setQueuedActivity,
+  removeQueuedActivity,
   removeInFlightCommand,
   setLoadedCounts,
 } = longRunningOperationsSlice.actions;
@@ -190,11 +202,29 @@ export const selectInFlightCommands = (
   state: Partial<Pick<RootState, "longRunningOperations">>
 ) => state.longRunningOperations?.inFlight ?? NO_IN_FLIGHT;
 
+const NO_QUEUED: InFlightCommand[] = [];
+
+const selectQueuedActivity = (
+  state: Partial<Pick<RootState, "longRunningOperations">>
+) => state.longRunningOperations?.queued ?? NO_QUEUED;
+
+export const selectKnownActivityCommands = createSelector(
+  [selectInFlightCommands, selectQueuedActivity],
+  (inFlight, queued): InFlightCommand[] => {
+    if (queued.length === 0) return inFlight;
+    const known: Record<string, true> = Object.create(null);
+    for (const command of inFlight) known[command.commandId] = true;
+    const pending = queued.filter((command) => !known[command.commandId]);
+    if (pending.length === 0) return inFlight;
+    return [...inFlight, ...pending].sort((a, b) => a.startedAt - b.startedAt);
+  }
+);
+
 export const selectActivityRows = createSelector(
-  [selectInFlightCommands, selectOperations],
-  (inFlight, operations): IActivityRows => {
+  [selectKnownActivityCommands, selectOperations],
+  (commands, operations): IActivityRows => {
     const rows: IActivityRows = { user: [], background: [] };
-    for (const command of inFlight) {
+    for (const command of commands) {
       if (hasOwnRow(command, operations)) continue;
       rows[command.trigger].push(command);
     }

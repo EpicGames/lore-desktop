@@ -5,8 +5,8 @@ import { Button, ProgressIndicator, themeVars } from "@epicgames/eds-react";
 import { useAppSelector } from "@renderer/state/hooks";
 import {
   selectActivityRows,
+  selectKnownActivityCommands,
   selectLoadedCount,
-  selectInFlightCommands,
 } from "@renderer/state/slices/longRunningOperationsSlice";
 import { spacing } from "@renderer/theme/spacing";
 import { commandName, phaseLabel } from "@renderer/utils/inFlightCommandNames";
@@ -140,7 +140,7 @@ function useAnnouncement(
   background: InFlightCommand[]
 ): string {
   const { t } = useTranslation();
-  const inFlight = useAppSelector(selectInFlightCommands);
+  const inFlight = useAppSelector(selectKnownActivityCommands);
   const [message, setMessage] = useState("");
   useEffect(() => {
     const current = [...user, ...background];

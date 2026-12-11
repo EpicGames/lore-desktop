@@ -268,6 +268,7 @@ async function runRepositoryStatus(
   operation: OperationHandle | undefined
 ): Promise<RepositoryStatusResult> {
   const key = repositoryStatusKey(repositoryPath, statusArgs);
+  const commandId = ulid();
 
   return enqueueLoreCall<RepositoryStatusResult>(
     key,
@@ -317,7 +318,7 @@ async function runRepositoryStatus(
             // would read statusRevision before REPOSITORY_STATUS_REVISION lands.
             resolveOnComplete: true,
             args: {
-              commandId: ulid(),
+              commandId,
               loreLibCall: "repositoryStatus",
               repositoryPath,
               loreLibArgs: statusArgs,
@@ -370,7 +371,18 @@ async function runRepositoryStatus(
       }
     },
     // minIntervalMs: 0 — status must never be served stale; in-flight dedup only.
-    { minIntervalMs: 0, force: false, scope: repositoryPath, operation }
+    {
+      minIntervalMs: 0,
+      force: false,
+      scope: repositoryPath,
+      operation,
+      activity: {
+        id: commandId,
+        command: "repositoryStatus",
+        repositoryPath,
+        trigger: "background",
+      },
+    }
   );
 }
 

@@ -307,6 +307,7 @@ export function initLoreIPC(
         repositoryPath: args.repositoryPath,
         trigger: defaultTrigger(loreLibCall, claimedTrigger),
         cancellable: isCancellable(args),
+        queuedAt: rawArgs.enqueuedAt,
       })
     );
 

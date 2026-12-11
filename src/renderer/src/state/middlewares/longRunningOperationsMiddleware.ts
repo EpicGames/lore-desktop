@@ -7,6 +7,7 @@ import {
   isProgressRowCommand,
   releaseProgressRowCommand,
 } from "@renderer/utils/loreProgressRowCommands";
+import { subscribeQueueActivity } from "@renderer/utils/loreQueue";
 import {
   IN_FLIGHT_REVEAL_MS,
   parseInFlightSummary,
@@ -22,6 +23,8 @@ import {
   removeLongRunningOperation,
   removeInFlightCommand,
   setInFlightCommands,
+  setQueuedActivity,
+  removeQueuedActivity,
   setLoadedCounts,
   setLongRunningOperationLockWait,
 } from "../slices/longRunningOperationsSlice";
@@ -30,6 +33,7 @@ import type { ILockWait } from "../slices/longRunningOperationsSlice";
 import type { AppDispatch, RootState } from "../store";
 import type { LoreEvent } from "@lore-vcs/sdk/types/events";
 import type { Middleware, MiddlewareAPI } from "@reduxjs/toolkit";
+import type { InFlightCommand } from "@shared/inFlightCommands";
 
 export const LONG_RUNNING_THRESHOLD_MS = IN_FLIGHT_REVEAL_MS;
 const COUNT_FLUSH_MS = 500;
@@ -155,6 +159,46 @@ export const longRunningOperationsMiddleware: Middleware =
       unpublish(commandId, command);
     };
 
+    let queueRows: InFlightCommand[] = [];
+    let revealedQueueIds = "[]";
+    let queueRevealTimer: ReturnType<typeof setTimeout> | undefined;
+    const endedQueueIds: Record<string, true> = Object.create(null);
+
+    const publishQueueRows = () => {
+      queueRevealTimer = undefined;
+      const now = Date.now();
+      const revealed = queueRows.filter(
+        (row) => now - row.startedAt >= LONG_RUNNING_THRESHOLD_MS
+      );
+      const pending = queueRows.filter(
+        (row) => now - row.startedAt < LONG_RUNNING_THRESHOLD_MS
+      );
+      if (pending.length > 0) {
+        const oldest = Math.min(...pending.map((row) => row.startedAt));
+        queueRevealTimer = setTimeout(
+          publishQueueRows,
+          Math.max(1, LONG_RUNNING_THRESHOLD_MS - (now - oldest))
+        );
+      }
+      const signature = JSON.stringify(
+        revealed.map((row) => [row.commandId, row.phase])
+      );
+      if (signature === revealedQueueIds) return;
+      revealedQueueIds = signature;
+      storeApi.dispatch(setQueuedActivity(revealed));
+    };
+
+    subscribeQueueActivity((rows) => {
+      const incoming: Record<string, true> = Object.create(null);
+      for (const row of rows) incoming[row.commandId] = true;
+      for (const id of Object.keys(endedQueueIds)) {
+        if (!incoming[id]) delete endedQueueIds[id];
+      }
+      queueRows = rows.filter((row) => !endedQueueIds[row.commandId]);
+      clearTimeout(queueRevealTimer);
+      publishQueueRows();
+    });
+
     window.api.onLoreInFlight((_ipcEvent, summary) => {
       storeApi.dispatch(
         setInFlightCommands(parseInFlightSummary(summary).commands)
@@ -194,6 +238,19 @@ export const longRunningOperationsMiddleware: Middleware =
           )
       ) {
         storeApi.dispatch(removeInFlightCommand(commandId));
+      }
+      if (
+        storeApi
+          .getState()
+          .longRunningOperations?.queued?.some(
+            (queued) => queued.commandId === commandId
+          )
+      ) {
+        storeApi.dispatch(removeQueuedActivity(commandId));
+      }
+      if (queueRows.some((row) => row.commandId === commandId)) {
+        endedQueueIds[commandId] = true;
+        queueRows = queueRows.filter((row) => row.commandId !== commandId);
       }
       if (Object.hasOwn(counts, commandId)) {
         delete counts[commandId];

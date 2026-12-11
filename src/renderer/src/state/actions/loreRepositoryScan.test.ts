@@ -6,6 +6,7 @@ import {
   enqueueLoreCall,
   MAX_CONCURRENT_PER_SCOPE,
 } from "@renderer/utils/loreQueue";
+import { repositoryStatusKey } from "@renderer/utils/repositoryStatusKey";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { loreRepositoryScan } from "./loreRepositoryScan";
@@ -211,6 +212,30 @@ describe("loreRepositoryScan cancellation", () => {
 
     expect(loreRepositoryScan.rejected.match(action)).toBe(true);
     expect(action.error?.name).toBe("AbortError");
+  });
+
+  it("never invokes a scan aborted while it waits behind a same-key run", async () => {
+    const repositoryPath = "/repo-queued-abort";
+    let release: (() => void) | undefined;
+    const blocker = enqueueLoreCall(
+      repositoryStatusKey(repositoryPath, { staged: true, scan: true }),
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+        })
+    );
+    awaitLoreInvokeMock.mockResolvedValue({ status: 0 });
+
+    const promise = start(repositoryPath);
+    await Promise.resolve();
+    promise.abort();
+    const action = await promise;
+
+    expect(action.error?.name).toBe("AbortError");
+    release?.();
+    await blocker;
+    await Promise.resolve();
+    expect(awaitLoreInvokeMock).not.toHaveBeenCalled();
   });
 
   // The store publishes this id so any mount of the banner can stop a scan it

@@ -61,6 +61,42 @@ describe("createInFlightCommands", () => {
     expect(pending()).toBe(0);
   });
 
+  it("counts the renderer queue wait toward the reveal threshold", () => {
+    const { tracker, advance, pushes } = setup();
+    tracker.begin("a", info({ queuedAt: 998_000 }));
+    advance(999);
+    expect(pushes).toHaveLength(0);
+    advance(1);
+    expect(pushes).toHaveLength(1);
+    expect(pushes[0].commands[0]).toMatchObject({
+      commandId: "a",
+      startedAt: 998_000,
+    });
+  });
+
+  it("reveals a queue-aged command on time while an earlier timer is pending", () => {
+    const { tracker, advance, pushes } = setup();
+    tracker.begin("a", info());
+    tracker.begin("b", info({ queuedAt: 997_500 }));
+    advance(499);
+    expect(pushes).toHaveLength(0);
+    advance(1);
+    expect(pushes[0].commands.map((c) => c.commandId)).toEqual(["b"]);
+  });
+
+  it.each([
+    ["in the future", 1_005_000],
+    ["older than an hour", 1_000_000 - 3_600_001],
+    ["not finite", Number.NaN],
+  ])("ignores a queue start that is %s", (_label, queuedAt) => {
+    const { tracker, advance, pushes } = setup();
+    tracker.begin("a", info({ queuedAt }));
+    advance(2999);
+    expect(pushes).toHaveLength(0);
+    advance(1);
+    expect(pushes[0].commands[0].startedAt).toBe(1_000_000);
+  });
+
   it("schedules nothing while idle", () => {
     const { advance, pushes, pending } = setup();
     advance(60_000);

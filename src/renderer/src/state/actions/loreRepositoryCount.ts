@@ -42,6 +42,7 @@ export const loreRepositoryCount = createAsyncThunk<
       ? { count: true, paths }
       : { count: true };
 
+    const commandId = ulid();
     const counts = await enqueueLoreCall<{
       directories: number;
       files: number;
@@ -54,7 +55,7 @@ export const loreRepositoryCount = createAsyncThunk<
           queueRun: context?.run,
           operation,
           args: {
-            commandId: ulid(),
+            commandId,
             loreLibCall: "repositoryStatus",
             repositoryPath,
             loreLibArgs: statusArgs,
@@ -71,7 +72,18 @@ export const loreRepositoryCount = createAsyncThunk<
         return { directories: data?.directories ?? 0, files: data?.files ?? 0 };
       },
       // minIntervalMs: 0 — counts must never be served stale; in-flight dedup only.
-      { minIntervalMs: 0, force: false, scope: repositoryPath, operation }
+      {
+        minIntervalMs: 0,
+        force: false,
+        scope: repositoryPath,
+        operation,
+        activity: {
+          id: commandId,
+          command: "repositoryStatus",
+          repositoryPath,
+          trigger: "background",
+        },
+      }
     );
 
     return {

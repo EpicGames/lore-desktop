@@ -7,10 +7,12 @@ import {
   MAX_BACKGROUND_PER_SCOPE,
   MAX_CACHED_RESULTS,
   MAX_CONCURRENT_PER_SCOPE,
+  subscribeQueueActivity,
 } from "./loreQueue";
 
-import type { LoreQueueCallContext } from "./loreQueue";
+import type { LoreQueueActivity, LoreQueueCallContext } from "./loreQueue";
 import type { OperationHandle } from "@renderer/observability/operation";
+import type { InFlightCommand } from "@shared/inFlightCommands";
 
 // Each test uses a UNIQUE key. loreQueue keeps module-level state (queue,
 // inFlightByKey, lastResultByKey) with no reset hook, so unique keys isolate
@@ -696,5 +698,229 @@ describe("enqueueLoreCall result cache", () => {
     await enqueueLoreCall(key, fn, { minIntervalMs: 60_000 });
 
     expect(fn).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("enqueueLoreCall queue activity", () => {
+  const flush = async () => {
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+  };
+
+  const activityOf = (id: string): LoreQueueActivity => ({
+    id,
+    command: "repositoryStatus",
+    repositoryPath: "/repo",
+    trigger: "background",
+  });
+
+  let rows: InFlightCommand[] = [];
+  let unsubscribe: () => void = () => {};
+  const ids = () => rows.map((row) => `${row.commandId}:${row.phase}`);
+
+  beforeEach(() => {
+    rows = [];
+    unsubscribe = subscribeQueueActivity((next) => {
+      rows = next;
+    });
+  });
+
+  afterEach(() => {
+    unsubscribe();
+  });
+
+  const saturate = (scope: string) => {
+    const deferreds = Array.from({ length: MAX_CONCURRENT_PER_SCOPE }, () =>
+      makeDeferred<string>()
+    );
+    const promises = deferreds.map((d) =>
+      enqueueLoreCall(uniqueKey("busy"), () => d.promise, { scope })
+    );
+    return {
+      release: async () => {
+        deferreds.forEach((d) => d.resolve("done"));
+        await Promise.all(promises);
+      },
+    };
+  };
+
+  it("shows a call as queued while it waits for a slot, then as working until it settles", async () => {
+    const scope = "/repos/activity-1";
+    const busy = saturate(scope);
+    const d = makeDeferred<string>();
+    const call = enqueueLoreCall(uniqueKey("act"), () => d.promise, {
+      scope,
+      activity: activityOf("cmd-1"),
+    });
+    await flush();
+    expect(ids()).toEqual(["cmd-1:queued"]);
+    expect(rows[0].startedAt).toBeGreaterThan(0);
+
+    await busy.release();
+    await flush();
+    expect(ids()).toEqual(["cmd-1:working"]);
+
+    d.resolve("ok");
+    await call;
+    await flush();
+    expect(ids()).toEqual([]);
+  });
+
+  it("keeps the enqueue time when the call starts", async () => {
+    const scope = "/repos/activity-2";
+    const busy = saturate(scope);
+    const d = makeDeferred<string>();
+    const call = enqueueLoreCall(uniqueKey("act"), () => d.promise, {
+      scope,
+      activity: activityOf("cmd-2"),
+    });
+    await flush();
+    const queuedAt = rows[0].startedAt;
+
+    await busy.release();
+    await flush();
+    expect(rows[0].startedAt).toBe(queuedAt);
+
+    d.resolve("ok");
+    await call;
+  });
+
+  it("drops the row and never runs the call when it is aborted while queued", async () => {
+    const scope = "/repos/activity-3";
+    const busy = saturate(scope);
+    const fn = vi.fn(() => Promise.resolve("never"));
+    const controller = new AbortController();
+    const call = enqueueLoreCall(uniqueKey("act"), fn, {
+      scope,
+      signal: controller.signal,
+      activity: activityOf("cmd-3"),
+    });
+    call.catch(() => {});
+    await flush();
+    expect(ids()).toEqual(["cmd-3:queued"]);
+
+    controller.abort();
+    await expect(call).rejects.toMatchObject({ name: "AbortError" });
+    await flush();
+    expect(ids()).toEqual([]);
+
+    await busy.release();
+    await flush();
+    expect(fn).not.toHaveBeenCalled();
+    expect(ids()).toEqual([]);
+  });
+
+  it("shows one row for deduplicated queued calls", async () => {
+    const scope = "/repos/activity-4";
+    const busy = saturate(scope);
+    const key = uniqueKey("dedup");
+    const d = makeDeferred<string>();
+    const fnA = vi.fn(() => d.promise);
+    const fnB = vi.fn(() => d.promise);
+    const a = enqueueLoreCall(key, fnA, {
+      scope,
+      activity: activityOf("cmd-a"),
+    });
+    const b = enqueueLoreCall(key, fnB, {
+      scope,
+      activity: activityOf("cmd-b"),
+    });
+    await flush();
+    expect(ids()).toEqual(["cmd-a:queued"]);
+
+    await busy.release();
+    await flush();
+    expect(ids()).toEqual(["cmd-a:working"]);
+
+    d.resolve("shared");
+    await expect(Promise.all([a, b])).resolves.toEqual(["shared", "shared"]);
+    expect(fnA).toHaveBeenCalledTimes(1);
+    expect(fnB).not.toHaveBeenCalled();
+    await flush();
+    expect(ids()).toEqual([]);
+  });
+
+  it("adds no row for a caller that joins an in-flight run", async () => {
+    const key = uniqueKey("join");
+    const d = makeDeferred<string>();
+    const a = enqueueLoreCall(key, () => d.promise, {
+      activity: activityOf("cmd-run"),
+    });
+    await flush();
+    const b = enqueueLoreCall(key, () => d.promise, {
+      activity: activityOf("cmd-joiner"),
+    });
+    await flush();
+    expect(ids()).toEqual(["cmd-run:working"]);
+
+    d.resolve("ok");
+    await Promise.all([a, b]);
+  });
+
+  it("hands the row to the next duplicate when the first is aborted", async () => {
+    const scope = "/repos/activity-5";
+    const busy = saturate(scope);
+    const key = uniqueKey("promote");
+    const controller = new AbortController();
+    const a = enqueueLoreCall(key, () => Promise.resolve("a"), {
+      scope,
+      signal: controller.signal,
+      activity: activityOf("cmd-a"),
+    });
+    a.catch(() => {});
+    const b = enqueueLoreCall(key, () => Promise.resolve("b"), {
+      scope,
+      activity: activityOf("cmd-b"),
+    });
+    await flush();
+    expect(ids()).toEqual(["cmd-a:queued"]);
+
+    controller.abort();
+    await flush();
+    expect(ids()).toEqual(["cmd-b:queued"]);
+
+    await busy.release();
+    await expect(b).resolves.toBe("b");
+  });
+
+  it("adds no row for a duplicate queued behind a run that has no activity", async () => {
+    const key = uniqueKey("plain-run");
+    const d = makeDeferred<string>();
+    const a = enqueueLoreCall(key, () => d.promise);
+    await flush();
+    const b = enqueueLoreCall(key, () => Promise.resolve("other"), {
+      activity: activityOf("cmd-dupe"),
+    });
+    await flush();
+    expect(ids()).toEqual([]);
+
+    d.resolve("ok");
+    await Promise.all([a, b]);
+  });
+
+  it("adds no row for a tracked duplicate behind a queued owner without activity", async () => {
+    const scope = "/repos/activity-6";
+    const busy = saturate(scope);
+    const key = uniqueKey("untracked-owner");
+    const a = enqueueLoreCall(key, () => Promise.resolve("a"), { scope });
+    const b = enqueueLoreCall(key, () => Promise.resolve("b"), {
+      scope,
+      activity: activityOf("cmd-dupe"),
+    });
+    await flush();
+    expect(ids()).toEqual([]);
+
+    await busy.release();
+    await Promise.all([a, b]);
+  });
+
+  it("clears the row when the run fails", async () => {
+    const call = enqueueLoreCall(
+      uniqueKey("fail"),
+      () => Promise.reject(new Error("boom")),
+      { activity: activityOf("cmd-fail") }
+    );
+    await expect(call).rejects.toThrow("boom");
+    await flush();
+    expect(ids()).toEqual([]);
   });
 });

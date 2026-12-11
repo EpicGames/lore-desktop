@@ -5,6 +5,10 @@ import { createAbortError } from "./awaitLoreInvoke";
 import { hiResNow } from "./hiResNow";
 
 import type { OperationHandle } from "@renderer/observability/operation";
+import type {
+  InFlightCommand,
+  InFlightTrigger,
+} from "@shared/inFlightCommands";
 
 // Dedup + short-lived cache for read-only lore calls. An identical key reuses
 // the in-flight call, then a result cached within minIntervalMs. This avoids
@@ -41,6 +45,13 @@ export interface LoreQueueCallContext {
   run: { reportCommandId(id: string): void };
 }
 
+export interface LoreQueueActivity {
+  id: string;
+  command: string;
+  repositoryPath: string;
+  trigger: InFlightTrigger;
+}
+
 type LoreQueueFn<T> = (context?: LoreQueueCallContext) => Promise<T>;
 
 interface QueueItem {
@@ -57,6 +68,7 @@ interface QueueItem {
   scope?: string;
   priority: LoreQueuePriority;
   operation?: OperationHandle;
+  activity?: LoreQueueActivity;
 }
 
 // Per run rather than per key: a force enqueue can replace the key's run while
@@ -111,6 +123,76 @@ const runningByScope: Record<LoreQueuePriority, Record<string, number>> = {
 };
 
 let isPassScheduled = false;
+
+interface RunningActivity {
+  activity: LoreQueueActivity;
+  startedAt: number;
+}
+
+const runningActivitiesByKey: Record<string, RunningActivity | undefined> =
+  Object.create(null);
+
+type QueueActivityListener = (rows: InFlightCommand[]) => void;
+
+const activityListeners = new Set<QueueActivityListener>();
+
+let isActivityNotifyScheduled = false;
+
+function queueActivityRows(): InFlightCommand[] {
+  const rows: InFlightCommand[] = [];
+  const claimed: Record<string, true> = Object.create(null);
+  for (const key of Object.keys(runningActivitiesByKey)) {
+    const running = runningActivitiesByKey[key];
+    if (!running) continue;
+    claimed[key] = true;
+    rows.push({
+      commandId: running.activity.id,
+      command: running.activity.command,
+      repositoryPath: running.activity.repositoryPath,
+      phase: "working",
+      trigger: running.activity.trigger,
+      cancellable: false,
+      startedAt: running.startedAt,
+    });
+  }
+  for (const item of queue) {
+    if (!item.force) {
+      if (claimed[item.key] || inFlightByKey[item.key]) continue;
+      claimed[item.key] = true;
+    }
+    if (!item.activity) continue;
+    rows.push({
+      commandId: item.activity.id,
+      command: item.activity.command,
+      repositoryPath: item.activity.repositoryPath,
+      phase: "queued",
+      trigger: item.activity.trigger,
+      cancellable: false,
+      startedAt: item.enqueuedAt,
+    });
+  }
+  return rows;
+}
+
+function notifyActivityListeners() {
+  if (activityListeners.size === 0 || isActivityNotifyScheduled) return;
+  isActivityNotifyScheduled = true;
+  queueMicrotask(() => {
+    isActivityNotifyScheduled = false;
+    const rows = queueActivityRows();
+    for (const listener of activityListeners) listener(rows);
+  });
+}
+
+export function subscribeQueueActivity(
+  listener: QueueActivityListener
+): () => void {
+  activityListeners.add(listener);
+  listener(queueActivityRows());
+  return () => {
+    activityListeners.delete(listener);
+  };
+}
 
 // Callers handed an in-flight run's promise instead of starting their own.
 const joinersByKey: Record<string, number | undefined> = Object.create(null);
@@ -212,6 +294,7 @@ function processQueue() {
       enqueuedAt,
       scope,
       priority,
+      activity,
     } = item;
 
     const reports: RunReports = { commandIds: [], joiners: [] };
@@ -268,6 +351,10 @@ function processQueue() {
           delete joinersByKey[key];
           delete runReportsByKey[key];
         }
+        if (runningActivitiesByKey[key]?.activity === activity) {
+          delete runningActivitiesByKey[key];
+        }
+        notifyActivityListeners();
         // Scheduled, not called: each pass scans the whole queue, so a burst
         // of runs settling together must share one pass.
         schedulePass();
@@ -277,11 +364,15 @@ function processQueue() {
     const promise = runItem();
     inFlightByKey[key] = promise;
     runReportsByKey[key] = reports;
+    if (activity) {
+      runningActivitiesByKey[key] = { activity, startedAt: enqueuedAt };
+    }
 
     // No-op catch so an unawaited rejected `promise` isn't flagged unhandled;
     // callers still get the rejection via reject() / awaiting `promise`.
     promise.catch(() => {});
   }
+  if (toRun.length > 0) notifyActivityListeners();
 }
 
 export function enqueueLoreCall<T>(
@@ -300,6 +391,7 @@ export function enqueueLoreCall<T>(
     // Only joiners and cache hits report here; the starter's command is tied
     // to its operation in main through the invoke's operationId.
     operation?: OperationHandle;
+    activity?: LoreQueueActivity;
   }
 ): Promise<T> {
   const {
@@ -309,6 +401,7 @@ export function enqueueLoreCall<T>(
     priority = "foreground",
     signal,
     operation,
+    activity,
   } = options ?? {};
   // Same normalisation as isSameRepositoryPath, so one repository is one scope.
   const scope = scopePath?.replace(/[\\/]+$/, "");
@@ -336,6 +429,7 @@ export function enqueueLoreCall<T>(
       const index = queue.indexOf(item);
       if (index === -1) return;
       queue.splice(index, 1);
+      notifyActivityListeners();
       reject(createAbortError());
     };
     const item: QueueItem = {
@@ -355,9 +449,11 @@ export function enqueueLoreCall<T>(
       scope,
       priority,
       operation,
+      activity,
     };
     signal?.addEventListener("abort", onAbort, { once: true });
     queue.push(item);
+    if (activity) notifyActivityListeners();
     // Microtask dispatch so the first batch of distinct-key reads starts this
     // tick instead of after a macrotask timer.
     schedulePass();

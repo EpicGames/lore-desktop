@@ -149,7 +149,17 @@ export const loreRepositoryScan = createAsyncThunk<
               outOfViewPaths: collectedOutOfView,
             };
           },
-          { force: true, operation }
+          {
+            force: true,
+            operation,
+            signal,
+            activity: {
+              id: commandId,
+              command: "repositoryStatus",
+              repositoryPath,
+              trigger: "background",
+            },
+          }
         );
 
       return {

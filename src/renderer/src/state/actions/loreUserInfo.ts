@@ -27,6 +27,7 @@ export const loreUserInfo = createAsyncThunk<void, UserInfoArgs>(
     // so those users never resolve.
     const key = `usersInfo:${repositoryId}:${sortedUserIds.join(",")}`;
 
+    const commandId = ulid();
     await enqueueLoreCall(
       key,
       (context) =>
@@ -34,7 +35,7 @@ export const loreUserInfo = createAsyncThunk<void, UserInfoArgs>(
           enqueuedAt: context?.enqueuedAt,
           queueRun: context?.run,
           args: {
-            commandId: ulid(),
+            commandId,
             loreLibCall: "authUserInfo",
             loreLibArgs: {
               userIds,
@@ -45,7 +46,17 @@ export const loreUserInfo = createAsyncThunk<void, UserInfoArgs>(
             },
           },
         }),
-      { minIntervalMs: 5_000, force, scope: path }
+      {
+        minIntervalMs: 5_000,
+        force,
+        scope: path,
+        activity: {
+          id: commandId,
+          command: "authUserInfo",
+          repositoryPath: path,
+          trigger: "user",
+        },
+      }
     );
 
     return;

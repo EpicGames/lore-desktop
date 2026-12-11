@@ -36,6 +36,8 @@ export function defaultTrigger(
   return BACKGROUND_COMMANDS[command] ? "background" : "user";
 }
 
+const MAX_QUEUE_WAIT_MS = 60 * 60 * 1000;
+
 export interface InFlightCommandsDeps {
   now(): number;
   schedule(fn: () => void, ms: number): () => void;
@@ -47,9 +49,10 @@ export interface BeginInfo {
   repositoryPath: string;
   trigger: InFlightTrigger;
   cancellable: boolean;
+  queuedAt?: number;
 }
 
-interface Entry extends BeginInfo {
+interface Entry extends Omit<BeginInfo, "queuedAt"> {
   phase: InFlightPhase;
   startedAt: number;
 }
@@ -61,6 +64,7 @@ export function createInFlightCommands(deps: InFlightCommandsDeps) {
   // Keyed by the renderer's commandId.
   const entries: Record<string, Entry> = Object.create(null);
   let cancelTimer: (() => void) | undefined;
+  let timerDueAt = Infinity;
   let revealed = false;
 
   const holdersOf = (self: Entry): InFlightLockHolder[] | undefined => {
@@ -108,8 +112,14 @@ export function createInFlightCommands(deps: InFlightCommandsDeps) {
     return { commands };
   };
 
+  const scheduleEvaluate = (delay: number) => {
+    cancelTimer = deps.schedule(evaluate, delay);
+    timerDueAt = deps.now() + delay;
+  };
+
   const evaluate = () => {
     cancelTimer = undefined;
+    timerDueAt = Infinity;
     const ids = Object.keys(entries);
     if (ids.length === 0) return;
     const now = deps.now();
@@ -117,7 +127,7 @@ export function createInFlightCommands(deps: InFlightCommandsDeps) {
     if (summary.commands.length > 0) {
       revealed = true;
       deps.push(summary);
-      cancelTimer = deps.schedule(evaluate, IN_FLIGHT_PUSH_INTERVAL_MS);
+      scheduleEvaluate(IN_FLIGHT_PUSH_INTERVAL_MS);
       return;
     }
     if (revealed) {
@@ -126,21 +136,32 @@ export function createInFlightCommands(deps: InFlightCommandsDeps) {
     }
     let oldest = now;
     for (const id of ids) oldest = Math.min(oldest, entries[id].startedAt);
-    cancelTimer = deps.schedule(
-      evaluate,
-      Math.max(1, IN_FLIGHT_REVEAL_MS - (now - oldest))
-    );
+    scheduleEvaluate(Math.max(1, IN_FLIGHT_REVEAL_MS - (now - oldest)));
   };
 
   return {
     begin(commandId: string, info: BeginInfo): void {
       if (entries[commandId]) return;
+      const now = deps.now();
+      const { queuedAt, ...rest } = info;
+      const isPlausible =
+        typeof queuedAt === "number" &&
+        Number.isFinite(queuedAt) &&
+        queuedAt <= now &&
+        now - queuedAt <= MAX_QUEUE_WAIT_MS;
       entries[commandId] = {
-        ...info,
+        ...rest,
         phase: "queued",
-        startedAt: deps.now(),
+        startedAt: isPlausible ? queuedAt : now,
       };
-      cancelTimer ??= deps.schedule(evaluate, IN_FLIGHT_REVEAL_MS);
+      const delay = Math.max(
+        1,
+        IN_FLIGHT_REVEAL_MS - (now - entries[commandId].startedAt)
+      );
+      if (!cancelTimer || now + delay < timerDueAt) {
+        cancelTimer?.();
+        scheduleEvaluate(delay);
+      }
     },
 
     setPhase(commandId: string, phase: InFlightPhase): void {
@@ -167,6 +188,7 @@ export function createInFlightCommands(deps: InFlightCommandsDeps) {
       if (Object.keys(entries).length > 0) return;
       cancelTimer?.();
       cancelTimer = undefined;
+      timerDueAt = Infinity;
       if (revealed) {
         revealed = false;
         deps.push({ commands: [] });
