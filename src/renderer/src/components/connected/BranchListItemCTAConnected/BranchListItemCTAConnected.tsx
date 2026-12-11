@@ -107,6 +107,9 @@ export const BranchListItemCTAConnected = ({
     lastLoadedRepositorySelectedBranchSelector
   );
   const hasConflicts = useAppSelector(lastLoadedRepositoryHasConflictsSelector);
+  const isSwitchingBranch = useAppSelector(
+    (state) => state.branches.isSwitchingBranch
+  );
 
   // Latest dialog open-state, readable inside async handlers.
   const confirmationDialogOpen = useAppSelector(
@@ -454,7 +457,7 @@ export const BranchListItemCTAConnected = ({
             icon={<SlidersHorizontalIcon />}
             onClick={handleSwitch}
             round
-            disabled={isCurrent || hasConflicts}
+            disabled={isCurrent || hasConflicts || isSwitchingBranch}
             css={iconButtonStyle}
           />
         </Tooltip>

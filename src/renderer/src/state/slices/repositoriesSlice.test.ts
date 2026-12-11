@@ -15,6 +15,7 @@ import reducer, {
   addUnscannedChanges,
   updateRevisionLocal,
 } from "./repositoriesSlice";
+import { loreBranchSwitch } from "../actions/loreBranchSwitch";
 import { loreLoadRepository } from "../actions/loreLoadRepository";
 import { loreRepositoryScan } from "../actions/loreRepositoryScan";
 import { loreResolveCurrentUser } from "../actions/loreResolveCurrentUser";
@@ -2226,6 +2227,143 @@ describe("repositoriesSlice", () => {
           repoLastUpdated: { [REPO_KEY]: { timestamp: null, revision: "" } },
         }
       );
+    });
+
+    describe("scan cancelled by a branch switch", () => {
+      const scanning = {
+        ...stateWithRepo,
+        list: {
+          [REPO_KEY]: {
+            ...repo,
+            lastScannedAt: 1_700_000_000_000,
+            scanState: "scanning" as const,
+            scanCommandId: "req-1",
+          },
+        },
+      };
+      const switchPending = loreBranchSwitch.pending("req-sw", {
+        repositoryPath: REPO_PATH,
+        repositoryId: "repo-1",
+        branch: "other",
+      });
+      const scanRejected = loreRepositoryScan.rejected(
+        new Error("Aborted"),
+        "req-1",
+        {
+          repositoryPath: REPO_PATH,
+          repositoryId: "repo-1",
+          reason: "user",
+        }
+      );
+
+      it("reports unscanned changes when a switch cancels the scan", () => {
+        const next = reducer(reducer(scanning, switchPending), scanRejected);
+
+        expect(next.list[REPO_KEY]?.unscannedChanges).toEqual({
+          folderPath: REPO_PATH,
+          folderRelativePath: "",
+        });
+        expect(next.list[REPO_KEY]?.scanInterruptedBySwitch).toBeUndefined();
+      });
+
+      const folderScanRejected = (folder: string, rel: string) =>
+        loreRepositoryScan.rejected(new Error("Aborted"), "req-1", {
+          repositoryPath: REPO_PATH,
+          repositoryId: "repo-1",
+          reason: "user",
+          folderPath: folder,
+          folderRelativePath: rel,
+        });
+      const scanningWith = (unscanned: {
+        folderPath: string;
+        folderRelativePath: string;
+      }) => ({
+        ...scanning,
+        list: {
+          [REPO_KEY]: {
+            ...scanning.list[REPO_KEY],
+            unscannedChanges: unscanned,
+          },
+        },
+      });
+
+      it("merges with pending unscanned changes in a disjoint folder", () => {
+        const state = scanningWith({
+          folderPath: `${REPO_PATH}/a`,
+          folderRelativePath: "a",
+        });
+        const next = reducer(
+          reducer(state, switchPending),
+          folderScanRejected(`${REPO_PATH}/b`, "b")
+        );
+
+        expect(next.list[REPO_KEY]?.unscannedChanges).toEqual({
+          folderPath: REPO_PATH,
+          folderRelativePath: "",
+        });
+      });
+
+      it("keeps a pending root scope when a folder scan is interrupted", () => {
+        const state = scanningWith({
+          folderPath: REPO_PATH,
+          folderRelativePath: "",
+        });
+        const next = reducer(
+          reducer(state, switchPending),
+          folderScanRejected(`${REPO_PATH}/b`, "b")
+        );
+
+        expect(next.list[REPO_KEY]?.unscannedChanges).toEqual({
+          folderPath: REPO_PATH,
+          folderRelativePath: "",
+        });
+      });
+
+      it("keeps the interruption across a repository reload", () => {
+        const reloaded = reducer(
+          reducer(scanning, switchPending),
+          loreLoadRepository.fulfilled(
+            {
+              id: "repo-1",
+              repositoryPath: REPO_PATH,
+              statusRevision: { branch: "main" },
+              statusFiles: [],
+              ignoredPaths: [],
+              outOfViewPaths: [],
+            } as SliceRepository,
+            "req-2",
+            { path: REPO_PATH }
+          )
+        );
+        const next = reducer(reloaded, scanRejected);
+
+        expect(next.list[REPO_KEY]?.unscannedChanges).toEqual({
+          folderPath: REPO_PATH,
+          folderRelativePath: "",
+        });
+        expect(next.list[REPO_KEY]?.scanCommandId).toBeUndefined();
+        expect(next.list[REPO_KEY]?.scanInterruptedBySwitch).toBeUndefined();
+      });
+
+      it("flags a running scan when a switch starts", () => {
+        const flagged = reducer(scanning, switchPending);
+        expect(flagged.list[REPO_KEY]?.scanInterruptedBySwitch).toBe(true);
+      });
+
+      it("reports no unscanned changes when the user stops the scan", () => {
+        const next = reducer(scanning, scanRejected);
+
+        expect(next.list[REPO_KEY]?.unscannedChanges).toBeUndefined();
+      });
+
+      it("ignores a switch while no scan is running", () => {
+        const idle = {
+          ...stateWithRepo,
+          list: { [REPO_KEY]: { ...repo, scanState: "scanned" as const } },
+        };
+
+        test(idle, switchPending, idle);
+      });
     });
 
     it("reverts scanState to unscanned on loreRepositoryScan.rejected", () => {

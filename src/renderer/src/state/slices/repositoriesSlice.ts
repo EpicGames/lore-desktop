@@ -9,6 +9,7 @@ import { hashRepositoryPath } from "@renderer/utils/hashRepositoryPath";
 import { isUefnUnsupportedError } from "@shared/loreErrors";
 import { isDraft, original } from "immer";
 
+import { loreBranchSwitch } from "../actions/loreBranchSwitch";
 import { loreLoadRepository } from "../actions/loreLoadRepository";
 import { loreRepositoryScan } from "../actions/loreRepositoryScan";
 import { loreResolveCurrentUser } from "../actions/loreResolveCurrentUser";
@@ -87,6 +88,9 @@ export interface SliceRepository {
   // In-flight scan's commandId, so any mount of the banner can stop a scan it
   // didn't start (a local ref dies on remount). Cleared when the scan settles.
   scanCommandId?: string;
+  // Set when a branch switch starts under a running scan, so a cancelled scan
+  // is reported as unscanned changes rather than as a user Stop.
+  scanInterruptedBySwitch?: boolean;
   // How many of this repository's own view-apply reconciliations
   // (reconcileAppliedRepositoryView) are currently running. Per repository,
   // not global — a view-apply here must not hold back an unrelated repo's
@@ -617,6 +621,7 @@ const repositoriesSlice = createSlice({
           lastScannedAt: carriedLastScannedAt,
           scanState: carriedScanState,
           scanCommandId: previous?.scanCommandId,
+          scanInterruptedBySwitch: previous?.scanInterruptedBySwitch,
           scanScopePath: scanInFlight ? previous.scanScopePath : undefined,
           unscannedChanges: previous?.unscannedChanges,
           // Carried the same way scanCommandId is: an unrelated load settling
@@ -718,6 +723,11 @@ const repositoriesSlice = createSlice({
         }
       }
     );
+    builder.addMatcher(loreBranchSwitch.pending.match, (state, action) => {
+      const repo =
+        state.list[hashRepositoryPath(action.meta.arg.repositoryPath)];
+      if (repo?.scanCommandId) repo.scanInterruptedBySwitch = true;
+    });
     builder.addMatcher(loreRepositoryScan.pending.match, (state, action) => {
       const repo =
         state.list[hashRepositoryPath(action.meta.arg.repositoryPath)];
@@ -725,6 +735,7 @@ const repositoriesSlice = createSlice({
       // The thunk uses requestId as its lore commandId, so Stop can cancel the
       // exact command without the dispatcher having to hand its id around.
       repo.scanCommandId = action.meta.requestId;
+      repo.scanInterruptedBySwitch = undefined;
       const scopePath = action.meta.arg.folderRelativePath;
       if (scopePath) {
         repo.scanState = "scanning-folder";
@@ -743,6 +754,7 @@ const repositoriesSlice = createSlice({
       // overwrite its results, or flip scanState while it's still running.
       if (repo.scanCommandId !== action.meta.requestId) return;
       repo.scanCommandId = undefined;
+      repo.scanInterruptedBySwitch = undefined;
       const base = baseOf(repo);
       const scopePath = action.payload.folderRelativePath;
       if (scopePath) {
@@ -817,8 +829,27 @@ const repositoriesSlice = createSlice({
       // cancellation landing after a re-scan started) must not reset scanState
       // out from under the newer scan.
       if (repo.scanCommandId !== action.meta.requestId) return;
+      const interruptedBySwitch = repo.scanInterruptedBySwitch;
       repo.scanCommandId = undefined;
+      repo.scanInterruptedBySwitch = undefined;
       repo.scanScopePath = undefined;
+      if (interruptedBySwitch) {
+        const { folderPath, folderRelativePath } = action.meta.arg;
+        const scope = {
+          folderPath: folderPath ?? repo.repositoryPath,
+          folderRelativePath: folderRelativePath ?? "",
+        };
+        const previous = repo.unscannedChanges;
+        repo.unscannedChanges = previous
+          ? {
+              folderPath: commonFolder(previous.folderPath, scope.folderPath),
+              folderRelativePath: commonFolder(
+                previous.folderRelativePath,
+                scope.folderRelativePath
+              ),
+            }
+          : scope;
+      }
       // Restore the prior "scanned" if there was one, else surface the banner.
       repo.scanState = repo.lastScannedAt ? "scanned" : "unscanned";
     });

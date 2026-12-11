@@ -97,5 +97,9 @@ export const loreBranchSwitch = createAsyncThunk<
         },
       },
     });
+  },
+  {
+    condition: (_request, { getState }) =>
+      !getState().branches.isSwitchingBranch,
   }
 );

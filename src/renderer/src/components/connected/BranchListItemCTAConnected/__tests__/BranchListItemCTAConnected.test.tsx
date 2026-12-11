@@ -12,8 +12,9 @@ import { BranchListItemCTAConnected } from "../BranchListItemCTAConnected";
 import type { LoreBranchListEntryEventData } from "@lore-vcs/sdk/types/events";
 import type * as ConfirmationDialogModule from "@renderer/state/actions/confirmationDialog";
 
-const { dispatchMock, currentBranch } = vi.hoisted(() => ({
+const { dispatchMock, currentBranch, switchState } = vi.hoisted(() => ({
   dispatchMock: vi.fn(),
+  switchState: { isSwitchingBranch: false },
   currentBranch: { id: "b-main", name: "main" },
 }));
 
@@ -25,7 +26,10 @@ vi.mock("react-i18next", () => ({
 vi.mock("@renderer/state/hooks", () => ({
   useAppDispatch: () => dispatchMock,
   useAppSelector: (selector: (state: unknown) => unknown) =>
-    selector({ confirmationDialog: { open: true } }),
+    selector({
+      confirmationDialog: { open: true },
+      branches: { isSwitchingBranch: switchState.isSwitchingBranch },
+    }),
 }));
 vi.mock(
   "@renderer/state/actions/confirmationDialog",
@@ -75,6 +79,19 @@ const clickMerge = async () => {
 describe("BranchListItemCTAConnected merge check", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    switchState.isSwitchingBranch = false;
+  });
+
+  it("disables the switch button and does not dispatch while a switch runs", async () => {
+    switchState.isSwitchingBranch = true;
+    render(<BranchListItemCTAConnected branch={BRANCH} />);
+    const switchButton = await screen.findByRole("button", { name: "switch" });
+
+    expect(switchButton).toHaveProperty("disabled", true);
+    await act(async () => {
+      fireEvent.click(switchButton);
+    });
+    expect(dispatchMock).not.toHaveBeenCalled();
   });
 
   it("aborts the diff when the checking dialog is closed", async () => {

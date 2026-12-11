@@ -517,7 +517,7 @@ describe("write operations", () => {
     expect(commit.isDone()).toBe(false);
   });
 
-  it("a second switch supersedes the first, which then never settles", async () => {
+  it("rejects a second switch while the first is in flight, leaving the first to settle", async () => {
     const store = makeStore();
     await settleSeeding();
     let releaseFirst!: () => void;
@@ -529,17 +529,20 @@ describe("write operations", () => {
     const first = runCommand("repository.switch", host, { branch: "feature" });
     await flush();
     lore.gates = {};
-    await runCommand("repository.switch", host, { branch: "main" });
+    const second = runCommand("repository.switch", host, { branch: "main" });
+    const secondRejection = second.then(
+      () => undefined,
+      (error: unknown) => error
+    );
     releaseFirst();
     await first;
     await flush();
 
     const [firstId, secondId] = await idsOf({ kind: "switchBranch" });
-    expect(recorded("operationSuperseded")).toEqual([
-      { kind: "operationSuperseded", operationId: firstId, by: secondId },
-    ]);
-    expect(outcomeOf(firstId)).toEqual([]);
-    expect(outcomeOf(secondId)).toEqual(["ok"]);
+    expect(recorded("operationSuperseded")).toEqual([]);
+    expect(outcomeOf(firstId)).toEqual(["ok"]);
+    expect(outcomeOf(secondId)).toEqual(["error"]);
+    expect(await secondRejection).toMatchObject({ name: "ConditionError" });
   });
 });
 

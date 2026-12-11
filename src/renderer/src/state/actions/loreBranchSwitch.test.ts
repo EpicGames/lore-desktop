@@ -27,7 +27,10 @@ function makeEvent(tag: LoreEventTag, data: Record<string, unknown> = {}) {
 }
 
 function makeState(): RootState {
-  return { repositories: { list: {} } } as unknown as RootState;
+  return {
+    repositories: { list: {} },
+    branches: { isSwitchingBranch: false },
+  } as unknown as RootState;
 }
 
 describe("loreBranchSwitch", () => {
@@ -188,6 +191,7 @@ describe("loreBranchSwitch", () => {
             repo: { repositoryPath: "/repo", scanCommandId: "scan-1" },
           },
         },
+        branches: { isSwitchingBranch: false },
       }) as unknown as RootState;
 
     it("cancels this repository's in-flight status reads and scan before invoking", async () => {
@@ -264,6 +268,28 @@ describe("loreBranchSwitch", () => {
       const second = await run("two");
       expect(loreBranchSwitch.fulfilled.match(second)).toBe(true);
       expect(abortRefresh).toHaveBeenCalledTimes(1);
+    });
+
+    it("rejects an overlapping switch without invoking the native call", async () => {
+      const busyState = () =>
+        ({
+          repositories: { list: {} },
+          branches: { isSwitchingBranch: true },
+        }) as unknown as RootState;
+      const dispatch = vi.fn();
+
+      const result = await loreBranchSwitch({
+        repositoryPath: "/repo",
+        branch: "two",
+        repositoryId: "repo-1",
+      })(dispatch, busyState, undefined);
+
+      expect(loreBranchSwitch.rejected.match(result)).toBe(true);
+      expect(result.meta).toMatchObject({ condition: true });
+      expect(mockLoreInvoke).not.toHaveBeenCalled();
+      expect(dispatch).not.toHaveBeenCalledWith(
+        expect.objectContaining({ type: loreBranchSwitch.pending.type })
+      );
     });
   });
 });
