@@ -16,23 +16,30 @@ export interface BranchPointUser {
 // Creator of the selected revisions branch, for the "branched from" row. Reads
 // the RAW branch list (local + remote) so personal branches are still found.
 // username comes from the users map and may be undefined until resolved.
+const branchPointCreatorSelector = (state: RootState) => {
+  const repositoryId = lastLoadedRepositorySelector(state)?.id;
+  const selectedBranchId = revisionsHistorySelectedBranchIdSelector(state);
+  if (!repositoryId || !selectedBranchId) return undefined;
+
+  const repoBranches = state.branches.list[repositoryId];
+  return (
+    repoBranches?.local?.[selectedBranchId] ??
+    repoBranches?.remote?.[selectedBranchId]
+  )?.creator;
+};
+
+const branchPointUsernameSelector = (state: RootState) => {
+  const repositoryId = lastLoadedRepositorySelector(state)?.id;
+  const creator = branchPointCreatorSelector(state);
+  if (!repositoryId || !creator) return undefined;
+
+  return state.users.list[repositoryId]?.[creator]?.name;
+};
+
+const noBranchPointUser: BranchPointUser = Object.freeze({});
+
 export const revisionsHistoryBranchPointUserSelector = createSelector(
-  [
-    lastLoadedRepositorySelector,
-    (state: RootState) => state.branches.list,
-    (state: RootState) => state.users.list,
-    revisionsHistorySelectedBranchIdSelector,
-  ],
-  (repository, branchList, usersList, selectedBranchId): BranchPointUser => {
-    if (!repository || !selectedBranchId) return {};
-
-    const repoBranches = branchList[repository.id];
-    const branch =
-      repoBranches?.local?.[selectedBranchId] ??
-      repoBranches?.remote?.[selectedBranchId];
-    if (!branch?.creator) return {};
-
-    const username = usersList[repository.id]?.[branch.creator]?.name;
-    return { username, userId: branch.creator };
-  }
+  [branchPointCreatorSelector, branchPointUsernameSelector],
+  (userId, username): BranchPointUser =>
+    userId ? { username, userId } : noBranchPointUser
 );

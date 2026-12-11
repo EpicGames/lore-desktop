@@ -17,6 +17,7 @@ import globalReducer, {
 import repositoriesReducer from "@renderer/state/slices/repositoriesSlice";
 import i18n from "@renderer/utils/i18n";
 import { cancelReads } from "@renderer/utils/loreReadCancellation";
+import { sortBranchList } from "@renderer/utils/sortBranchList";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { act } from "react";
 import { I18nextProvider } from "react-i18next";
@@ -29,6 +30,14 @@ import { BranchSelectorConnected } from "../BranchSelectorConnected";
 import type { LoreBranchListEntryEventData } from "@lore-vcs/sdk/types/events";
 import type { IInitialStateType } from "@renderer/state/slices/branchesSlice";
 import type { SliceRepository } from "@renderer/state/slices/repositoriesSlice";
+
+vi.mock("@renderer/utils/sortBranchList", async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  return {
+    ...actual,
+    sortBranchList: vi.fn(actual.sortBranchList as typeof sortBranchList),
+  };
+});
 
 let repoCounter = 0;
 
@@ -197,6 +206,36 @@ describe("BranchSelectorConnected with a cached branch list", () => {
       store.getState().branches.list[repositoryId].hasCompletedBranchList
     ).toBeUndefined();
     expect(screen.queryByRole("button", { name: /release\/1\.0/ })).toBeNull();
+  });
+});
+
+describe("BranchSelectorConnected sorting", () => {
+  stubVirtuaLayout({ viewportHeight: 340, rowHeight: 34 });
+
+  it("does not sort while closed as branches stream, and sorts once opened", () => {
+    const { store, repositoryId } = renderSelector({});
+    vi.mocked(sortBranchList).mockClear();
+
+    act(() => {
+      store.dispatch(
+        loreBranchListEntries({
+          commandId: "stream",
+          metadata: { repositoryId },
+          events: [
+            {
+              tag: LoreEventTag.BRANCH_LIST_ENTRY,
+              data: branch("branch-extra", "feature/extra"),
+            },
+          ],
+        } as unknown as Parameters<typeof loreBranchListEntries>[0])
+      );
+    });
+
+    expect(sortBranchList).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: /release\/1\.0/ }));
+
+    expect(sortBranchList).toHaveBeenCalled();
   });
 });
 

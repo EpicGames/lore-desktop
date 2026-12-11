@@ -107,7 +107,7 @@ export const BranchSelectorConnected = ({
         ?.activeBranchListCommandIds?.remote
   );
   const branches = useAppSelector((state) =>
-    hasNoCompletedList
+    hasNoCompletedList || !isPopoverOpen
       ? noBranches
       : lastLoadedRepositoryBranchesSelector(state, false, true)
   );
