@@ -51,9 +51,10 @@ export interface IInitialStateType {
   committingRepositoryId?: string | null;
   isSyncing: boolean;
   isLoadingMore: boolean;
-  // In-flight first-page reads of the revisions page (any branch/side); the
-  // list shows a loading row while this is above zero and it has no rows yet.
-  pendingFirstPageReads: number;
+  // In-flight first-page reads of the revisions page per `repositoryId:branch`;
+  // the list shows a loading row while the viewed branch's count is above zero
+  // and it has no rows yet.
+  pendingFirstPageReads: Record<string, number>;
 }
 
 export const initialState: IInitialStateType = {
@@ -65,17 +66,37 @@ export const initialState: IInitialStateType = {
   committingRepositoryId: null,
   isSyncing: false,
   isLoadingMore: false,
-  pendingFirstPageReads: 0,
+  pendingFirstPageReads: {},
 };
 
-const isFirstPageRead = (arg: { surface?: string; fromRevision?: string }) =>
-  arg.surface === "revisionsPage" && !arg.fromRevision;
+type FirstPageReadArg = {
+  surface?: string;
+  fromRevision?: string;
+  repositoryId: string;
+  branch?: string;
+  branchKey?: string;
+};
 
-const settleFirstPageRead = (state: IInitialStateType) => {
-  state.pendingFirstPageReads = Math.max(
-    0,
-    (state.pendingFirstPageReads ?? 0) - 1
-  );
+export const firstPageReadKey = (repositoryId: string, branchId: string) =>
+  `${repositoryId}:${branchId}`;
+
+const firstPageReadKeyOf = (arg: FirstPageReadArg) => {
+  if (arg.surface !== "revisionsPage" || arg.fromRevision) return null;
+  const branchId = arg.branchKey ?? arg.branch;
+  return branchId ? firstPageReadKey(arg.repositoryId, branchId) : null;
+};
+
+const startFirstPageRead = (state: IInitialStateType, key: string | null) => {
+  if (!key) return;
+  state.pendingFirstPageReads[key] =
+    (state.pendingFirstPageReads[key] ?? 0) + 1;
+};
+
+const settleFirstPageRead = (state: IInitialStateType, key: string | null) => {
+  if (!key) return;
+  const next = (state.pendingFirstPageReads[key] ?? 0) - 1;
+  if (next > 0) state.pendingFirstPageReads[key] = next;
+  else delete state.pendingFirstPageReads[key];
 };
 
 const revisionsSlice = createSlice({
@@ -239,20 +260,19 @@ const revisionsSlice = createSlice({
       if (action.meta.arg.showProgress) {
         state.isLoadingMore = true;
       }
-      if (isFirstPageRead(action.meta.arg))
-        state.pendingFirstPageReads = (state.pendingFirstPageReads ?? 0) + 1;
+      startFirstPageRead(state, firstPageReadKeyOf(action.meta.arg));
     });
     builder.addMatcher(loreRevisionHistory.fulfilled.match, (state, action) => {
       if (action.meta.arg.showProgress) {
         state.isLoadingMore = false;
       }
-      if (isFirstPageRead(action.meta.arg)) settleFirstPageRead(state);
+      settleFirstPageRead(state, firstPageReadKeyOf(action.meta.arg));
     });
     builder.addMatcher(loreRevisionHistory.rejected.match, (state, action) => {
       if (action.meta.arg.showProgress) {
         state.isLoadingMore = false;
       }
-      if (isFirstPageRead(action.meta.arg)) settleFirstPageRead(state);
+      settleFirstPageRead(state, firstPageReadKeyOf(action.meta.arg));
     });
   },
 });
