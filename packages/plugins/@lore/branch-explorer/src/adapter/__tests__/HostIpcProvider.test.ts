@@ -1083,7 +1083,10 @@ describe("HostIpcProvider", () => {
 
       provider.send("cmd-cold", BRANCH_LIST, {});
       await tick();
-      expect(dataOn).toHaveBeenCalledTimes(1);
+      expect(dataOn).toHaveBeenCalledWith(
+        "repository.branches",
+        expect.any(Function)
+      );
 
       provider.dispose();
 

@@ -66,6 +66,7 @@ The plugin declares verb-prefixed grants in `package.json` (`plugin.access`):
 - `data:repository.branches`
 - `data:repository.remoteBranchesEnabled`
 - `data:repository.archivedBranches`
+- `data:repository.currentBranch`
 - `data:repository.currentRevision`
 - `data:repository.currentUser`
 - `data:repository.revisions`

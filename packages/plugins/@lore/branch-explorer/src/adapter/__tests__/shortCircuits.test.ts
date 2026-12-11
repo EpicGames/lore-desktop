@@ -99,7 +99,8 @@ describe("shortCircuits", () => {
       const dataGet = vi.fn(async () => undefined);
       const dispose = vi.fn();
       let deliver: ((branches: Branch[] | undefined) => void) | null = null;
-      const dataOn = vi.fn((_key: string, cb: (v: unknown) => void) => {
+      const dataOn = vi.fn((key: string, cb: (v: unknown) => void) => {
+        if (key !== "repository.branches") return { dispose: vi.fn() };
         deliver = cb as (branches: Branch[] | undefined) => void;
         return { dispose };
       });
@@ -112,7 +113,10 @@ describe("shortCircuits", () => {
       await tick();
 
       expect(emitted).toHaveLength(0);
-      expect(dataOn).toHaveBeenCalledTimes(1);
+      expect(dataOn).toHaveBeenCalledWith(
+        "repository.branches",
+        expect.any(Function)
+      );
 
       // An interim undefined notification must not settle the wait.
       deliver?.(undefined);
@@ -137,6 +141,131 @@ describe("shortCircuits", () => {
       expect(dispose).toHaveBeenCalledTimes(1);
     });
 
+    describe("cold cache with a current branch", () => {
+      const coldDeps = () => {
+        const emitted: Array<{ commandId: string; event: UpstreamEvent }> = [];
+        const subs: Record<string, (v: unknown) => void> = {};
+        const subDispose = vi.fn();
+        const dataOn = vi.fn((key: string, cb: (v: unknown) => void) => {
+          subs[key] = cb;
+          return { dispose: subDispose };
+        });
+        const deps: BranchListHandlerDeps = {
+          data: { get: vi.fn(async () => undefined), on: dataOn } as never,
+          emit: (commandId, event) => emitted.push({ commandId, event }),
+        };
+        return { emitted, subs, subDispose, deps };
+      };
+      const tags = (emitted: Array<{ event: UpstreamEvent }>) =>
+        emitted.map((e) => e.event.tagName);
+      const entryIds = (emitted: Array<{ event: UpstreamEvent }>) =>
+        emitted
+          .filter((e) => e.event.tagName === "branchListEntry")
+          .map((e) => (e.event.data as { id: string }).id);
+
+      it("starts the local list with the current branch before the full list arrives", async () => {
+        const { emitted, subs, deps } = coldDeps();
+        const { handler } = createBranchListHandler(deps);
+
+        handler("cmd-1", {});
+        await tick();
+        expect(emitted).toHaveLength(0);
+
+        subs["repository.currentBranch"](
+          B({ id: "cur", location: "local", isCurrent: true })
+        );
+
+        expect(tags(emitted)).toEqual(["branchListBegin", "branchListEntry"]);
+        expect(entryIds(emitted)).toEqual(["cur"]);
+      });
+
+      it("continues the same local list without repeating the current branch", async () => {
+        const { emitted, subs, subDispose, deps } = coldDeps();
+        const { handler } = createBranchListHandler(deps);
+
+        handler("cmd-1", {});
+        await tick();
+        subs["repository.currentBranch"](
+          B({ id: "cur", location: "local", isCurrent: true })
+        );
+        subs["repository.branches"]([
+          B({ id: "a", location: "local" }),
+          B({ id: "cur", location: "local", isCurrent: true }),
+          B({ id: "r", location: "remote" }),
+        ]);
+        await tick();
+
+        expect(tags(emitted)).toEqual([
+          "branchListBegin",
+          "branchListEntry",
+          "branchListEntry",
+          "branchListEnd",
+          "branchListBegin",
+          "branchListEntry",
+          "branchListEnd",
+          "complete",
+        ]);
+        expect(entryIds(emitted)).toEqual(["cur", "a", "r"]);
+        const localEnd = emitted.find(
+          (e) => e.event.tagName === "branchListEnd"
+        );
+        expect((localEnd?.event.data as { count: number }).count).toBe(2);
+        expect(subDispose).toHaveBeenCalledTimes(2);
+      });
+
+      it("counts an early branch the full list lacks in the local END", async () => {
+        const { emitted, subs, deps } = coldDeps();
+        const { handler } = createBranchListHandler(deps);
+
+        handler("cmd-1", {});
+        await tick();
+        subs["repository.currentBranch"](B({ id: "gone", location: "local" }));
+        subs["repository.branches"]([B({ id: "a", location: "local" })]);
+        await tick();
+
+        const localEnd = emitted.find(
+          (e) => e.event.tagName === "branchListEnd"
+        );
+        expect((localEnd?.event.data as { count: number }).count).toBe(2);
+      });
+
+      it("ignores a null current branch and later current-branch changes", async () => {
+        const { emitted, subs, deps } = coldDeps();
+        const { handler } = createBranchListHandler(deps);
+
+        handler("cmd-1", {});
+        await tick();
+        subs["repository.currentBranch"](null);
+        expect(emitted).toHaveLength(0);
+
+        subs["repository.currentBranch"](B({ id: "cur" }));
+        subs["repository.currentBranch"](B({ id: "other" }));
+        expect(entryIds(emitted)).toEqual(["cur"]);
+      });
+
+      it("does not start a local list for a remote-only request", async () => {
+        const { emitted, subs, deps } = coldDeps();
+        const { handler } = createBranchListHandler(deps);
+
+        handler("cmd-1", { Remote: true });
+        await tick();
+        subs["repository.currentBranch"](B({ id: "cur" }));
+
+        expect(emitted).toHaveLength(0);
+      });
+
+      it("removes the current-branch subscription on dispose", async () => {
+        const { subDispose, deps } = coldDeps();
+        const { handler, dispose } = createBranchListHandler(deps);
+
+        handler("cmd-1", {});
+        await tick();
+        dispose();
+
+        expect(subDispose).toHaveBeenCalledTimes(2);
+      });
+    });
+
     // A cold-cache wait can outlive the plugin: the host list may never
     // arrive, so nothing but dispose() ends it.
     describe("dispose", () => {
@@ -152,7 +281,8 @@ describe("shortCircuits", () => {
         const dataGet = vi.fn(async () => undefined);
         const subDispose = vi.fn();
         let deliver: ((branches: Branch[] | undefined) => void) | null = null;
-        const dataOn = vi.fn((_key: string, cb: (v: unknown) => void) => {
+        const dataOn = vi.fn((key: string, cb: (v: unknown) => void) => {
+          if (key !== "repository.branches") return { dispose: vi.fn() };
           deliver = cb as (branches: Branch[] | undefined) => void;
           return { dispose: subDispose };
         });
@@ -176,7 +306,10 @@ describe("shortCircuits", () => {
 
         handler("cmd-cold", {});
         await tick();
-        expect(dataOn).toHaveBeenCalledTimes(1);
+        expect(dataOn).toHaveBeenCalledWith(
+          "repository.branches",
+          expect.any(Function)
+        );
 
         dispose();
 

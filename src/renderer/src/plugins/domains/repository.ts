@@ -188,6 +188,25 @@ const selectRemoteBranchListSettled = createSelector(
     Boolean(branchList?.hasCompletedBranchList && !branchList.listStatus)
 );
 
+const selectCurrentBranchId = (state: RootState) =>
+  lastLoadedRepositorySelector(state)?.statusRevision.branch;
+
+const selectCurrentBranch = createSelector(
+  [
+    (state: RootState) => activeRepoId(state),
+    selectCurrentBranchId,
+    lastLoadedRepositoryLocalBranchesSelector,
+    (state: RootState) => state.branches.selectedBranchId,
+  ],
+  (repoId, branchId, local, selectedBranchId): Branch | null => {
+    if (!repoId || !branchId) return null;
+    if (selectedBranchId !== null && selectedBranchId !== branchId) return null;
+    const listed = local?.[branchId];
+    if (!listed || listed.category === "personal") return null;
+    return mapBranch(listed, "local", true);
+  }
+);
+
 const selectBranches = createSelector(
   [
     lastLoadedRepositoryBaseBranchesSelector,
@@ -569,6 +588,7 @@ export const repository = defineRendererDomain({
         );
       },
     },
+    "repository.currentBranch": selectCurrentBranch,
     "repository.currentRevision": currentRevisionSelector,
     "repository.currentUser": selectCurrentUser,
     "repository.archivedBranches": {

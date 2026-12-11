@@ -10,17 +10,17 @@ This page is a cheat sheet, not a tutorial. It collects every data, event, and c
 
 ## Dormant-state behaviour
 
-React and JsComponent components have **identical capability** when the plugin is active. Only the dormant failure *mechanism* differs: `useBridge()` throws synchronously (the error boundary catches it and retries), while a JsComponent's `ctx` methods degrade individually.
+React and JsComponent components have **identical capability** when the plugin is active. Only the dormant failure _mechanism_ differs: `useBridge()` throws synchronously (the error boundary catches it and retries), while a JsComponent's `ctx` methods degrade individually.
 
-| Method | Dormant behaviour | Silent? |
-|--------|-------------------|---------|
-| `useBridge()` | **Throws** synchronously because there is no `PluginBridge` in context. The error boundary shows "[Plugin failed]" until activation. `usePluginData` degrades to `undefined`. | No (throws) |
-| `ctx.data.get(key)` | **Plugin/own keys:** sends a `data-get` to main, which **wakes** the dormant plugin, and resolves the value exposed during activation (or `undefined` if the key is never exposed). **Host keys:** waits for the bridge with a timeout, then resolves `undefined`. | Yes |
-| `ctx.data.on(key, cb)` | **Plugin/own keys:** delivers `undefined` once, then subscribes when the store arrives (replay-1 semantics preserved). **Host keys:** delivers `undefined` once, then attaches to the plugin's bridge when it is published (and again after a plugin reload). | Yes |
-| `ctx.commands.call(key)` | Rejects with a descriptive error (`"plugin is dormant"`). | No (rejects) |
-| `ctx.commands.stream(key)` | Returns a handle that errors immediately, and calls `cbs.error` if provided. | No (errors) |
-| `ctx.events.on(key, cb)` | Attaches to the plugin's bridge when it is published, and again after a plugin reload. Events fired before then are not buffered or replayed. | Yes |
-| `ctx.events.emit(key, payload)` | Silently dropped. | Yes |
+| Method                          | Dormant behaviour                                                                                                                                                                                                                                                  | Silent?      |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------ |
+| `useBridge()`                   | **Throws** synchronously because there is no `PluginBridge` in context. The error boundary shows "[Plugin failed]" until activation. `usePluginData` degrades to `undefined`.                                                                                      | No (throws)  |
+| `ctx.data.get(key)`             | **Plugin/own keys:** sends a `data-get` to main, which **wakes** the dormant plugin, and resolves the value exposed during activation (or `undefined` if the key is never exposed). **Host keys:** waits for the bridge with a timeout, then resolves `undefined`. | Yes          |
+| `ctx.data.on(key, cb)`          | **Plugin/own keys:** delivers `undefined` once, then subscribes when the store arrives (replay-1 semantics preserved). **Host keys:** delivers `undefined` once, then attaches to the plugin's bridge when it is published (and again after a plugin reload).      | Yes          |
+| `ctx.commands.call(key)`        | Rejects with a descriptive error (`"plugin is dormant"`).                                                                                                                                                                                                          | No (rejects) |
+| `ctx.commands.stream(key)`      | Returns a handle that errors immediately, and calls `cbs.error` if provided.                                                                                                                                                                                       | No (errors)  |
+| `ctx.events.on(key, cb)`        | Attaches to the plugin's bridge when it is published, and again after a plugin reload. Events fired before then are not buffered or replayed.                                                                                                                      | Yes          |
+| `ctx.events.emit(key, payload)` | Silently dropped.                                                                                                                                                                                                                                                  | Yes          |
 
 If you need state at activation, use `ctx.data` with own keys. The callback fires immediately with the current value and again on every change, even if the store arrives after the subscription was created.
 
@@ -40,10 +40,10 @@ The exposed key is auto-prefixed to `plugin:<self>/myKey`.
 
 ### Read and subscribe
 
-| Scope | Main | React | JsComponent |
-|-------|------|-------|-------------|
-| Own key | `await ctx.data.get("myKey")` | `const [val, set] = usePluginData("myKey")` | `await ctx.data.get("myKey")` |
-| Host key | `ctx.data.on("repository.current", cb)` | `useCurrentRepository()` | `ctx.data.on("repository.current", cb)` |
+| Scope       | Main                                         | React                                                 | JsComponent                                  |
+| ----------- | -------------------------------------------- | ----------------------------------------------------- | -------------------------------------------- |
+| Own key     | `await ctx.data.get("myKey")`                | `const [val, set] = usePluginData("myKey")`           | `await ctx.data.get("myKey")`                |
+| Host key    | `ctx.data.on("repository.current", cb)`      | `useCurrentRepository()`                              | `ctx.data.on("repository.current", cb)`      |
 | Foreign key | `await ctx.data.get("plugin:@other/id/key")` | `const [val] = usePluginData("plugin:@other/id/key")` | `await ctx.data.get("plugin:@other/id/key")` |
 
 - `data.on` replays the current value on subscribe (replay-1). `data.get` is a one-shot read.
@@ -54,11 +54,11 @@ The exposed key is auto-prefixed to `plugin:<self>/myKey`.
 
 Declared in the SDK's `HostDataContract`: the `repository.*` keys, `app.language`, and `workspace.view`. Each read needs a matching `data:` grant.
 
-| Key | Shape | Notes |
-|-----|-------|-------|
-| `repository.*` | see `RepositoryData` | Main-side. `repository.revisions` takes a `{ branchId }` argument. `repository.current` is `{ path, name, localOnly }` or `null`; `localOnly` is `true` when the repository has no server, so it has no remote branches to show. |
-| `app.language` | `{ language: string; locale: string }` | Host UI language and locale, served renderer-side from the host's i18next instance. It replays once on subscribe and does not change today, because the host has no language switcher. |
-| `workspace.view` | `{ kind: "whole" \| "named" \| "custom"; name: string \| null; rules: string[]; revision: string \| null }` | The repository's current view, read-only. Grant: `data:workspace.view`. Today `kind` is `"custom"` when the repository has an active view and `"whole"` otherwise; `name` is always `null` and `rules` is always empty. |
+| Key              | Shape                                                                                                       | Notes                                                                                                                                                                                                                            |
+| ---------------- | ----------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `repository.*`   | see `RepositoryData`                                                                                        | Main-side. `repository.revisions` takes a `{ branchId }` argument. `repository.current` is `{ path, name, localOnly }` or `null`; `localOnly` is `true` when the repository has no server, so it has no remote branches to show. |
+| `app.language`   | `{ language: string; locale: string }`                                                                      | Host UI language and locale, served renderer-side from the host's i18next instance. It replays once on subscribe and does not change today, because the host has no language switcher.                                           |
+| `workspace.view` | `{ kind: "whole" \| "named" \| "custom"; name: string \| null; rules: string[]; revision: string \| null }` | The repository's current view, read-only. Grant: `data:workspace.view`. Today `kind` is `"custom"` when the repository has an active view and `"whole"` otherwise; `name` is always `null` and `rules` is always empty.          |
 
 #### Branch freshness
 
@@ -69,19 +69,20 @@ Declared in the SDK's `HostDataContract`: the `repository.*` keys, `app.language
 - `branches.updated` fires once for each location whose listing streamed, and only after `repository.branches` is readable, so a handler can read it. The payload `{ location: "local" | "remote" }` says which location. A full refresh fires it twice. A listing served from cache, or one that fails before it streams, fires no event of its own; a failed remote listing can still release the held local event.
 - `repository.refreshBranches` forces both locations to re-list (remote only while the Remote filter is on).
 - The value stays `undefined` until the local list has loaded and the first remote listing has finished or failed. After a failed remote listing the last good remote entries are kept.
+- `repository.currentBranch` (grant `data:repository.currentBranch`) is the checked-out branch's local `Branch`, or `null` until the host's local listing reaches it, and for personal branches. It is set while `repository.branches` is still `undefined`, so a consumer can start on the current branch before the whole list arrives.
 - Remote listing follows the user's Remote filter, which is off by default. While it is off, `repository.branches`, `repository.branchesWithAuthors` and `repository.branchNames` hold local entries only, no remote listing is issued, and remote counts as settled. Read `repository.remoteBranchesEnabled` (grant `data:repository.remoteBranchesEnabled`) to tell a local-only view from a repository with no remote branches. It is `false` while the filter is off and for local-only repositories, and it replays on subscribe like other data keys. Turning Remote on returns `repository.branches` to `undefined` until the first remote listing finishes or fails, unless one already finished this session. Turning Remote off changes `repository.branches` without a `branches.updated`, so use `data.on` to follow it.
 - `repository.setRemoteBranchesEnabled` with `{ enabled: boolean }` sets the user's saved Remote filter, the same as the Local/Remote buttons in the host; turning it off falls back to Local. It throws `no repository loaded` with no repository open, and `repository has no server` for a local-only one. Grant: `call:repository.setRemoteBranchesEnabled`.
 
 ### Host events
 
-| Key | Payload | Notes |
-|-----|---------|-------|
+| Key                     | Payload                                                          | Notes                                                                                                                                                        |
+| ----------------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `workspace.viewChanged` | `{ kind: "whole" \| "named" \| "custom"; name: string \| null }` | Grant: `events:workspace.viewChanged`. **Not emitted yet.** The key is declared so you can subscribe ahead of time, but a subscriber receives nothing today. |
 
 ### Host commands
 
-| Key | Arguments | Notes |
-|-----|-----------|-------|
+| Key                     | Arguments              | Notes                                                                                                                                                                                                                                                                                                                            |
+| ----------------------- | ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `workspace.requestView` | `{ viewFile: string }` | Grant: `call:workspace.requestView`. Opens the host's repository view dialog prefilled with `viewFile`, which must be a bare file name, not a path, and requires a loaded repository. A confirmation banner names the requesting plugin. The command never applies the view itself: the user still has to confirm in the dialog. |
 
 ---
@@ -102,11 +103,11 @@ Passing an already-prefixed key to `emit` throws a `TypeError`.
 
 ### Subscribe (fully qualified key)
 
-| Scope | Main | React | JsComponent |
-|-------|------|-------|-------------|
-| Own event | `ctx.events.on("plugin:@acme/my-plugin/x", cb)` | `useEvents("plugin:@acme/my-plugin/x", cb)` | `ctx.events.on("plugin:@acme/my-plugin/x", cb)` |
-| Host event | `ctx.events.on("branches.updated", cb)` | `useEvents("branches.updated", cb)` | `ctx.events.on("branches.updated", cb)` |
-| Foreign event | `ctx.events.on("plugin:@other/id/x", cb)` | `useEvents("plugin:@other/id/x", cb)` | `ctx.events.on("plugin:@other/id/x", cb)` |
+| Scope         | Main                                            | React                                       | JsComponent                                     |
+| ------------- | ----------------------------------------------- | ------------------------------------------- | ----------------------------------------------- |
+| Own event     | `ctx.events.on("plugin:@acme/my-plugin/x", cb)` | `useEvents("plugin:@acme/my-plugin/x", cb)` | `ctx.events.on("plugin:@acme/my-plugin/x", cb)` |
+| Host event    | `ctx.events.on("branches.updated", cb)`         | `useEvents("branches.updated", cb)`         | `ctx.events.on("branches.updated", cb)`         |
+| Foreign event | `ctx.events.on("plugin:@other/id/x", cb)`       | `useEvents("plugin:@other/id/x", cb)`       | `ctx.events.on("plugin:@other/id/x", cb)`       |
 
 - Every handler receives an **array** of payloads. Events of the same type fired within about 16 ms coalesce into one delivery, so iterate the array.
 - No replay: `events.on` never replays past events (contrast with `data.on`).
@@ -118,10 +119,10 @@ Passing an already-prefixed key to `emit` throws a `TypeError`.
 
 ### Call
 
-| Scope | Main | React | JsComponent |
-|-------|------|-------|-------------|
-| Own command | `await ctx.commands.call("plugin:@acme/my-plugin/refresh", {})` | `await bridge.commands.call("plugin:@acme/my-plugin/refresh", {})` | `await ctx.commands.call("plugin:@acme/my-plugin/refresh", {})` |
-| Host command | `await ctx.commands.call("repository.users", {})` | `await bridge.commands.call("repository.users", {})` | `await ctx.commands.call("repository.users", {})` |
+| Scope           | Main                                                            | React                                                              | JsComponent                                                     |
+| --------------- | --------------------------------------------------------------- | ------------------------------------------------------------------ | --------------------------------------------------------------- |
+| Own command     | `await ctx.commands.call("plugin:@acme/my-plugin/refresh", {})` | `await bridge.commands.call("plugin:@acme/my-plugin/refresh", {})` | `await ctx.commands.call("plugin:@acme/my-plugin/refresh", {})` |
+| Host command    | `await ctx.commands.call("repository.users", {})`               | `await bridge.commands.call("repository.users", {})`               | `await ctx.commands.call("repository.users", {})`               |
 | Foreign command | `await ctx.commands.call("plugin:@other/id/doThing", { x: 1 })` | `await bridge.commands.call("plugin:@other/id/doThing", { x: 1 })` | `await ctx.commands.call("plugin:@other/id/doThing", { x: 1 })` |
 
 ### Stream
@@ -131,9 +132,15 @@ const handle = ctx.commands.stream(
   "plugin:@other/id/streamData",
   { query: "..." },
   {
-    next(item) { /* ... */ },
-    error(err) { /* ... */ },
-    complete() { /* ... */ },
+    next(item) {
+      /* ... */
+    },
+    error(err) {
+      /* ... */
+    },
+    complete() {
+      /* ... */
+    },
   }
 );
 // handle.cancel() to abort

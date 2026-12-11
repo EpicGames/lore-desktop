@@ -116,7 +116,8 @@ function makeBridge(
   },
   currentUser: { id: string; name: string } | null = null,
   initialRemoteEnabled = true,
-  localOnly = false
+  localOnly = false,
+  coldBranchList = false
 ) {
   const disposer = { dispose: vi.fn() };
 
@@ -130,7 +131,11 @@ function makeBridge(
   const archivedBranchesSubscribers: Array<(list: readonly Branch[]) => void> =
     [];
   // Track the last published branches for replay-1 on late subscribers.
-  let lastPublishedBranches: readonly Branch[] = [];
+  let lastPublishedBranches: readonly Branch[] | undefined = coldBranchList
+    ? undefined
+    : [];
+  const currentBranchSubscribers: Array<(branch: Branch | null) => void> = [];
+  let lastPublishedCurrentBranch: Branch | null = null;
   let lastPublishedArchived: readonly Branch[] = [];
   let lastPublishedCurrentRevision: string | null = null;
   // data.on("repository.remoteBranchesEnabled") subscribers — replay-1.
@@ -197,6 +202,13 @@ function makeBridge(
       // REPLAY-1: fire immediately with the current value.
       queueMicrotask(() =>
         (cb as (list: readonly Branch[]) => void)(lastPublishedBranches)
+      );
+      return disposer;
+    }
+    if (key === "repository.currentBranch") {
+      currentBranchSubscribers.push(cb as (branch: Branch | null) => void);
+      queueMicrotask(() =>
+        (cb as (branch: Branch | null) => void)(lastPublishedCurrentBranch)
       );
       return disposer;
     }
@@ -380,6 +392,11 @@ function makeBridge(
     publishBranches: async (list: readonly Branch[]) => {
       lastPublishedBranches = list;
       for (const sub of branchesSubscribers) sub(list);
+      await flush();
+    },
+    publishCurrentBranch: async (branch: Branch | null) => {
+      lastPublishedCurrentBranch = branch;
+      for (const sub of currentBranchSubscribers) sub(branch);
       await flush();
     },
     publishRemoteEnabled: async (enabled: boolean) => {
@@ -2301,5 +2318,73 @@ describe("BranchExplorerPage — graph label gestures", () => {
       expect(restoreCalls(h)).toEqual([]);
       expect(h.switchBranchSpy).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe("BranchExplorerPage — cold branch list", () => {
+  const revisions = {
+    b1: [makeRevision("r1", 1, ZERO_HASH)],
+  };
+  const current = makeBranch({
+    id: "b1",
+    name: "main",
+    location: "local",
+    latest: "r1",
+    isCurrent: true,
+  });
+
+  const settle = (ms = 350) =>
+    act(async () => {
+      await new Promise((r) => setTimeout(r, ms));
+    });
+
+  const vizPane = () => screen.getByTestId("branch-explorer-viz-pane");
+
+  const historyStreamsFor = (h: ReturnType<typeof makeBridge>, id: string) =>
+    vi
+      .mocked(h.bridge.commands.stream)
+      .mock.calls.filter(
+        ([key, args]) =>
+          (key === "repository.revisionHistory" &&
+            (args as { branch?: string }).branch === id) ||
+          (key === "repository.fetchRevisions" &&
+            (args as { branchIds: string[] }).branchIds.includes(id))
+      );
+
+  it("draws the current branch's graph while the branch list is still pending", async () => {
+    const h = makeBridge(revisions, undefined, null, true, false, true);
+    await act(async () => {
+      renderWithBridge(<BranchExplorerPage />, h.bridge);
+    });
+    await settle();
+    expect(historyStreamsFor(h, "b1")).toHaveLength(0);
+
+    await act(async () => {
+      await h.publishCurrentBranch(current);
+    });
+    await settle();
+
+    expect(historyStreamsFor(h, "b1").length).toBeGreaterThan(0);
+    expect(vizPane().querySelector('[data-branch-id="b1"]')).not.toBeNull();
+  });
+
+  it("keeps the lane single once the full branch list arrives", async () => {
+    const h = makeBridge(revisions, undefined, null, true, false, true);
+    await act(async () => {
+      renderWithBridge(<BranchExplorerPage />, h.bridge);
+    });
+    await act(async () => {
+      await h.publishCurrentBranch(current);
+    });
+    await settle();
+    await act(async () => {
+      await h.publishBranches([current]);
+    });
+    await settle();
+
+    expect(
+      vizPane().querySelectorAll('[data-branch-id="b1"] [data-branch-name]')
+    ).toHaveLength(1);
+    expect(historyStreamsFor(h, "b1").length).toBeGreaterThan(0);
   });
 });

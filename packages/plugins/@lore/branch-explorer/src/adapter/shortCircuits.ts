@@ -85,7 +85,8 @@ interface BranchListLifecycle {
 // is registered with the handler's lifecycle for teardown to remove.
 async function getLoadedBranches(
   data: Pick<PluginData, "get" | "on">,
-  lifecycle: BranchListLifecycle
+  lifecycle: BranchListLifecycle,
+  watchWhileCold: () => Disposable
 ): Promise<readonly Branch[] | null> {
   const loaded = await data.get("repository.branches");
   if (loaded) return loaded;
@@ -95,8 +96,10 @@ async function getLoadedBranches(
   return new Promise<readonly Branch[] | null>((resolve) => {
     let sub: Disposable | null = null;
     let resolved = false;
+    const watch = watchWhileCold();
     const settle = (branches: readonly Branch[] | null): void => {
       resolved = true;
+      watch.dispose();
       sub?.dispose();
       resolve(branches);
     };
@@ -162,7 +165,20 @@ async function shortCircuitBranchList(
   const locations = (["local", "remote"] as const).filter(
     (name) => !either || (name === "local" ? local : remote)
   );
-  const branches = await getLoadedBranches(deps.data, lifecycle);
+  let earlyBranchId: string | null = null;
+  const watchCurrentBranch = (): Disposable =>
+    deps.data.on("repository.currentBranch", (current: Branch | null) => {
+      if (earlyBranchId !== null || !current || lifecycle.disposed) return;
+      if (!locations.includes("local")) return;
+      earlyBranchId = current.id;
+      deps.emit(commandId, buildBranchListBegin(LOCATION_LOCAL));
+      deps.emit(commandId, buildBranchListEntry(current, LOCATION_LOCAL));
+    });
+  const branches = await getLoadedBranches(
+    deps.data,
+    lifecycle,
+    watchCurrentBranch
+  );
   // Abandoned by dispose(), or torn down while the read was in flight: the
   // visualizer is gone, so emit nothing — not even COMPLETE.
   if (!branches || lifecycle.disposed) return;
@@ -170,11 +186,22 @@ async function shortCircuitBranchList(
     const locationCode: LocationCode =
       locationName === "local" ? LOCATION_LOCAL : LOCATION_REMOTE;
     const subset = branches.filter((b) => b.location === locationName);
-    deps.emit(commandId, buildBranchListBegin(locationCode));
+    const early = locationName === "local" ? earlyBranchId : null;
+    if (early === null)
+      deps.emit(commandId, buildBranchListBegin(locationCode));
     for (const b of subset) {
+      if (b.id === early) continue;
       deps.emit(commandId, buildBranchListEntry(b, locationCode));
     }
-    deps.emit(commandId, buildBranchListEnd(locationCode, subset.length));
+    const earlyOutsideSubset =
+      early !== null && !subset.some((b) => b.id === early);
+    deps.emit(
+      commandId,
+      buildBranchListEnd(
+        locationCode,
+        subset.length + (earlyOutsideSubset ? 1 : 0)
+      )
+    );
   }
   deps.emit(commandId, buildComplete());
 }

@@ -986,6 +986,43 @@ describe("repository domain — data selectors", () => {
     expect(branches?.map((b) => b.name).sort()).toEqual(["feat", "main"]);
   });
 
+  describe("currentBranch", () => {
+    const selectCurrentBranch = (state: ReturnType<Store["getState"]>) => {
+      const entry = repository.data["repository.currentBranch"];
+      return typeof entry === "function" ? entry(state) : entry.select(state);
+    };
+
+    it("is available while repository.branches is still undefined", () => {
+      const store = makeStore();
+      seedRepository(store, { branch: "b1", branchName: "main" });
+      expect(selectCurrentBranch(store.getState())).toBeNull();
+
+      dispatchBranchEntry(store, "b2", "feat", LoreBranchLocation.LOCAL);
+      expect(selectCurrentBranch(store.getState())).toBeNull();
+
+      dispatchBranchEntry(store, "b1", "main", LoreBranchLocation.LOCAL);
+      const branches = repository.data["repository.branches"];
+      const select =
+        typeof branches === "function" ? branches : branches.select;
+
+      expect(select(store.getState())).toBeUndefined();
+      expect(selectCurrentBranch(store.getState())).toMatchObject({
+        id: "b1",
+        name: "main",
+        location: "local",
+        isCurrent: true,
+      });
+    });
+
+    it("is null when no branch is checked out", () => {
+      const store = makeStore();
+      seedRepository(store);
+      dispatchBranchEntry(store, "b1", "main", LoreBranchLocation.LOCAL);
+
+      expect(selectCurrentBranch(store.getState())).toBeNull();
+    });
+  });
+
   it("local-only repo resolves after local completes", () => {
     const store = makeStore();
     seedLocalOnlyRepository(store);

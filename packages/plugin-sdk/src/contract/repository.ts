@@ -23,6 +23,7 @@ export interface RepositoryData {
   // Remote entries refresh on open, sync, reload, refreshBranches, or once a minute.
   "repository.branches": Branch[] | undefined;
   "repository.branchesWithAuthors": Branch[];
+  "repository.currentBranch": Branch | null;
   "repository.currentRevision": string | null;
   // Signed-in user on the active repository's server; `id` is the identity
   // Branch `creator` holds. null when unknown, signed out, or the repository
