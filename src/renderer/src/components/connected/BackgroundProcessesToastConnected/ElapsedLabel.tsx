@@ -21,14 +21,12 @@ function useElapsedSeconds(since: number): number {
 export const ElapsedLabel = memo(function ElapsedLabel({
   since,
   messageKey,
-  loaded,
   label,
   params,
   minSeconds = 0,
 }: {
   since: number;
   messageKey: string;
-  loaded?: number;
   label?: string;
   params?: Record<string, string>;
   minSeconds?: number;
@@ -36,5 +34,5 @@ export const ElapsedLabel = memo(function ElapsedLabel({
   const { t } = useTranslation();
   const seconds = useElapsedSeconds(since);
   if (seconds < minSeconds && label !== undefined) return <>{label}</>;
-  return <>{t(messageKey, { ...params, seconds, loaded, label })}</>;
+  return <>{t(messageKey, { ...params, seconds, label })}</>;
 });

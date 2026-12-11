@@ -19,11 +19,10 @@ import {
 
 import {
   addLongRunningOperation,
-  COUNTED_LORE_CALLS,
   removeLongRunningOperation,
-  setLongRunningOperationCounts,
   removeInFlightCommand,
   setInFlightCommands,
+  setLoadedCounts,
   setLongRunningOperationLockWait,
 } from "../slices/longRunningOperationsSlice";
 
@@ -33,21 +32,19 @@ import type { LoreEvent } from "@lore-vcs/sdk/types/events";
 import type { Middleware, MiddlewareAPI } from "@reduxjs/toolkit";
 
 export const LONG_RUNNING_THRESHOLD_MS = IN_FLIGHT_REVEAL_MS;
-export const COUNT_FLUSH_INTERVAL_MS = 250;
+const COUNT_FLUSH_MS = 500;
 
-const COUNTED_EVENT_TAGS: Record<string, LoreEventTag> = {
-  revisionHistory: LoreEventTag.REVISION_HISTORY_ENTRY,
+const countedTagByCommand: Record<string, LoreEventTag> = {
   branchList: LoreEventTag.BRANCH_LIST_ENTRY,
+  revisionHistory: LoreEventTag.REVISION_HISTORY_ENTRY,
 };
 
 interface ITrackedCommand {
   loreCall: string;
   repositoryPath: string;
   startedAt: number;
-  count?: number;
   lockWait?: ILockWait;
   published: boolean;
-  revealTimer?: ReturnType<typeof setTimeout>;
   // Read once at LORE_INVOKE and kept: a cancelled read's call runs on until
   // LORE_INVOKE_END and must not surface as a new row.
   hasProgressRow: boolean;
@@ -63,18 +60,54 @@ const logMessage = (event: LoreEvent | undefined) =>
   event?.tag === LoreEventTag.LOG ? event.data?.message : undefined;
 
 // Every Lore call is tracked in memory, but only reaches the store once it is
-// worth a toast row: a counted read past the threshold, or any call stuck on a
-// lock. Publishing every call would cost two dispatches per invoke.
+// worth a toast row: a call stuck on the shared-store lock. Publishing every call would cost two dispatches per invoke.
 export const longRunningOperationsMiddleware: Middleware =
   (storeApi: MiddlewareAPI<AppDispatch, RootState>) => (next) => {
     // Keyed by commandId (runtime-controlled ulid).
     const tracked: Record<string, ITrackedCommand> = Object.create(null);
-    let dirtyCounts: Record<string, true> = Object.create(null);
+
+    const counts: Record<string, number> = Object.create(null);
     let flushTimer: ReturnType<typeof setTimeout> | undefined;
 
+    let publishedCounts: Record<string, number> = Object.create(null);
+
+    const visibleCounts = () => {
+      const visible: Record<string, number> = Object.create(null);
+      const inFlight = storeApi.getState().longRunningOperations?.inFlight;
+      for (const row of inFlight ?? []) {
+        if (row.trigger !== "user" || !Object.hasOwn(counts, row.commandId)) {
+          continue;
+        }
+        if (tracked[row.commandId]?.hasProgressRow) continue;
+        visible[row.commandId] = counts[row.commandId];
+      }
+      return visible;
+    };
+
+    const sameCounts = (
+      a: Record<string, number>,
+      b: Record<string, number>
+    ) => {
+      const keys = Object.keys(a);
+      return (
+        keys.length === Object.keys(b).length &&
+        keys.every((key) => Object.hasOwn(b, key) && a[key] === b[key])
+      );
+    };
+
+    const flushCounts = () => {
+      flushTimer = undefined;
+      const visible = visibleCounts();
+      if (sameCounts(visible, publishedCounts)) return;
+      publishedCounts = visible;
+      storeApi.dispatch(setLoadedCounts({ ...visible }));
+    };
+
+    const scheduleFlush = () => {
+      flushTimer ??= setTimeout(flushCounts, COUNT_FLUSH_MS);
+    };
+
     const publish = (commandId: string, command: ITrackedCommand) => {
-      clearTimeout(command.revealTimer);
-      command.revealTimer = undefined;
       command.published = true;
       storeApi.dispatch(
         addLongRunningOperation({
@@ -83,7 +116,6 @@ export const longRunningOperationsMiddleware: Middleware =
             loreCall: command.loreCall,
             repositoryPath: command.repositoryPath,
             startedAt: command.startedAt,
-            ...(command.count !== undefined ? { count: command.count } : {}),
             ...(command.lockWait ? { lockWait: { ...command.lockWait } } : {}),
             ...(command.hasProgressRow ? { hasProgressRow: true } : {}),
           },
@@ -94,28 +126,6 @@ export const longRunningOperationsMiddleware: Middleware =
     const unpublish = (commandId: string, command: ITrackedCommand) => {
       command.published = false;
       storeApi.dispatch(removeLongRunningOperation(commandId));
-    };
-
-    const flushCounts = () => {
-      flushTimer = undefined;
-      const counts: Record<string, number> = Object.create(null);
-      for (const commandId of Object.keys(dirtyCounts)) {
-        const command = tracked[commandId];
-        if (command?.published && command.count !== undefined) {
-          counts[commandId] = command.count;
-        }
-      }
-      dirtyCounts = Object.create(null);
-      if (Object.keys(counts).length > 0) {
-        storeApi.dispatch(setLongRunningOperationCounts(counts));
-      }
-    };
-
-    // Trailing throttle: at most one count dispatch per interval, whatever
-    // the stream rate.
-    const markCountDirty = (commandId: string) => {
-      dirtyCounts[commandId] = true;
-      flushTimer ??= setTimeout(flushCounts, COUNT_FLUSH_INTERVAL_MS);
     };
 
     const startLockWait = (
@@ -142,18 +152,14 @@ export const longRunningOperationsMiddleware: Middleware =
     const endLockWait = (commandId: string, command: ITrackedCommand) => {
       command.lockWait = undefined;
       if (!command.published) return;
-      if (COUNTED_LORE_CALLS.has(command.loreCall)) {
-        storeApi.dispatch(setLongRunningOperationLockWait({ commandId }));
-      } else {
-        // Only the lock made this call row-worthy.
-        unpublish(commandId, command);
-      }
+      unpublish(commandId, command);
     };
 
     window.api.onLoreInFlight((_ipcEvent, summary) => {
       storeApi.dispatch(
         setInFlightCommands(parseInFlightSummary(summary).commands)
       );
+      if (Object.keys(counts).length > 0) scheduleFlush();
     });
 
     window.api.onLoreInvoke((_ipcEvent, args) => {
@@ -171,13 +177,6 @@ export const longRunningOperationsMiddleware: Middleware =
         hasProgressRow: isProgressRowCommand(commandId),
       };
       tracked[commandId] = command;
-      // A row-owning read's own row already carries its elapsed time.
-      if (COUNTED_LORE_CALLS.has(loreLibCall) && !command.hasProgressRow) {
-        command.revealTimer = setTimeout(
-          () => publish(commandId, command),
-          LONG_RUNNING_THRESHOLD_MS
-        );
-      }
     });
 
     // Main sends this from a finally, so it covers success, failure and cancel.
@@ -196,11 +195,13 @@ export const longRunningOperationsMiddleware: Middleware =
       ) {
         storeApi.dispatch(removeInFlightCommand(commandId));
       }
+      if (Object.hasOwn(counts, commandId)) {
+        delete counts[commandId];
+        if (Object.hasOwn(publishedCounts, commandId)) scheduleFlush();
+      }
       const command = tracked[commandId];
       if (!command) return;
-      clearTimeout(command.revealTimer);
       delete tracked[commandId];
-      delete dirtyCounts[commandId];
       if (command.published) {
         storeApi.dispatch(removeLongRunningOperation(commandId));
       }
@@ -210,18 +211,16 @@ export const longRunningOperationsMiddleware: Middleware =
       const command = tracked[commandId];
       if (!command) return;
 
-      const countedTag = Object.hasOwn(COUNTED_EVENT_TAGS, command.loreCall)
-        ? COUNTED_EVENT_TAGS[command.loreCall]
+      const countedTag = Object.hasOwn(countedTagByCommand, command.loreCall)
+        ? countedTagByCommand[command.loreCall]
         : undefined;
-      if (countedTag !== undefined) {
-        let streamed = 0;
-        for (const event of events) {
-          if (event?.tag === countedTag) streamed++;
-        }
-        if (streamed > 0) {
-          command.count = (command.count ?? 0) + streamed;
-          if (command.published) markCountDirty(commandId);
-        }
+      const loaded =
+        countedTag === undefined
+          ? 0
+          : events.filter((event) => event?.tag === countedTag).length;
+      if (loaded > 0) {
+        counts[commandId] = (counts[commandId] ?? 0) + loaded;
+        scheduleFlush();
       }
 
       const lastWarnIndex = events.findLastIndex(isRepositoryLockWaitLog);

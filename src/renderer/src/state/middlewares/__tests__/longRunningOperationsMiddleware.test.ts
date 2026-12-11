@@ -22,7 +22,6 @@ import longRunningOperationsReducer, {
   selectLongRunningOperationRows,
 } from "../../slices/longRunningOperationsSlice";
 import {
-  COUNT_FLUSH_INTERVAL_MS,
   LONG_RUNNING_THRESHOLD_MS,
   longRunningOperationsMiddleware,
 } from "../longRunningOperationsMiddleware";
@@ -51,7 +50,10 @@ const revisionEntry = (): LoreEvent =>
   }) as unknown as LoreEvent;
 
 const branchEntry = (): LoreEvent =>
-  ({ tag: LoreEventTag.BRANCH_LIST_ENTRY, data: {} }) as unknown as LoreEvent;
+  ({
+    tag: LoreEventTag.BRANCH_LIST_ENTRY,
+    data: { name: "main" },
+  }) as unknown as LoreEvent;
 
 let pushInFlight: (summary: unknown) => void = () => {};
 
@@ -114,51 +116,6 @@ describe("longRunningOperationsMiddleware", () => {
   const rows = (store: ReturnType<typeof makeStore>) =>
     selectLongRunningOperationRows(store.getState());
 
-  it("f26887-2: a counted read enters the toast only once it has run 3 s", () => {
-    const store = makeStore();
-    startInvoke("cmd-1", "revisionHistory");
-
-    vi.advanceTimersByTime(LONG_RUNNING_THRESHOLD_MS - 1);
-    expect(rows(store)).toEqual([]);
-
-    vi.advanceTimersByTime(1);
-    expect(rows(store)).toEqual([
-      expect.objectContaining({
-        loreCall: "revisionHistory",
-        repositoryPath: REPOSITORY_PATH,
-        startedAt: T0,
-      }),
-    ]);
-  });
-
-  it("f26887-2: the row keeps its start time, so the elapsed time is computed rather than dispatched", () => {
-    const store = makeStore();
-    startInvoke("cmd-1", "revisionHistory");
-    vi.advanceTimersByTime(LONG_RUNNING_THRESHOLD_MS);
-    const published = dispatched.length;
-
-    vi.advanceTimersByTime(30_000);
-
-    expect(dispatched.length).toBe(published);
-    expect(rows(store)[0]?.startedAt).toBe(T0);
-  });
-
-  it.each([
-    ["finishes", "cmd-ok"],
-    ["fails", "cmd-failed"],
-    ["is cancelled", "cmd-cancelled"],
-  ])("f26887-2: the row disappears when the read %s", (_outcome, commandId) => {
-    // Main sends LORE_INVOKE_END from a finally, the same way for all three.
-    const store = makeStore();
-    startInvoke(commandId, "branchList");
-    vi.advanceTimersByTime(LONG_RUNNING_THRESHOLD_MS);
-    expect(rows(store)).toHaveLength(1);
-
-    endInvoke(commandId);
-
-    expect(rows(store)).toEqual([]);
-  });
-
   it("f26887-2: a read that ends before 3 s never reaches the store", () => {
     const store = makeStore();
     startInvoke("cmd-1", "revisionHistory");
@@ -170,67 +127,10 @@ describe("longRunningOperationsMiddleware", () => {
     expect(dispatched).toEqual([]);
   });
 
-  it("f26887-2: aggregates concurrent reads of one kind into a single row", () => {
-    const store = makeStore();
-    startInvoke("cmd-1", "revisionHistory");
-    vi.advanceTimersByTime(2000);
-    startInvoke("cmd-2", "revisionHistory");
-    startInvoke("cmd-3", "branchList");
-    vi.advanceTimersByTime(LONG_RUNNING_THRESHOLD_MS);
-    deliver({ commandId: "cmd-1", events: [revisionEntry(), revisionEntry()] });
-    deliver({ commandId: "cmd-2", events: [revisionEntry()] });
-    vi.advanceTimersByTime(COUNT_FLUSH_INTERVAL_MS);
-
-    expect(rows(store)).toEqual([
-      expect.objectContaining({
-        loreCall: "revisionHistory",
-        startedAt: T0,
-        count: 3,
-      }),
-      expect.objectContaining({ loreCall: "branchList" }),
-    ]);
-    expect(rows(store)[1]?.count).toBeUndefined();
-  });
-
-  it("f26887-2: counts stream entries at most once per 250 ms", () => {
-    const store = makeStore();
-    startInvoke("cmd-1", "branchList");
-    vi.advanceTimersByTime(LONG_RUNNING_THRESHOLD_MS);
-    const published = dispatched.length;
-
-    for (let i = 0; i < 10; i++) {
-      deliver({ commandId: "cmd-1", events: [branchEntry(), branchEntry()] });
-      vi.advanceTimersByTime(20);
-    }
-    expect(dispatched.length).toBe(published);
-
-    vi.advanceTimersByTime(COUNT_FLUSH_INTERVAL_MS);
-    expect(dispatched.length).toBe(published + 1);
-    expect(rows(store)[0]?.count).toBe(20);
-  });
-
-  it("f26887-2: entries streamed before 5 s are in the count when the row appears", () => {
-    const store = makeStore();
-    startInvoke("cmd-1", "revisionHistory");
-    deliver({ commandId: "cmd-1", events: [revisionEntry()] });
-    vi.advanceTimersByTime(LONG_RUNNING_THRESHOLD_MS);
-
-    expect(rows(store)[0]?.count).toBe(1);
-  });
-
-  it("f26887-2: does not count entries of another kind", () => {
-    const store = makeStore();
-    startInvoke("cmd-1", "branchList");
-    vi.advanceTimersByTime(LONG_RUNNING_THRESHOLD_MS);
-    deliver({ commandId: "cmd-1", events: [revisionEntry()] });
-    vi.advanceTimersByTime(COUNT_FLUSH_INTERVAL_MS);
-
-    expect(rows(store)[0]?.count).toBeUndefined();
-  });
-
-  it("f26887-2: an uncounted call gets no row just for running long", () => {
+  it("f26887-2: a call gets no row just for running long", () => {
     const store = makeStore();
     startInvoke("cmd-1", "repositoryStatus");
+    startInvoke("cmd-2", "branchList");
     vi.advanceTimersByTime(60_000);
 
     expect(rows(store)).toEqual([]);
@@ -288,8 +188,7 @@ describe("longRunningOperationsMiddleware", () => {
     endInvoke("cmd-2");
 
     expect(selectLockWaitingCommands(store.getState())).toEqual([]);
-    // The counted read stays as a row; the other only had one for the lock.
-    expect(rows(store).map((row) => row.loreCall)).toEqual(["revisionHistory"]);
+    expect(rows(store)).toEqual([]);
   });
 
   it("f26887-5: an uncounted call's shared-store row goes once it is past the lock", () => {
@@ -369,54 +268,6 @@ describe("longRunningOperationsMiddleware", () => {
     vi.advanceTimersByTime(LONG_RUNNING_THRESHOLD_MS);
 
     expect(rows(store)).toEqual([]);
-  });
-
-  it("f26887-1: a read dispatched without a progress flag still gets its row", () => {
-    const store = makeStore();
-    startThunkRead("cmd-1", {});
-    startInvoke("cmd-1", "branchList");
-
-    vi.advanceTimersByTime(LONG_RUNNING_THRESHOLD_MS);
-
-    expect(rows(store)).toHaveLength(1);
-  });
-
-  it("f26887-1: a walk started beside a page read shows once the page read is done, with its elapsed time", async () => {
-    const store = makeStore();
-    const pageRead = startThunkRead("cmd-page", { showProgress: true });
-    startInvoke("cmd-page", "revisionHistory");
-    vi.advanceTimersByTime(1000);
-    startInvoke("cmd-walk", "revisionHistory");
-    vi.advanceTimersByTime(1000);
-
-    await pageRead.settle();
-    endInvoke("cmd-page");
-    vi.advanceTimersByTime(LONG_RUNNING_THRESHOLD_MS);
-
-    expect(rows(store)).toEqual([
-      expect.objectContaining({
-        loreCall: "revisionHistory",
-        startedAt: T0 + 1000,
-      }),
-    ]);
-  });
-
-  it("f26887-2: a call already running keeps its own row when an unrelated row of its kind appears", () => {
-    const store = makeStore();
-    startInvoke("cmd-walk", "revisionHistory");
-    vi.advanceTimersByTime(LONG_RUNNING_THRESHOLD_MS);
-    expect(rows(store)).toHaveLength(1);
-
-    startThunkRead("cmd-page", { showProgress: true });
-    startInvoke("cmd-page", "revisionHistory");
-    vi.advanceTimersByTime(LONG_RUNNING_THRESHOLD_MS);
-
-    expect(rows(store)).toEqual([
-      expect.objectContaining({
-        loreCall: "revisionHistory",
-        startedAt: T0,
-      }),
-    ]);
   });
 
   it("f26887-2: a cancelled read's call does not surface as a row while it winds down", async () => {
@@ -523,6 +374,92 @@ describe("longRunningOperationsMiddleware", () => {
     expect(
       store.getState().longRunningOperations.inFlight.map((c) => c.commandId)
     ).toEqual(["b"]);
+  });
+
+  describe("loaded counts", () => {
+    const inFlightRow = (
+      commandId: string,
+      trigger: "user" | "background",
+      command = "revisionHistory"
+    ) => ({
+      commandId,
+      command,
+      repositoryPath: REPOSITORY_PATH,
+      phase: "working",
+      trigger,
+      cancellable: true,
+      startedAt: 1,
+    });
+
+    const countDispatches = () =>
+      dispatched.filter((action) => action.type.endsWith("setLoadedCounts"));
+
+    it("publishes nothing for background reads", () => {
+      const store = makeStore();
+      startInvoke("b-1", "revisionHistory");
+      pushInFlight({ commands: [inFlightRow("b-1", "background")] });
+      deliver({ commandId: "b-1", events: [revisionEntry(), revisionEntry()] });
+      vi.advanceTimersByTime(2000);
+
+      expect(countDispatches()).toEqual([]);
+      expect(store.getState().longRunningOperations.loadedCounts).toEqual({});
+    });
+
+    it("publishes nothing for commands that own a progress row", () => {
+      const store = makeStore();
+      startThunkRead("p-1", { showProgress: true });
+      startInvoke("p-1", "revisionHistory");
+      pushInFlight({ commands: [inFlightRow("p-1", "user")] });
+      deliver({ commandId: "p-1", events: [revisionEntry()] });
+      vi.advanceTimersByTime(2000);
+
+      expect(countDispatches()).toEqual([]);
+      expect(store.getState().longRunningOperations.loadedCounts).toEqual({});
+    });
+
+    it.each([
+      ["revisionHistory", branchEntry],
+      ["branchList", revisionEntry],
+    ])("%s ignores the other command's entry events", (command, entry) => {
+      const store = makeStore();
+      startInvoke("m-1", command);
+      pushInFlight({ commands: [inFlightRow("m-1", "user", command)] });
+      deliver({ commandId: "m-1", events: [entry(), entry()] });
+      vi.advanceTimersByTime(2000);
+
+      expect(countDispatches()).toEqual([]);
+      expect(store.getState().longRunningOperations.loadedCounts).toEqual({});
+    });
+
+    it("counts branchList entries for a branchList command", () => {
+      const store = makeStore();
+      startInvoke("m-2", "branchList");
+      pushInFlight({ commands: [inFlightRow("m-2", "user", "branchList")] });
+      deliver({ commandId: "m-2", events: [branchEntry(), branchEntry()] });
+      vi.advanceTimersByTime(600);
+
+      expect(store.getState().longRunningOperations.loadedCounts).toEqual({
+        "m-2": 2,
+      });
+    });
+
+    it("publishes the accumulated count once a user row becomes visible", () => {
+      const store = makeStore();
+      startInvoke("u-1", "revisionHistory");
+      deliver({ commandId: "u-1", events: [revisionEntry(), revisionEntry()] });
+      vi.advanceTimersByTime(2000);
+      expect(countDispatches()).toEqual([]);
+
+      pushInFlight({ commands: [inFlightRow("u-1", "user")] });
+      vi.advanceTimersByTime(600);
+      expect(store.getState().longRunningOperations.loadedCounts).toEqual({
+        "u-1": 2,
+      });
+      expect(countDispatches()).toHaveLength(1);
+
+      vi.advanceTimersByTime(2000);
+      expect(countDispatches()).toHaveLength(1);
+    });
   });
 
   it("reveals reads after three seconds", () => {

@@ -20,7 +20,6 @@ import backgroundProcessesReducer, {
 } from "@renderer/state/slices/backgroundProcessesSlice";
 import longRunningOperationsReducer, {
   addLongRunningOperation,
-  removeLongRunningOperation,
 } from "@renderer/state/slices/longRunningOperationsSlice";
 import i18n from "@renderer/utils/i18n";
 import { resetLoreEventDispatcher } from "@renderer/utils/loreEventDispatcher";
@@ -90,63 +89,6 @@ afterEach(() => {
 });
 
 describe("BackgroundProcessesToastConnected — long-running reads", () => {
-  it("f26887-1: names a long revision history read with its elapsed time and count", () => {
-    renderToast({ "cmd-1": read("revisionHistory", 45, { count: 1200 }) });
-
-    expect(
-      screen.getByText("Loading revisions… 45 s · 1,200 loaded")
-    ).toBeTruthy();
-  });
-
-  it("f26887-1: names a long branch list read with its elapsed time and count", () => {
-    renderToast({ "cmd-1": read("branchList", 12, { count: 3400 }) });
-
-    expect(
-      screen.getByText("Loading branches… 12 s · 3,400 loaded")
-    ).toBeTruthy();
-  });
-
-  it("f26887-1: leaves the count out until the stream has one", () => {
-    renderToast({ "cmd-1": read("branchList", 6) });
-
-    expect(screen.getByText("Loading branches… 6 s")).toBeTruthy();
-  });
-
-  it("f26887-1: shows one row per kind and repository, from the oldest call, summing counts", () => {
-    renderToast({
-      "cmd-1": read("revisionHistory", 20, { count: 700 }),
-      "cmd-2": read("revisionHistory", 8, { count: 500 }),
-      "cmd-3": read("revisionHistory", 6),
-    });
-
-    expect(screen.getAllByRole("progressbar")).toHaveLength(1);
-    expect(
-      screen.getByText("Loading revisions… 20 s · 1,200 loaded")
-    ).toBeTruthy();
-  });
-
-  it("f26887-2: the elapsed time keeps counting while the read runs", () => {
-    renderToast({ "cmd-1": read("revisionHistory", 45, { count: 1200 }) });
-
-    act(() => {
-      vi.advanceTimersByTime(3000);
-    });
-
-    expect(
-      screen.getByText("Loading revisions… 48 s · 1,200 loaded")
-    ).toBeTruthy();
-  });
-
-  it("f26887-2: the row disappears when the read leaves the store", () => {
-    const store = renderToast({ "cmd-1": read("branchList", 6) });
-
-    act(() => {
-      store.dispatch(removeLongRunningOperation("cmd-1"));
-    });
-
-    expect(screen.queryByText(/Loading branches/)).toBeNull();
-  });
-
   it("f26887-3: a call waiting on the shared-store lock keeps a row with its name and elapsed time", () => {
     renderToast({
       "cmd-1": read("repositoryStatus", 8, {
@@ -298,29 +240,6 @@ describe("BackgroundProcessesToastConnected — reads that already have a row", 
     }
   );
 
-  it("f26887-1: a walk started beside a page read shows with its elapsed time once the page read is done", async () => {
-    const store = renderWithMiddlewares();
-    const arg = { showProgress: true };
-    const settlePageRead = registerRowOwningInvoke("cmd-1");
-    act(() => {
-      store.dispatch(thunkAction("revisionHistory", "pending", "req-1", arg));
-      startInvoke("cmd-1", "revisionHistory");
-      startInvoke("cmd-walk", "revisionHistory");
-    });
-
-    await act(async () => {
-      await settlePageRead();
-      store.dispatch(thunkAction("revisionHistory", "fulfilled", "req-1", arg));
-      endInvoke("cmd-1");
-    });
-    act(() => {
-      vi.advanceTimersByTime(6000);
-    });
-
-    expect(screen.getAllByRole("progressbar")).toHaveLength(1);
-    expect(screen.getByText(/^Loading revisions… [56] s$/)).toBeTruthy();
-  });
-
   it("f26887-2: an existing row's elapsed time keeps counting, and the row goes when the read finishes", () => {
     const store = renderWithMiddlewares();
     const arg = { showProgress: true, location: "remote" };
@@ -372,5 +291,112 @@ describe("BackgroundProcessesToastConnected — reads that already have a row", 
     expect(screen.getAllByRole("progressbar")).toHaveLength(1);
     expect(screen.getByText("Fetching branches… 8 s")).toBeTruthy();
     expect(store.getState().alertBanners).toEqual(alertBannersInitialState);
+  });
+
+  describe("loaded count on activity rows", () => {
+    const summary = (
+      commandId: string,
+      command: string,
+      trigger: "user" | "background"
+    ) => ({
+      commandId,
+      command,
+      repositoryPath: REPOSITORY_PATH,
+      phase: "working",
+      trigger,
+      cancellable: true,
+      startedAt: NOW - 4000,
+    });
+
+    const entries = (tag: LoreEventTag, count: number) =>
+      Array.from({ length: count }, () => ({ tag }) as unknown as LoreEvent);
+
+    const setup = () => {
+      let pushSummary!: (commands: unknown[]) => void;
+      (window.api as unknown as { onLoreInFlight: unknown }).onLoreInFlight =
+        vi.fn((cb: IpcCallback) => {
+          pushSummary = (commands) => cb({}, { commands });
+          return vi.fn();
+        });
+      const store = renderWithMiddlewares();
+      return {
+        store,
+        pushSummary: (commands: unknown[]) => act(() => pushSummary(commands)),
+      };
+    };
+
+    it.each([
+      ["branchList", LoreEventTag.BRANCH_LIST_ENTRY, "branches loaded"],
+      [
+        "revisionHistory",
+        LoreEventTag.REVISION_HISTORY_ENTRY,
+        "revisions loaded",
+      ],
+    ])("shows a growing count on a user %s row", (call, tag, suffix) => {
+      const { pushSummary } = setup();
+      act(() => {
+        startInvoke("u-1", call);
+      });
+      pushSummary([summary("u-1", call, "user")]);
+      expect(screen.getAllByRole("progressbar")).toHaveLength(1);
+      expect(screen.getByTestId("activity-row").textContent).not.toContain(
+        "loaded"
+      );
+
+      act(() => {
+        deliver({ commandId: "u-1", events: entries(tag, 3) });
+        vi.advanceTimersByTime(600);
+      });
+      expect(screen.getByTestId("activity-row").textContent).toContain(
+        `3 ${suffix}`
+      );
+
+      act(() => {
+        deliver({ commandId: "u-1", events: entries(tag, 4) });
+        vi.advanceTimersByTime(600);
+      });
+      expect(screen.getByTestId("activity-row").textContent).toContain(
+        `7 ${suffix}`
+      );
+      expect(screen.getAllByRole("progressbar")).toHaveLength(1);
+    });
+
+    it("keeps one background entry without per-command counts", () => {
+      const { pushSummary } = setup();
+      act(() => {
+        startInvoke("b-1", "branchList");
+        startInvoke("b-2", "revisionHistory");
+      });
+      pushSummary([
+        summary("b-1", "branchList", "background"),
+        summary("b-2", "revisionHistory", "background"),
+      ]);
+      act(() => {
+        deliver({
+          commandId: "b-1",
+          events: entries(LoreEventTag.BRANCH_LIST_ENTRY, 5),
+        });
+        vi.advanceTimersByTime(600);
+      });
+      const rows = screen.getAllByTestId("activity-row");
+      expect(rows).toHaveLength(1);
+      expect(rows[0].textContent).toContain("Refreshing in the background");
+      expect(rows[0].textContent).not.toContain("loaded");
+    });
+
+    it("drops the count once the command ends", () => {
+      const { store } = setup();
+      act(() => {
+        startInvoke("u-2", "branchList");
+        deliver({
+          commandId: "u-2",
+          events: entries(LoreEventTag.BRANCH_LIST_ENTRY, 2),
+        });
+        vi.advanceTimersByTime(600);
+        endInvoke("u-2");
+        vi.advanceTimersByTime(600);
+      });
+      expect(store.getState().longRunningOperations.loadedCounts).toEqual({});
+    });
   });
 });

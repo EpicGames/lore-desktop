@@ -5,6 +5,7 @@ import { Button, ProgressIndicator, themeVars } from "@epicgames/eds-react";
 import { useAppSelector } from "@renderer/state/hooks";
 import {
   selectActivityRows,
+  selectLoadedCount,
   selectInFlightCommands,
 } from "@renderer/state/slices/longRunningOperationsSlice";
 import { spacing } from "@renderer/theme/spacing";
@@ -43,18 +44,25 @@ const liveRegionStyle: CssProps = {
   whiteSpace: "nowrap",
 };
 
+const loadedKeys: Record<string, string> = {
+  branchList: "toast.progress.branches",
+  revisionHistory: "toast.progress.revisions",
+};
+
 const ActivityRow = memo(function ActivityRow({
   command,
   phase,
   startedAt,
   cancelIds,
   isBackground,
+  loaded,
 }: {
   command: string;
   phase: InFlightPhase;
   startedAt: number;
   cancelIds: string;
   isBackground: boolean;
+  loaded?: number;
 }) {
   const { t } = useTranslation();
   // Background reads are safe to stop: the next refresh starts them again.
@@ -73,11 +81,17 @@ const ActivityRow = memo(function ActivityRow({
               messageKey={
                 isBackground
                   ? "activity.label.background"
-                  : "activity.label.user"
+                  : loaded === undefined
+                    ? "activity.label.user"
+                    : "activity.label.userCounted"
               }
               params={{
                 name: commandName(t, command),
                 phase: phaseLabel(t, phase),
+                loaded:
+                  loaded === undefined
+                    ? ""
+                    : t(loadedKeys[command], { count: loaded }),
               }}
             />
           }
@@ -90,6 +104,22 @@ const ActivityRow = memo(function ActivityRow({
       ) : null}
     </div>
   );
+});
+
+const CountedActivityRow = memo(function CountedActivityRow({
+  commandId,
+  ...rest
+}: {
+  commandId: string;
+  command: string;
+  phase: InFlightPhase;
+  startedAt: number;
+  cancelIds: string;
+  isBackground: boolean;
+}) {
+  const count = useAppSelector((state) => selectLoadedCount(state, commandId));
+  const loaded = Object.hasOwn(loadedKeys, rest.command) ? count : undefined;
+  return <ActivityRow {...rest} loaded={loaded} />;
 });
 
 const cancelIdsOf = (commands: InFlightCommand[]) =>
@@ -154,8 +184,9 @@ export const ActivityRows = memo(function ActivityRows() {
         {message}
       </div>
       {user.map((command) => (
-        <ActivityRow
+        <CountedActivityRow
           key={command.commandId}
+          commandId={command.commandId}
           command={command.command}
           phase={command.phase}
           startedAt={command.startedAt}

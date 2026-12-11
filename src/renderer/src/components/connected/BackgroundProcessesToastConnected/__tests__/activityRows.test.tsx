@@ -193,6 +193,52 @@ describe("activity rows", () => {
     expect(loreCancel.mock.calls).toEqual([["b1"], ["b3"]]);
   });
 
+  it.each([
+    ["branchList", "branch list"],
+    ["revisionHistory", "revision history"],
+  ])(
+    "shows a %s command with its phase and a working Cancel",
+    (name, label) => {
+      const { push } = renderToast();
+      push([
+        command("read-1", {
+          command: name,
+          phase: "working",
+          cancellable: true,
+        }),
+      ]);
+      expect(rows()).toHaveLength(1);
+      expect(screen.getByText(`${label}: working in Lore… 4 s`)).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      expect(loreCancel).toHaveBeenCalledTimes(1);
+      expect(loreCancel).toHaveBeenCalledWith("read-1");
+    }
+  );
+
+  it("shows two concurrent background reads as one entry", () => {
+    const { push } = renderToast();
+    push([
+      command("walk-1", {
+        command: "revisionHistory",
+        trigger: "background",
+        cancellable: true,
+        startedAt: NOW - 8000,
+      }),
+      command("walk-2", {
+        command: "branchList",
+        trigger: "background",
+        cancellable: true,
+        startedAt: NOW - 4000,
+      }),
+    ]);
+    expect(rows()).toHaveLength(1);
+    expect(
+      screen.getAllByText(/^Refreshing in the background: .*… 8 s$/)
+    ).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(loreCancel.mock.calls).toEqual([["walk-1"], ["walk-2"]]);
+  });
+
   it("leaves out reads that already have their own row", () => {
     const { store, push } = renderToast();
     store.dispatch(
@@ -202,6 +248,7 @@ describe("activity rows", () => {
           loreCall: "revisionHistory",
           repositoryPath: "/repo",
           startedAt: NOW - 4000,
+          hasProgressRow: true,
         },
       })
     );

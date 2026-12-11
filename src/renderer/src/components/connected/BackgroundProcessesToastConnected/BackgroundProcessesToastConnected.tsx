@@ -18,10 +18,7 @@ import {
   ProcessStatus,
   setExpanded,
 } from "@renderer/state/slices/backgroundProcessesSlice";
-import {
-  COUNTED_LORE_CALLS,
-  selectLongRunningOperationRows,
-} from "@renderer/state/slices/longRunningOperationsSlice";
+import { selectLongRunningOperationRows } from "@renderer/state/slices/longRunningOperationsSlice";
 import { spacing } from "@renderer/theme/spacing";
 import { cancelClone } from "@renderer/utils/cloneCancellation";
 import { formatFileSize } from "@renderer/utils/formatFileSize";
@@ -188,14 +185,10 @@ const longRunningLabelKeys: Record<string, string> = {
   branchPush: "longRunning.branchPush",
 };
 
-const longRunningLabelKey = ({ loreCall, count }: ILongRunningOperationRow) => {
-  const key = Object.hasOwn(longRunningLabelKeys, loreCall)
+const longRunningLabelKey = ({ loreCall }: ILongRunningOperationRow) =>
+  Object.hasOwn(longRunningLabelKeys, loreCall)
     ? longRunningLabelKeys[loreCall]
     : "longRunning.fallback";
-  return count !== undefined && COUNTED_LORE_CALLS.has(loreCall)
-    ? `${key}.loaded`
-    : key;
-};
 
 const LongRunningOperationRow = memo(function LongRunningOperationRow({
   row,
@@ -209,7 +202,6 @@ const LongRunningOperationRow = memo(function LongRunningOperationRow({
           <ElapsedLabel
             since={row.startedAt}
             messageKey={longRunningLabelKey(row)}
-            loaded={row.count}
           />
         }
       />
