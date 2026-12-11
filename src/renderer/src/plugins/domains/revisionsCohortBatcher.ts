@@ -53,6 +53,13 @@ interface PendingRequest {
   readonly resolve: (result: CohortBatcherResult) => void;
   readonly reject: (err: unknown) => void;
   readonly signal?: AbortSignal;
+  readonly repositoryId: string | null;
+  readonly repositoryPath: string | null;
+}
+
+interface QueuedWalk {
+  readonly start: () => void;
+  readonly urgent: boolean;
 }
 
 export interface CohortBatcherDeps {
@@ -137,9 +144,12 @@ export function createRevisionsCohortBatcher(
   let flushScheduled = false;
   let disposed = false;
   let activeWalks = 0;
-  const walkQueue: Array<() => void> = [];
+  const walkQueue: QueuedWalk[] = [];
 
-  function runWithWalkSlot<T>(task: () => Promise<T>): Promise<T> {
+  function runWithWalkSlot<T>(
+    task: () => Promise<T>,
+    urgent: boolean
+  ): Promise<T> {
     return new Promise<T>((resolve, reject) => {
       const start = (): void => {
         activeWalks += 1;
@@ -148,15 +158,34 @@ export function createRevisionsCohortBatcher(
           .finally(() => {
             activeWalks -= 1;
             const next = walkQueue.shift();
-            if (next) next();
+            if (next) next.start();
           });
       };
       if (activeWalks < HISTORY_WALK_CONCURRENCY) {
         start();
       } else {
-        walkQueue.push(start);
+        const entry = { start, urgent };
+        const firstRelaxed = walkQueue.findIndex((queued) => !queued.urgent);
+        if (urgent && firstRelaxed >= 0) {
+          walkQueue.splice(firstRelaxed, 0, entry);
+        } else {
+          walkQueue.push(entry);
+        }
       }
     });
+  }
+
+  function isStale(req: PendingRequest): boolean {
+    if (req.repositoryId === null) return false;
+    const repo = deps.getRepo();
+    return (
+      repo?.id !== req.repositoryId ||
+      repo.repositoryPath !== req.repositoryPath
+    );
+  }
+
+  function isDead(req: PendingRequest): boolean {
+    return !!req.signal?.aborted || isStale(req);
   }
 
   function scheduleFlush(): void {
@@ -183,10 +212,15 @@ export function createRevisionsCohortBatcher(
       cohorts[key].push(req);
     }
 
-    // Run cohorts in parallel — they don't share state at the host level.
-    await Promise.all(
-      Object.values(cohorts).map((reqs) => processCohort(reqs))
+    const selectedBranchId = deps.getState().branches.selectedBranchId;
+    const holdsSelected = (reqs: PendingRequest[]): boolean =>
+      !!selectedBranchId && reqs.some((r) => r.branchId === selectedBranchId);
+    const ordered = Object.values(cohorts).sort(
+      (a, b) => Number(holdsSelected(b)) - Number(holdsSelected(a))
     );
+
+    // Run cohorts in parallel — they don't share state at the host level.
+    await Promise.all(ordered.map((reqs) => processCohort(reqs)));
   }
 
   // Resolve the tip revision hash for a branch from the branches slice.
@@ -216,7 +250,11 @@ export function createRevisionsCohortBatcher(
     const repo = deps.getRepo();
     if (!repo) {
       for (const req of reqs) {
-        req.resolve({ branchId: req.branchId, revisions: [] });
+        if (isDead(req)) {
+          req.reject(new DOMException("Aborted", "AbortError"));
+        } else {
+          req.resolve({ branchId: req.branchId, revisions: [] });
+        }
       }
       return;
     }
@@ -237,7 +275,7 @@ export function createRevisionsCohortBatcher(
     }
 
     // Check if any request in the cohort is already aborted.
-    const liveReqs = reqs.filter((r) => !r.signal?.aborted);
+    const liveReqs = reqs.filter((r) => !isDead(r));
     if (liveReqs.length === 0) {
       for (const req of reqs) {
         req.reject(new DOMException("Aborted", "AbortError"));
@@ -300,7 +338,7 @@ export function createRevisionsCohortBatcher(
           if (cancelled) return;
           // A request without a signal can never abort, so it keeps the
           // fetch alive — intended, it still needs the result.
-          if (branchReqs.some((r) => !r.signal?.aborted)) return;
+          if (branchReqs.some((r) => !isDead(r))) return;
           cancelled = true;
           thunkPromise?.abort();
         };
@@ -364,7 +402,7 @@ export function createRevisionsCohortBatcher(
       ).map(deps.projectRevision);
 
       for (const req of reqsByBranch[branchId]) {
-        if (req.signal?.aborted) {
+        if (isDead(req)) {
           req.reject(new DOMException("Aborted", "AbortError"));
           continue;
         }
@@ -386,7 +424,7 @@ export function createRevisionsCohortBatcher(
       while (next < order.length) {
         const branchId = order[next++];
         const branchReqs = reqsByBranch[branchId];
-        if (branchReqs.every((r) => r.signal?.aborted)) {
+        if (branchReqs.every(isDead)) {
           for (const req of branchReqs) {
             req.reject(new DOMException("Aborted", "AbortError"));
           }
@@ -394,14 +432,14 @@ export function createRevisionsCohortBatcher(
         }
         try {
           await runWithWalkSlot(() => {
-            if (branchReqs.every((r) => r.signal?.aborted)) {
+            if (branchReqs.every(isDead)) {
               for (const req of branchReqs) {
                 req.reject(new DOMException("Aborted", "AbortError"));
               }
               return Promise.resolve();
             }
             return runBranch(branchId);
-          });
+          }, branchId === selectedBranchId);
         } catch (err) {
           // A throw must not stop the worker, or every branch behind it hangs.
           for (const req of branchReqs) req.reject(err);
@@ -435,6 +473,8 @@ export function createRevisionsCohortBatcher(
           resolve,
           reject,
           signal,
+          repositoryId: deps.getRepo()?.id ?? null,
+          repositoryPath: deps.getRepo()?.repositoryPath ?? null,
         };
 
         // If the signal aborts before the flush, reject immediately and

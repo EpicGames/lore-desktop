@@ -11,7 +11,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { loreLoadRepository } from "../../state/actions/loreLoadRepository";
 import branchesReducer from "../../state/slices/branchesSlice";
-import repositoriesReducer from "../../state/slices/repositoriesSlice";
+import repositoriesReducer, {
+  removeRepository,
+} from "../../state/slices/repositoriesSlice";
 import revisionsReducer, {
   loreRevisionHistoryEntries,
 } from "../../state/slices/revisionsSlice";
@@ -889,6 +891,235 @@ describe("revisionsCohortBatcher — concurrency cap and priority", () => {
     };
     expect(firstArgs.branchKey).toBe("current");
     expect(revisionHistorySpy).toHaveBeenCalledTimes(HISTORY_WALK_CONCURRENCY);
+  });
+});
+
+describe("revisionsCohortBatcher — cross-cohort priority", () => {
+  function withSelected(selectedBranchId: string): CohortBatcherDeps {
+    const deps = makeDeps(store);
+    const state = store.getState();
+    return {
+      ...deps,
+      getState: () =>
+        ({
+          ...state,
+          branches: { ...state.branches, selectedBranchId },
+        }) as ReturnType<typeof store.getState>,
+    };
+  }
+
+  it("starts the current walk first when a background cohort is requested earlier", async () => {
+    holdFetchInFlight();
+    batcher = createRevisionsCohortBatcher(withSelected("current"));
+    const background = Array.from({ length: 20 }, (_, i) => `b${i}`);
+    for (const id of background) {
+      void batcher
+        .request(id, { length: 100, onlyBranch: true })
+        .catch(() => {});
+    }
+    void batcher
+      .request("current", { length: 100, onlyBranch: false })
+      .catch(() => {});
+    await afterDispatch();
+
+    const started = revisionHistorySpy.mock.calls.map(
+      (call) => (call[0] as { branchKey: string }).branchKey
+    );
+    expect(started).toHaveLength(HISTORY_WALK_CONCURRENCY);
+    expect(started).toContain("current");
+    expect(started[0]).toBe("current");
+  });
+
+  it("starts a later current walk before queued background walks when slots are full", async () => {
+    const release = holdFetchInFlight();
+    batcher = createRevisionsCohortBatcher(withSelected("current"));
+    for (let i = 0; i < 20; i++) {
+      void batcher
+        .request(`b${i}`, { length: 100, onlyBranch: true })
+        .catch(() => {});
+    }
+    await afterDispatch();
+    expect(revisionHistorySpy).toHaveBeenCalledTimes(HISTORY_WALK_CONCURRENCY);
+
+    revisionHistoryImpl.mockImplementation(() => new Promise(() => {}));
+    void batcher
+      .request("current", { length: 100, onlyBranch: false })
+      .catch(() => {});
+    await afterDispatch();
+    release();
+    await afterDispatch();
+
+    const started = revisionHistorySpy.mock.calls.map(
+      (call) => (call[0] as { branchKey: string }).branchKey
+    );
+    expect(started[HISTORY_WALK_CONCURRENCY]).toBe("current");
+  });
+});
+
+describe("revisionsCohortBatcher — repository switch", () => {
+  it("drops queued walks of the replaced repository while slots are full", async () => {
+    const release = holdFetchInFlight();
+    batcher = createRevisionsCohortBatcher(makeDeps(store));
+    const requests = Array.from({ length: 20 }, (_, i) =>
+      batcher.request(`b${i}`, { length: 100 })
+    );
+    const settled = Promise.allSettled(requests);
+    await afterDispatch();
+    expect(revisionHistorySpy).toHaveBeenCalledTimes(HISTORY_WALK_CONCURRENCY);
+
+    store.dispatch(
+      loreLoadRepository.fulfilled(
+        {
+          id: "repo-2",
+          repositoryPath: "/tmp/repo-2",
+          repositoryName: "repo-2",
+          orgName: null,
+          serverUrl: null,
+          statusRevision: { branch: "", revision: "def456" },
+          statusFiles: [],
+        } as unknown as Parameters<typeof loreLoadRepository.fulfilled>[0],
+        "req-2",
+        { path: "/tmp/repo-2" } as unknown as Parameters<
+          typeof loreLoadRepository.fulfilled
+        >[2]
+      )
+    );
+    release();
+    const results = await settled;
+    await afterDispatch();
+
+    expect(revisionHistorySpy).toHaveBeenCalledTimes(HISTORY_WALK_CONCURRENCY);
+    const rejected = results.filter((r) => r.status === "rejected");
+    expect(rejected).toHaveLength(20);
+  });
+
+  it("drops queued walks when switching to a clone sharing the repository id", async () => {
+    const release = holdFetchInFlight();
+    batcher = createRevisionsCohortBatcher(makeDeps(store));
+    const requests = Array.from({ length: 20 }, (_, i) =>
+      batcher.request(`b${i}`, { length: 100 })
+    );
+    const settled = Promise.allSettled(requests);
+    await afterDispatch();
+    expect(revisionHistorySpy).toHaveBeenCalledTimes(HISTORY_WALK_CONCURRENCY);
+
+    store.dispatch(
+      loreLoadRepository.fulfilled(
+        {
+          id: REPO_ID,
+          repositoryPath: "/tmp/repo-1-clone",
+          repositoryName: "repo-1",
+          orgName: null,
+          serverUrl: null,
+          statusRevision: { branch: "", revision: "def456" },
+          statusFiles: [],
+        } as unknown as Parameters<typeof loreLoadRepository.fulfilled>[0],
+        "req-2",
+        { path: "/tmp/repo-1-clone" } as unknown as Parameters<
+          typeof loreLoadRepository.fulfilled
+        >[2]
+      )
+    );
+    release();
+    const results = await settled;
+    await afterDispatch();
+
+    expect(revisionHistorySpy).toHaveBeenCalledTimes(HISTORY_WALK_CONCURRENCY);
+    expect(results.filter((r) => r.status === "rejected")).toHaveLength(20);
+  });
+
+  it("rejects a stale request coalesced with a live same-branch request", async () => {
+    batcher = createRevisionsCohortBatcher(makeDeps(store));
+    const stale = batcher.request("b0", { length: 100 });
+    const staleSettled = Promise.allSettled([stale]);
+
+    store.dispatch(
+      loreLoadRepository.fulfilled(
+        {
+          id: "repo-2",
+          repositoryPath: "/tmp/repo-2",
+          repositoryName: "repo-2",
+          orgName: null,
+          serverUrl: null,
+          statusRevision: { branch: "", revision: "def456" },
+          statusFiles: [],
+        } as unknown as Parameters<typeof loreLoadRepository.fulfilled>[0],
+        "req-2",
+        { path: "/tmp/repo-2" } as unknown as Parameters<
+          typeof loreLoadRepository.fulfilled
+        >[2]
+      )
+    );
+    const live = batcher.request("b0", { length: 100 });
+    const liveSettled = Promise.allSettled([live]);
+
+    const [[staleResult], [liveResult]] = await Promise.all([
+      staleSettled,
+      liveSettled,
+    ]);
+    expect(staleResult.status).toBe("rejected");
+    expect((staleResult as PromiseRejectedResult).reason.name).toBe(
+      "AbortError"
+    );
+    expect(liveResult.status).toBe("fulfilled");
+  });
+
+  it("cancels the shared walk when the only live request aborts and the coalesced one is stale", async () => {
+    const release = holdFetchInFlight();
+    const { deps, abortSpy } = makeDepsWithAbortSpy(store);
+    batcher = createRevisionsCohortBatcher(deps);
+    const stale = batcher.request("b0", { length: 100 });
+    const staleSettled = Promise.allSettled([stale]);
+
+    store.dispatch(
+      loreLoadRepository.fulfilled(
+        {
+          id: "repo-2",
+          repositoryPath: "/tmp/repo-2",
+          repositoryName: "repo-2",
+          orgName: null,
+          serverUrl: null,
+          statusRevision: { branch: "", revision: "def456" },
+          statusFiles: [],
+        } as unknown as Parameters<typeof loreLoadRepository.fulfilled>[0],
+        "req-2",
+        { path: "/tmp/repo-2" } as unknown as Parameters<
+          typeof loreLoadRepository.fulfilled
+        >[2]
+      )
+    );
+    const ac = new AbortController();
+    const live = batcher.request("b0", { length: 100 }, ac.signal);
+    const liveSettled = Promise.allSettled([live]);
+    await afterDispatch();
+    expect(revisionHistorySpy).toHaveBeenCalledTimes(1);
+    expect(abortSpy).not.toHaveBeenCalled();
+
+    ac.abort();
+    const [[staleResult], [liveResult]] = await Promise.all([
+      staleSettled,
+      liveSettled,
+    ]);
+
+    expect(abortSpy).toHaveBeenCalledTimes(1);
+    expect(staleResult.status).toBe("rejected");
+    expect(liveResult.status).toBe("rejected");
+    release();
+  });
+
+  it("rejects stale requests when the repository is cleared before the flush", async () => {
+    batcher = createRevisionsCohortBatcher(makeDeps(store));
+    const request = batcher.request("b0", { length: 100 });
+    const settled = Promise.allSettled([request]);
+
+    store.dispatch(
+      removeRepository(store.getState().repositories.lastLoadedRepositoryHash)
+    );
+    const [result] = await settled;
+
+    expect(result.status).toBe("rejected");
+    expect((result as PromiseRejectedResult).reason.name).toBe("AbortError");
+    expect(revisionHistorySpy).not.toHaveBeenCalled();
   });
 });
 

@@ -150,7 +150,10 @@ export const BranchesListConnected = ({
       landedOperation ? () => setRowsRenderedFor(landedOperation) : undefined,
     [landedOperation]
   );
-  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [settledListKey, setSettledListKey] = useState<string>();
+  const listKey =
+    repositoryId && repositoryPath ? `${repositoryId}\n${repositoryPath}` : "";
+  const isRefreshing = !!listKey && settledListKey !== listKey;
   const resultLanded = !!listOperation && landedOperation === listOperation;
   useFirstVisible(
     listOperation,
@@ -162,7 +165,6 @@ export const BranchesListConnected = ({
 
     const operation = openOperation("branchesList", "user");
     setListOperation(operation);
-    setIsRefreshing(true);
     let superseded = false;
     void Promise.resolve(
       dispatchBranchListRefresh(
@@ -173,7 +175,7 @@ export const BranchesListConnected = ({
       )
     ).then(
       (finals) => {
-        if (!superseded) setIsRefreshing(false);
+        if (!superseded) setSettledListKey(listKey);
         const outcome = branchListRefreshOutcome(finals);
         if (outcome !== "ok") {
           operation.settle(outcome);
@@ -183,14 +185,14 @@ export const BranchesListConnected = ({
         operation.settleWhenVisible("ok");
       },
       () => {
-        if (!superseded) setIsRefreshing(false);
+        if (!superseded) setSettledListKey(listKey);
         operation.settle("error");
       }
     );
     return () => {
       superseded = true;
     };
-  }, [dispatch, repositoryId, repositoryPath]);
+  }, [dispatch, listKey, repositoryId, repositoryPath]);
 
   useEffect(() => {
     if (!showsArchived || !repositoryId || !repositoryPath) return;
