@@ -2,12 +2,13 @@
 // SPDX-License-Identifier: MIT
 
 import i18n from "@renderer/utils/i18n";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { I18nextProvider } from "react-i18next";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { FilesTreeBinaryFile } from "../FilesTreeBinaryFile";
 
+import type { IFilesTreeBinaryFilePreviewLoad } from "../FilesTreeBinaryFile";
 import type { FilesTreeFile } from "@renderer/state/selectors/lastLoadedRepositoryFileTreeSelectedFileSelector";
 
 const baseFile: FilesTreeFile = {
@@ -21,10 +22,18 @@ const baseFile: FilesTreeFile = {
   byteLength: 300 * 1024 * 1024,
 };
 
-const renderFile = (filePath: string, file: FilesTreeFile) =>
+const renderFile = (
+  filePath: string,
+  file: FilesTreeFile,
+  previewLoad?: IFilesTreeBinaryFilePreviewLoad
+) =>
   render(
     <I18nextProvider i18n={i18n}>
-      <FilesTreeBinaryFile filePath={filePath} file={file} />
+      <FilesTreeBinaryFile
+        filePath={filePath}
+        file={file}
+        previewLoad={previewLoad}
+      />
     </I18nextProvider>
   );
 
@@ -96,5 +105,102 @@ describe("FilesTreeBinaryFile", () => {
     expect(
       screen.queryByText(i18n.t("filesTree.files.preview-not-supported"))
     ).toBeNull();
+  });
+
+  describe("gated by a preview-load controller", () => {
+    const gatedFile: FilesTreeFile = {
+      ...baseFile,
+      path: "/Logs/huge.log",
+      isTooLargeToPreview: true,
+    };
+
+    it("shows a Load preview button sized from the file, on first offer", () => {
+      const onLoad = vi.fn();
+      renderFile("/Logs/huge.log", gatedFile, {
+        phase: "idle",
+        showSpinner: false,
+        wasCancelled: false,
+        onLoad,
+        onCancel: vi.fn(),
+      });
+
+      const button = screen.getByText(
+        i18n.t("filesTree.files.loadPreview", { size: "300.0 MB" })
+      );
+      fireEvent.click(button);
+      expect(onLoad).toHaveBeenCalledTimes(1);
+    });
+
+    it("relabels the button 'Try again' after a cancel", () => {
+      renderFile("/Logs/huge.log", gatedFile, {
+        phase: "idle",
+        showSpinner: false,
+        wasCancelled: true,
+        onLoad: vi.fn(),
+        onCancel: vi.fn(),
+      });
+
+      expect(
+        screen.getByText(i18n.t("filesTree.files.loadPreviewRetry"))
+      ).toBeTruthy();
+    });
+
+    it("shows nothing extra in the first second of a load (no flicker)", () => {
+      renderFile("/Logs/huge.log", gatedFile, {
+        phase: "waiting",
+        showSpinner: false,
+        wasCancelled: false,
+        onLoad: vi.fn(),
+        onCancel: vi.fn(),
+      });
+
+      expect(
+        screen.queryByText(i18n.t("filesTree.files.downloadingFromServer"))
+      ).toBeNull();
+      expect(screen.queryByRole("button")).toBeNull();
+    });
+
+    it("shows the spinner and Cancel once the load has taken a while", () => {
+      const onCancel = vi.fn();
+      renderFile("/Logs/huge.log", gatedFile, {
+        phase: "waiting",
+        showSpinner: true,
+        wasCancelled: false,
+        onLoad: vi.fn(),
+        onCancel,
+      });
+
+      expect(
+        screen.getByText(i18n.t("filesTree.files.downloadingFromServer"))
+      ).toBeTruthy();
+      const cancelButton = screen.getByRole("button", {
+        name: i18n.t("filesTree.files.downloadCancel"),
+      });
+      expect(document.activeElement).toBe(cancelButton);
+      fireEvent.click(cancelButton);
+      expect(onCancel).toHaveBeenCalledTimes(1);
+    });
+
+    it("shows the error with Retry", () => {
+      const onLoad = vi.fn();
+      renderFile("/Logs/huge.log", gatedFile, {
+        phase: "error",
+        showSpinner: false,
+        wasCancelled: false,
+        errorMessage: i18n.t("filesTree.files.downloadOfflineError"),
+        onLoad,
+        onCancel: vi.fn(),
+      });
+
+      expect(
+        screen.getByText(i18n.t("filesTree.files.downloadOfflineError"))
+      ).toBeTruthy();
+      const retryButton = screen.getByRole("button", {
+        name: i18n.t("filesTree.files.downloadRetry"),
+      });
+      expect(document.activeElement).toBe(retryButton);
+      fireEvent.click(retryButton);
+      expect(onLoad).toHaveBeenCalledTimes(1);
+    });
   });
 });

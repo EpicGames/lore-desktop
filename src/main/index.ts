@@ -113,6 +113,7 @@ import {
 import { configureMainLog } from "./utils/logTransport";
 import { normalizeRepositoryPath } from "./utils/normalizeRepositoryPath";
 import { openExternalLinks } from "./utils/openExternalLinks";
+import { hasRepositoryMarker } from "./utils/repositoryMarker";
 import { checkRepositoryRoot } from "./utils/repositoryRoot";
 import { resolveInsideDirectory } from "./utils/resolveInsideDirectory";
 import {
@@ -852,6 +853,12 @@ app
         return {
           path: fullPath,
           isValidRepositoryPath,
+          // The marker lives inside an ordinary repository's folder but
+          // outside a virtual clone's mount (FUSE/SWFS); its absence is the
+          // existing admission-time signal for "virtualized" (loadRepository.ts),
+          // reused here since Lore itself exposes no VFS-type call yet.
+          isVirtualized:
+            isValidRepositoryPath && !hasRepositoryMarker(repositoryPath),
         };
       }
     );

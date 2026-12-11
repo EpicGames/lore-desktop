@@ -12,6 +12,7 @@ import {
 } from "@epicgames/eds-react";
 import { LoreFileAction } from "@lore-vcs/sdk/types/enums";
 import { FilePathBreadcrumbsConnected } from "@renderer/components/connected/FilePathBreadcrumbsConnected";
+import { FilesTreeBinaryFileConnected } from "@renderer/components/connected/FilesTreeBinaryFileConnected";
 import { FilesTreeBinaryFile } from "@renderer/components/FilesTreeBinaryFile";
 import { FilesTreeConflictingBinaryFile } from "@renderer/components/FilesTreeConflictingBinaryFile";
 import { FilesTreeConflictingImageFile } from "@renderer/components/FilesTreeConflictingImageFile";
@@ -594,7 +595,9 @@ export const FilesTreeFileConnected = memo(
           );
         }
       } else {
-        content = <FilesTreeBinaryFile filePath={filePath} file={file} />;
+        content = (
+          <FilesTreeBinaryFileConnected filePath={filePath} file={file} />
+        );
       }
     } else {
       const isDeleted = fileStatus?.action === LoreFileAction.DELETE;

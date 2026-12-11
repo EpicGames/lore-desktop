@@ -851,6 +851,69 @@ describe("repositoriesSlice", () => {
     });
   });
 
+  // Same "undefined means not re-read" rule as activeViewRules.
+  describe("isVirtualized", () => {
+    const loadWith = (
+      payload: SliceRepository,
+      arg: { activate?: boolean } = {}
+    ) =>
+      loreLoadRepository.fulfilled(payload, "req-1", {
+        path: REPO_PATH,
+        ...arg,
+      });
+
+    it("stores what an activating load read", () => {
+      const state = reducer(
+        initialState,
+        loadWith(makePayload({ isVirtualized: true }))
+      );
+
+      expect(state.list[REPO_KEY]?.isVirtualized).toBe(true);
+    });
+
+    it("keeps the stored value when a load didn't read it", () => {
+      const loaded = reducer(
+        initialState,
+        loadWith(makePayload({ isVirtualized: true }))
+      );
+      const refreshed = reducer(
+        loaded,
+        loadWith(makePayload({ isVirtualized: undefined }), {
+          activate: false,
+        })
+      );
+
+      expect(refreshed.list[REPO_KEY]?.isVirtualized).toBe(true);
+    });
+
+    it("doesn't carry isVirtualized over when switching to a different (non-virtual) repository", () => {
+      const virtualRepoKey = REPO_KEY;
+      const otherRepoPath = "/path/to/repo-2";
+      const otherRepoKey = hashRepositoryPath(otherRepoPath);
+
+      const virtualLoaded = reducer(
+        initialState,
+        loadWith(makePayload({ isVirtualized: true }))
+      );
+      const switched = reducer(
+        virtualLoaded,
+        loreLoadRepository.fulfilled(
+          makePayload({
+            id: "repo-2",
+            repositoryPath: otherRepoPath,
+            isVirtualized: false,
+          }),
+          "req-2",
+          { path: otherRepoPath }
+        )
+      );
+
+      expect(switched.list[otherRepoKey]?.isVirtualized).toBe(false);
+      // The original repo's own entry is untouched by the switch.
+      expect(switched.list[virtualRepoKey]?.isVirtualized).toBe(true);
+    });
+  });
+
   describe("identity preservation", () => {
     it("leaves the whole state untouched when a status read returns identical data", () => {
       const first = reducer(initialState, load(makePayload()));

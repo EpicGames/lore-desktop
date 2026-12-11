@@ -179,6 +179,16 @@ async function readActiveViewRules(
   }
 }
 
+// undefined (keep the stored value) on any failure — this is a display-only
+// signal (the file tree's cloud badge), not worth failing the load over.
+async function readIsVirtualized(): Promise<SliceRepository["isVirtualized"]> {
+  try {
+    return (await window.api.getRepositoryPath()).isVirtualized;
+  } catch {
+    return undefined;
+  }
+}
+
 let latestRequestId: string | null = null;
 // The operation of latestRequestId's load: what a superseded activating load
 // names as the one that took over. A handle, not a ref, because the winner may
@@ -885,6 +895,7 @@ export const loreLoadRepository = createAsyncThunk<
       }
       // Skip the FS-watcher switch for non-activating loads (import).
       let activeViewRules: SliceRepository["activeViewRules"];
+      let isVirtualized: SliceRepository["isVirtualized"];
       if (activate !== false) {
         // Main refuses a path without a repository marker; fulfilling anyway would
         // list and navigate to a repository main never loaded.
@@ -897,6 +908,7 @@ export const loreLoadRepository = createAsyncThunk<
         }
         // After the switch: main only reads the repository it has loaded.
         activeViewRules = await readActiveViewRules(repositoryPath, operation);
+        isVirtualized = await readIsVirtualized();
       }
       // Same guard again: a newer load can start during the reads above.
       if (isSupersededLoad()) {
@@ -918,6 +930,7 @@ export const loreLoadRepository = createAsyncThunk<
         ignoredPaths,
         outOfViewPaths,
         activeViewRules,
+        isVirtualized,
         orgName,
         serverUrl,
         creator,

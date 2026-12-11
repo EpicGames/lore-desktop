@@ -1426,6 +1426,83 @@ describe("active view rules", () => {
   });
 });
 
+// The file tree's cloud badge on a virtual clone reads this.
+describe("isVirtualized", () => {
+  const load = async ({
+    activate,
+    getRepositoryPath,
+  }: {
+    activate?: boolean;
+    getRepositoryPath?: () => Promise<unknown>;
+  }) => {
+    const { loreLoadRepository } = await import("./loreLoadRepository");
+
+    (globalThis as { window?: unknown }).window ??= {};
+    (window as { api?: unknown }).api = {
+      normalizeRepositoryPath: (p: string) => Promise.resolve(p),
+      loadRepository: () => Promise.resolve(true),
+      getActiveViewRules: () => Promise.resolve({ status: "absent" }),
+      getRepositoryPath,
+      getPathBasename: (p: string) => Promise.resolve(p.split("/").pop()!),
+      loreCancel: vi.fn(),
+    };
+
+    awaitLoreInvokeMock.mockImplementation(
+      (options: AwaitLoreInvokeOptions<unknown>) => {
+        if (options.args.loreLibCall === "repositoryStatus") {
+          options.onEvent?.({
+            tag: LoreEventTag.REPOSITORY_STATUS_REVISION,
+            data: { repository: "repo-id", revisionLocal: "r1" },
+          } as unknown as LoreEvent);
+        }
+        return Promise.resolve({ status: 0 });
+      }
+    );
+
+    return loreLoadRepository({ path: REPO_PATH, localOnly: true, activate })(
+      (() => undefined) as never,
+      () => ({ repositories: { list: {} } }) as never,
+      undefined
+    );
+  };
+
+  it("reads main's isVirtualized on an activating load", async () => {
+    const result = await load({
+      getRepositoryPath: () =>
+        Promise.resolve({
+          path: REPO_PATH,
+          isValidRepositoryPath: true,
+          isVirtualized: true,
+        }),
+    });
+
+    expect((result.payload as { isVirtualized?: boolean }).isVirtualized).toBe(
+      true
+    );
+  });
+
+  it("leaves it unread (not false) when main has no getRepositoryPath handler", async () => {
+    const result = await load({ getRepositoryPath: undefined });
+
+    expect(result.meta.requestStatus).toBe("fulfilled");
+    expect(
+      (result.payload as { isVirtualized?: boolean }).isVirtualized
+    ).toBeUndefined();
+  });
+
+  it("skips the read on a non-activating (import) load", async () => {
+    const getRepositoryPath = vi.fn(() =>
+      Promise.resolve({ isValidRepositoryPath: true, isVirtualized: true })
+    );
+    const result = await load({ activate: false, getRepositoryPath });
+
+    expect(getRepositoryPath).not.toHaveBeenCalled();
+    expect(
+      (result.payload as { isVirtualized?: boolean }).isVirtualized
+    ).toBeUndefined();
+  });
+});
+
 // The hardcoded "main" default-branch assumption.
 describe("defaultBranch / defaultBranchName", () => {
   const repositoryDataEvent = (

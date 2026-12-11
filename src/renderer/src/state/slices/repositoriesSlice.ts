@@ -35,6 +35,10 @@ export interface SliceRepository {
   // or main couldn't read it. Not persisted: the CLI can change it between
   // sessions.
   activeViewRules?: string[] | null;
+  // A virtual clone (FUSE/SWFS): the repository marker Desktop checks on
+  // admission lives outside the mount, so its absence reads as "virtual"
+  // (main's GET_REPOSITORY_PATH handler). Same refresh rule as activeViewRules.
+  isVirtualized?: boolean;
   // From REPOSITORY_DATA event (only present when the repo has a remote)
   orgName: string | null;
   serverUrl: string | null;
@@ -604,6 +608,10 @@ const repositoriesSlice = createSlice({
               : action.payload.activeViewRules,
             isSameRules
           ),
+          isVirtualized:
+            action.payload.isVirtualized === undefined
+              ? previous?.isVirtualized
+              : action.payload.isVirtualized,
           isFavorite: previous?.isFavorite,
           fileCount: action.payload.fileCount ?? previous?.fileCount,
           lastScannedAt: carriedLastScannedAt,

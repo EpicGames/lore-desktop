@@ -282,6 +282,18 @@ describe("readFileForRenderer preview size limit", () => {
     }
   );
 
+  it("reads a text file exactly at the limit, not just under it", async () => {
+    const path = write(
+      "at-limit.log",
+      Buffer.alloc(TEXT_PREVIEW_MAX_BYTES, textLine)
+    );
+
+    const result = await readFileForRenderer(path, { previewLimit: true });
+
+    expect(result.isTooLargeToPreview).toBeFalsy();
+    expect(result.byteLength).toBe(TEXT_PREVIEW_MAX_BYTES);
+  });
+
   it("stops the binary scan at the limit", async () => {
     const path = write(
       "binary-past-limit.log",

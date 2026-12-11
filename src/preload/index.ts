@@ -87,11 +87,15 @@ export interface Api {
   getRepositoryPath(path?: string): Promise<{
     path: string;
     isValidRepositoryPath: boolean;
+    isVirtualized: boolean;
   }>;
   getPathBasename(path: string): Promise<string>;
   normalizeRepositoryPath(path: string): Promise<string>;
   getRepositoryFs(level: number, path?: string): Promise<FsNode[]>;
-  loadRepositoryFile(path: string): Promise<FsFile>;
+  loadRepositoryFile(
+    path: string,
+    options?: { force?: boolean }
+  ): Promise<FsFile>;
   saveRepositoryFile(path: string, content: string): Promise<number>;
   downloadRepositoryAsset(path: string): Promise<void>;
   showRepositoryItemInFolder(path: string): Promise<void>;
@@ -321,8 +325,8 @@ const api: Api = {
     ipcRenderer.invoke(ipcEvent.GET_REPOSITORY_FS, level, path),
   loadRepository: (path) => ipcRenderer.invoke(ipcEvent.LOAD_REPOSITORY, path),
   unloadRepository: () => ipcRenderer.invoke(ipcEvent.UNLOAD_REPOSITORY),
-  loadRepositoryFile: (path) =>
-    ipcRenderer.invoke(ipcEvent.LOAD_REPOSITORY_FILE, path),
+  loadRepositoryFile: (path, options) =>
+    ipcRenderer.invoke(ipcEvent.LOAD_REPOSITORY_FILE, path, options),
   saveRepositoryFile: (path, content) =>
     ipcRenderer.invoke(ipcEvent.SAVE_REPOSITORY_FILE, path, content),
   downloadRepositoryAsset: (path) =>

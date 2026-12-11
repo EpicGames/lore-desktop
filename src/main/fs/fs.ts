@@ -137,7 +137,18 @@ export function initFsIPC(
 
   ipcMain.handle(
     ipcEvent.LOAD_REPOSITORY_FILE,
-    async (_event, filePath: string) => {
+    async (_event, filePath: string, options?: { force?: boolean }) => {
+      if (options?.force) {
+        // The "Load preview" button's explicit load: a failure (e.g. EIO
+        // offline on a virtual clone) must reach the renderer for Retry,
+        // not collapse into the deleted-file guess below.
+        const fullPath = await resolveRepositoryContentPath(
+          repositoryPath,
+          filePath,
+          { allowMissing: true }
+        );
+        return await readFileForRenderer(fullPath);
+      }
       try {
         // Inside the try so an unreadable file (ELOOP/ENOTDIR/etc.) degrades to
         // empty content instead of rejecting the IPC promise.

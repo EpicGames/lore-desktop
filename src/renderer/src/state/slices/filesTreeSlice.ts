@@ -4,6 +4,7 @@
 import { createAction, createSlice } from "@reduxjs/toolkit";
 import { isExpandableNode } from "@shared/fs";
 
+import { filesTreeForceLoadFile } from "../actions/filesTreeForceLoadFile";
 import { filesTreeListDirectory } from "../actions/filesTreeListDirectory";
 import { filesTreeListStagedDirectories } from "../actions/filesTreeListStagedDirectories";
 import { filesTreeListTrackedChildren } from "../actions/filesTreeListTrackedChildren";
@@ -337,6 +338,20 @@ const filesTreeSlice = createSlice({
         const bucket = state.files[hashId];
         if (bucket?.[path]) {
           bucket[path].metadata = action.payload;
+        }
+      }
+    );
+    builder.addMatcher(
+      filesTreeForceLoadFile.fulfilled.match,
+      (state, action) => {
+        const { hashId, path } = action.meta.arg;
+        const bucket = state.files[hashId];
+        // shortcut: no requestId guard, so two overlapping force-loads of the
+        // same path (rare — the button is one-shot per click) could let the
+        // slower one win; upgrade if that's ever reachable from the UI.
+        if (bucket?.[path]) {
+          bucket[path].file = action.payload;
+          bucket[path].isLoaded = true;
         }
       }
     );

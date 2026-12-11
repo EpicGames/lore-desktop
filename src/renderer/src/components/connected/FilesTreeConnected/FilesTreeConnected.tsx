@@ -21,6 +21,7 @@ import { lastLoadedRepositoryFileTreeSelector } from "@renderer/state/selectors/
 import {
   lastLoadedRepositoryBranchNameSelector,
   lastLoadedRepositoryIdSelector,
+  lastLoadedRepositoryIsVirtualizedSelector,
   lastLoadedRepositoryOutOfViewPathsSelector,
   lastLoadedRepositoryRepositoryPathSelector,
   lastLoadedRepositoryRevisionLocalSelector,
@@ -91,6 +92,9 @@ export const FilesTreeConnected = ({
   );
   const outOfViewPaths = useAppSelector(
     lastLoadedRepositoryOutOfViewPathsSelector
+  );
+  const isVirtualizedRepository = useAppSelector(
+    lastLoadedRepositoryIsVirtualizedSelector
   );
   // Read for the "already fetched/in flight" guards below, not for render —
   // the decorated tree the selector above already merges this into.
@@ -375,6 +379,7 @@ export const FilesTreeConnected = ({
         onAddToView={onAddToView}
         isAddingToView={isAddingToView}
         isLoading={isLoading}
+        isVirtualizedRepository={isVirtualizedRepository}
         loadingLabel={t("filesTree.switchingBranch")}
       />
       <FilesTreeContextMenuConnected />

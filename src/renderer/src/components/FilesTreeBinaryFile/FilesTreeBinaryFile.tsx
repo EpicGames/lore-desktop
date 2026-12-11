@@ -1,9 +1,17 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
-import { FileIcon, Text, themeVars } from "@epicgames/eds-react";
+import {
+  Button,
+  ExclamationCircleIcon,
+  FileIcon,
+  ProgressIndicator,
+  Text,
+  themeVars,
+} from "@epicgames/eds-react";
 import { spacing } from "@renderer/theme/spacing";
 import { labelForAssetKey } from "@renderer/utils/assetMetadataLabels";
+import { formatFileSize } from "@renderer/utils/formatFileSize";
 import { PREVIEWABLE_BINARY_EXTENSIONS } from "@shared/fs";
 import { memo, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -107,9 +115,34 @@ const rowValueLongStyle: CSSProperties = {
   WebkitLineClamp: LONG_VALUE_LINE_CLAMP,
 };
 
+// ProgressIndicator has no size prop; size is controlled via css (see
+// ScanRepositoryBannerConnected for the same pattern).
+const spinnerStyle: CssProps = {
+  flexShrink: 0,
+  width: "20px",
+  height: "20px",
+};
+
+// Gates a file over the preview-size limit (readFileForRenderer.ts) behind an
+// explicit load, per the VFS interactive design (§3): size + "Load preview"
+// instead of fetching immediately, a spinner only once the load has run a
+// while, and Cancel/Retry. Owned by FilesTreeBinaryFileConnected.
+export interface IFilesTreeBinaryFilePreviewLoad {
+  phase: "idle" | "waiting" | "error";
+  // Only meaningful while phase is "waiting" — set after a short delay so a
+  // fast read never flashes a spinner.
+  showSpinner: boolean;
+  // Swaps the button's label from "Load preview" to "Try again".
+  wasCancelled: boolean;
+  errorMessage?: string;
+  onLoad: () => void;
+  onCancel: () => void;
+}
+
 export interface IFilesTreeBinaryFileProps {
   filePath: string;
   file: FilesTreeFile;
+  previewLoad?: IFilesTreeBinaryFilePreviewLoad;
 }
 
 // Renders metadata table + optional thumbnail for .uasset/.umap files;
@@ -117,6 +150,7 @@ export interface IFilesTreeBinaryFileProps {
 export const FilesTreeBinaryFile = memo(function FilesTreeBinaryFile({
   filePath,
   file,
+  previewLoad,
 }: IFilesTreeBinaryFileProps) {
   const { t } = useTranslation();
   const fileName = filePath.split("/").pop() ?? "";
@@ -139,6 +173,20 @@ export const FilesTreeBinaryFile = memo(function FilesTreeBinaryFile({
   const metadata = preview?.metadata ?? [];
   const thumbnail = preview?.thumbnail ?? null;
 
+  // The button a keyboard user just activated unmounts on every phase
+  // change, so focus is moved to whichever control replaces it instead of
+  // falling back to the document body.
+  const cancelButtonRef = useRef<HTMLButtonElement>(null);
+  const retryButtonRef = useRef<HTMLButtonElement>(null);
+  const phase = previewLoad?.phase;
+  const showSpinner = previewLoad?.showSpinner;
+  useEffect(() => {
+    if (phase === "waiting" && showSpinner) cancelButtonRef.current?.focus();
+  }, [phase, showSpinner]);
+  useEffect(() => {
+    if (phase === "error") retryButtonRef.current?.focus();
+  }, [phase]);
+
   const [thumbnailSrc, setThumbnailSrc] = useState<string | null>(null);
   const prevBlobUrl = useRef<string | null>(null);
   useEffect(() => {
@@ -160,6 +208,80 @@ export const FilesTreeBinaryFile = memo(function FilesTreeBinaryFile({
       prevBlobUrl.current = null;
     };
   }, [thumbnail]);
+
+  if (file.isTooLargeToPreview && previewLoad) {
+    if (previewLoad.phase === "error") {
+      return (
+        <div css={centeredStyle} role="status">
+          <ExclamationCircleIcon size={32} color="secondary" aria-hidden />
+          <Text variant="headingSM">{previewLoad.errorMessage}</Text>
+          <Button
+            ref={retryButtonRef}
+            size="md"
+            variant="solid"
+            onClick={previewLoad.onLoad}
+          >
+            {t("filesTree.files.downloadRetry")}
+          </Button>
+        </div>
+      );
+    }
+    if (previewLoad.phase === "waiting") {
+      // First second of the load: nothing shown yet (avoids flicker).
+      if (!previewLoad.showSpinner) {
+        return (
+          <div css={centeredStyle}>
+            <FileIcon size={32} color="secondary" aria-hidden />
+          </div>
+        );
+      }
+      return (
+        <div css={centeredStyle} role="status">
+          <ProgressIndicator
+            variant="circular"
+            aria-label={t("filesTree.files.downloadingFromServer")}
+            css={spinnerStyle}
+          />
+          <Text variant="headingSM">
+            {t("filesTree.files.downloadingFromServer")}
+          </Text>
+          <Button
+            ref={cancelButtonRef}
+            size="md"
+            variant="outline"
+            onClick={previewLoad.onCancel}
+          >
+            {t("filesTree.files.downloadCancel")}
+          </Button>
+        </div>
+      );
+    }
+    return (
+      <div css={centeredStyle}>
+        <FileIcon
+          size={32}
+          color="secondary"
+          aria-hidden
+          data-testid="preview-unsupported-icon"
+        />
+        <Text variant="headingSM">
+          {t("filesTree.files.too-large-to-preview")}
+        </Text>
+        {details && (
+          <Text variant="uiSM" color="secondary">
+            {details}
+          </Text>
+        )}
+        <Button size="md" variant="solid" onClick={previewLoad.onLoad}>
+          {previewLoad.wasCancelled
+            ? t("filesTree.files.loadPreviewRetry")
+            : t("filesTree.files.loadPreview", {
+                size: formatFileSize(byteLength),
+              })}
+        </Button>
+      </div>
+    );
+  }
 
   if (!isUasset || (metadata.length === 0 && !thumbnailSrc)) {
     return (

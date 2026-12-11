@@ -9,6 +9,7 @@ import {
   ChevronDownIcon,
   ChevronRightIcon,
   CloudArrowDownIcon,
+  CloudIcon,
   Counter,
   CubeIcon,
   DotSquareIcon,
@@ -230,6 +231,14 @@ const fileTreeOutOfViewBadgeStyle: CssProps = {
   color: themeVars.color.foreground.secondary,
 };
 
+// Plain cloud: undownloaded on a virtual clone; can sit next to the
+// out-of-view badge. Inherits row color so it inverts when selected.
+const fileTreeUndownloadedBadgeStyle: CssProps = {
+  display: "flex",
+  alignItems: "center",
+  flexShrink: 0,
+};
+
 const fileTreeHiddenChildrenStyle: CssProps = {
   color: themeVars.color.foreground.secondary,
 };
@@ -292,6 +301,8 @@ type FilesTreeNodeProps = {
   // True while any Add-to-view request is in flight; only one can run at a
   // time (FilesTreeConnected), so every row's button disables together.
   isAddingToView?: boolean;
+  // See FilesTreeProps.
+  isVirtualizedRepository?: boolean;
 };
 
 const FilesTreeNode = memo(
@@ -311,6 +322,7 @@ const FilesTreeNode = memo(
     onFileDoubleClick,
     onAddToView,
     isAddingToView = false,
+    isVirtualizedRepository = false,
   }: FilesTreeNodeProps) => {
     const { t } = useTranslation();
     const isFetched = node.isFetched;
@@ -384,6 +396,15 @@ const FilesTreeNode = memo(
       !node.isIgnored &&
       node.isOutOfView &&
       !!onAddToView;
+
+    // A local status (added/modified/conflicted) means the content is
+    // already on disk, so it isn't "undownloaded" even on a virtual clone.
+    const isUndownloaded =
+      isVirtualizedRepository &&
+      !isExpandable &&
+      !node.isNestedRepository &&
+      !hasConflict &&
+      statusAction == null;
 
     const handleAddToView = (event: React.MouseEvent) => {
       noOpCallback(event);
@@ -549,6 +570,17 @@ const FilesTreeNode = memo(
                 </span>
               </Tooltip>
             ) : null}
+            {isUndownloaded ? (
+              <Tooltip label={t("filesTree.files.notDownloaded")}>
+                <span
+                  css={fileTreeUndownloadedBadgeStyle}
+                  data-testid="undownloaded-badge"
+                  aria-label={t("filesTree.files.notDownloaded")}
+                >
+                  <CloudIcon size={16} />
+                </span>
+              </Tooltip>
+            ) : null}
           </div>
         </div>
       </div>
@@ -602,6 +634,11 @@ const FilesTreeNode = memo(
     if (wasMultiSelected !== isMultiSelected) return false;
 
     if ((prev.isAddingToView ?? false) !== (next.isAddingToView ?? false))
+      return false;
+    if (
+      (prev.isVirtualizedRepository ?? false) !==
+      (next.isVirtualizedRepository ?? false)
+    )
       return false;
 
     return true;
@@ -661,6 +698,10 @@ export interface FilesTreeProps {
   onAddToView?: (node: FsNode) => void;
   // True while any Add-to-view request is in flight (only one runs at a time).
   isAddingToView?: boolean;
+  // Every file is undownloaded until Lore reports what the store holds
+  // (VFS interactive design §3) — Desktop can't tell otherwise, so every
+  // file on a virtual clone gets a cloud badge.
+  isVirtualizedRepository?: boolean;
 }
 
 export const FilesTree = ({
@@ -681,6 +722,7 @@ export const FilesTree = ({
   onFileDoubleClick,
   onAddToView,
   isAddingToView = false,
+  isVirtualizedRepository = false,
 }: FilesTreeProps) => {
   const { t } = useTranslation();
   const rootRef = useRef<HTMLDivElement>(null);
@@ -762,6 +804,7 @@ export const FilesTree = ({
           onFileDoubleClick={onFileDoubleClick}
           onAddToView={onAddToView}
           isAddingToView={isAddingToView}
+          isVirtualizedRepository={isVirtualizedRepository}
         />
       );
     }

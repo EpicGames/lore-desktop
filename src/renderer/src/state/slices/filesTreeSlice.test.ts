@@ -10,6 +10,7 @@ import reducer, {
   resetFilesTree,
   setFilesTreeFilters,
 } from "./filesTreeSlice";
+import { filesTreeForceLoadFile } from "../actions/filesTreeForceLoadFile";
 import { filesTreeListDirectory } from "../actions/filesTreeListDirectory";
 import { filesTreeListTrackedChildren } from "../actions/filesTreeListTrackedChildren";
 import {
@@ -294,6 +295,65 @@ describe("filesTreeSlice", () => {
       );
       expect(state.files[hashId][path].isLoaded).toBe(false);
       expect(state.files[hashId][path].isLoading).toBe(false);
+    });
+  });
+
+  describe("filesTreeForceLoadFile.fulfilled", () => {
+    const path = "/big.uasset";
+    const arg = { hashId, path };
+
+    it("replaces the gated entry's file with the fully-loaded content", () => {
+      let state = reducer(
+        initialState,
+        filesTreeLoadFile.pending("req-1", {
+          hashId,
+          path,
+          repositoryPath: "/repo/A",
+        })
+      );
+      state = reducer(
+        state,
+        filesTreeLoadFile.fulfilled(
+          {
+            file: {
+              content: new ArrayBuffer(0),
+              byteLength: 999,
+              isBinary: true,
+              isTooLargeToPreview: true,
+            },
+            fileDiffData: null,
+            metadata: null,
+          },
+          "req-1",
+          { hashId, path, repositoryPath: "/repo/A" }
+        )
+      );
+
+      const loaded = {
+        content: new ArrayBuffer(8),
+        byteLength: 8,
+        isBinary: false,
+      };
+      state = reducer(
+        state,
+        filesTreeForceLoadFile.fulfilled(loaded, "req-2", arg)
+      );
+
+      expect(state.files[hashId][path].file).toBe(loaded);
+      expect(state.files[hashId][path].isLoaded).toBe(true);
+    });
+
+    it("is a no-op when the entry isn't in the cache (e.g. the user navigated away)", () => {
+      const loaded = {
+        content: new ArrayBuffer(8),
+        byteLength: 8,
+        isBinary: false,
+      };
+      const state = reducer(
+        initialState,
+        filesTreeForceLoadFile.fulfilled(loaded, "req-2", arg)
+      );
+      expect(state.files[hashId]).toBeUndefined();
     });
   });
 

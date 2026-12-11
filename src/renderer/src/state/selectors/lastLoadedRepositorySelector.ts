@@ -178,6 +178,11 @@ export const lastLoadedRepositoryIsLocalOnlySelector = createSelector(
   (repository) => repository?.isLocalOnly
 );
 
+export const lastLoadedRepositoryIsVirtualizedSelector = createSelector(
+  [lastLoadedRepositorySelector],
+  (repository) => repository?.isVirtualized ?? false
+);
+
 export const lastLoadedRepositoryLocalIdentitySelector = createSelector(
   [lastLoadedRepositorySelector],
   (repository) => repository?.localIdentity
