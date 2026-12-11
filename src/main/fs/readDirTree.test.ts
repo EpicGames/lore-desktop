@@ -583,3 +583,104 @@ describe("readDirTree entry types", () => {
     expect(nodes).toStrictEqual(expected);
   });
 });
+
+describe("readDirTree with directory junctions", () => {
+  let repo: string;
+  let outside: string;
+
+  beforeAll(() => {
+    repo = mkdtempSync(join(tmpdir(), "rdt-junction-"));
+    outside = mkdtempSync(join(tmpdir(), "rdt-junction-outside-"));
+
+    writeFileSync(join(outside, "host.txt"), "host");
+    mkdirSync(join(outside, "sub"));
+    writeFileSync(join(outside, "sub", "deep.txt"), "deep");
+    symlinkSync(outside, join(repo, "out-junction"), "junction");
+
+    mkdirSync(join(repo, "inner"));
+    writeFileSync(join(repo, "inner", "i.txt"), "i");
+    symlinkSync(join(repo, "inner"), join(repo, "in-junction"), "junction");
+
+    mkdirSync(join(repo, "stale-out"));
+    writeFileSync(join(repo, "stale-out", "s.txt"), "s");
+    mkdirSync(join(repo, "stale-in"));
+    writeFileSync(join(repo, "stale-in", "s.txt"), "s");
+  });
+
+  afterAll(() => {
+    rmSync(repo, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
+  });
+
+  it("exposes neither the target nor the children of a junction leaving the repository", async () => {
+    const nodes = await readDirTree(repo, 3, repo);
+    const out = nodes.find((n) => n.name === "out-junction");
+
+    expect(out?.type).toBe("symlink");
+    expect(out?.symlinkTargetType).toBe("other");
+    expect(out?.symlinkTarget).toBeUndefined();
+    expect(out?.children).toBeUndefined();
+    expect(JSON.stringify(nodes)).not.toContain("host.txt");
+    expect(JSON.stringify(nodes)).not.toContain("deep.txt");
+    expect(JSON.stringify(nodes)).not.toContain(outside);
+  });
+
+  it("resolves a junction inside the repository to its target and lists its children", async () => {
+    const nodes = await readDirTree(repo, 2, repo);
+    const inside = nodes.find((n) => n.name === "in-junction");
+
+    expect(inside).toMatchObject({
+      type: "symlink",
+      symlinkTarget: "inner",
+      symlinkTargetType: "directory",
+    });
+    expect(inside?.children).toMatchObject([
+      { name: "i.txt", type: "file", isInsideSymlink: true },
+    ]);
+  });
+
+  it("does not follow a junction that replaces a listed directory, out of the repository", async () => {
+    const actual = await vi.importActual<FsPromisesModule>("fs/promises");
+    vi.mocked(readdir).mockImplementationOnce((async (
+      target: string,
+      options: never
+    ) => {
+      const listing = await actual.readdir(target, options);
+      rmSync(join(repo, "stale-out"), { recursive: true, force: true });
+      symlinkSync(outside, join(repo, "stale-out"), "junction");
+      return listing;
+    }) as never);
+
+    const nodes = await readDirTree(repo, 3, repo);
+    const stale = nodes.find((n) => n.name === "stale-out");
+
+    expect(stale?.type).toBe("symlink");
+    expect(stale?.symlinkTargetType).toBe("other");
+    expect(stale?.symlinkTarget).toBeUndefined();
+    expect(stale?.children).toBeUndefined();
+    expect(JSON.stringify(nodes)).not.toContain("host.txt");
+  });
+
+  it("validates a junction that replaces a listed directory, into the repository", async () => {
+    const actual = await vi.importActual<FsPromisesModule>("fs/promises");
+    vi.mocked(readdir).mockImplementationOnce((async (
+      target: string,
+      options: never
+    ) => {
+      const listing = await actual.readdir(target, options);
+      rmSync(join(repo, "stale-in"), { recursive: true, force: true });
+      symlinkSync(join(repo, "inner"), join(repo, "stale-in"), "junction");
+      return listing;
+    }) as never);
+
+    const nodes = await readDirTree(repo, 2, repo);
+    const stale = nodes.find((n) => n.name === "stale-in");
+
+    expect(stale).toMatchObject({
+      type: "symlink",
+      symlinkTarget: "inner",
+      symlinkTargetType: "directory",
+    });
+    expect(stale?.children?.map((c) => c.name)).toEqual(["i.txt"]);
+  });
+});
