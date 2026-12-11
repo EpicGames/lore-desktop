@@ -27,6 +27,7 @@ import { readFileForRenderer } from "./readFileForRenderer";
 import { readUassetPreview } from "./uasset/uassetPreview";
 
 import type * as FsPromisesModule from "fs/promises";
+import type * as SharedFsModule from "@shared/fs";
 
 const preview = {
   metadata: [{ key: "AssetClass", value: "Material" }],
@@ -37,6 +38,11 @@ vi.mock("fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof FsPromisesModule>();
   return { ...actual, readFile: vi.fn(actual.readFile) };
 });
+
+vi.mock("@shared/fs", async (importOriginal) => ({
+  ...(await importOriginal<typeof SharedFsModule>()),
+  TEXT_PREVIEW_MAX_BYTES: 64 * 1024,
+}));
 
 vi.mock("./uasset/uassetPreview", () => ({
   readUassetPreview: vi.fn(async () => preview),
