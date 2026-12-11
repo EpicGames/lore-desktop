@@ -685,6 +685,7 @@ export const loreLoadRepository = createAsyncThunk<
 
       // First load only; assigns serverUrl/creator/repositoryFullName/
       // defaultBranch/defaultBranchName above.
+      const earlyReadsAbort = new AbortController();
       const fetchRepositoryInfo = async (): Promise<void> => {
         // Local-only repos have no server to ask (repositoryInfo would dial the
         // placeholder remote), but Lore's own offline create always names the
@@ -703,6 +704,7 @@ export const loreLoadRepository = createAsyncThunk<
 
           await awaitLoreInvoke<LoreRepositoryInfoArgs>({
             operation,
+            signal: earlyReadsAbort.signal,
             args: {
               commandId: ulid(),
               loreLibCall: "repositoryInfo",
@@ -831,6 +833,7 @@ export const loreLoadRepository = createAsyncThunk<
           operation
         );
       } catch (err) {
+        earlyReadsAbort.abort();
         // A newer load cancelled this read; its result was never wanted.
         if (isAbortError(err) && isSupersededLoad()) markSuperseded();
         throw err;

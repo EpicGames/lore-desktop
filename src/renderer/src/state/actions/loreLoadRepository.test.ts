@@ -995,6 +995,120 @@ describe("status read waits for COMPLETE", () => {
   });
 });
 
+describe("early repository metadata read", () => {
+  it("is cancelled when the status read fails", async () => {
+    const { loreLoadRepository } = await import("./loreLoadRepository");
+    (globalThis as { window?: unknown }).window ??= {};
+    (window as { api?: unknown }).api = {
+      normalizeRepositoryPath: (p: string) => Promise.resolve(p),
+      loadRepository: () => Promise.resolve(true),
+      getPathBasename: (p: string) => Promise.resolve(p.split("/").pop()!),
+      loreCancel: vi.fn(),
+    };
+    let infoSignal: AbortSignal | undefined;
+    awaitLoreInvokeMock.mockImplementation(
+      (options: AwaitLoreInvokeOptions<unknown>) => {
+        switch (options.args.loreLibCall) {
+          case "repositoryInfo":
+            infoSignal = options.signal;
+            return new Promise((_resolve, reject) => {
+              options.signal?.addEventListener("abort", () =>
+                reject(
+                  Object.assign(new Error("Aborted"), { name: "AbortError" })
+                )
+              );
+            });
+          case "repositoryStatus":
+            return Promise.reject(new Error("status failed"));
+          default:
+            return Promise.resolve({ status: 0 });
+        }
+      }
+    );
+
+    const result = await loreLoadRepository({
+      path: REPO_PATH,
+      forceCheckAuth: true,
+    })(
+      (() => undefined) as never,
+      () => ({ repositories: { list: {} } }) as never,
+      undefined
+    );
+
+    expect(result.meta.requestStatus).toBe("rejected");
+    expect(infoSignal?.aborted).toBe(true);
+  });
+
+  it("is cancelled when a newer load with a different status key supersedes the open", async () => {
+    const { loreLoadRepository } = await import("./loreLoadRepository");
+    (globalThis as { window?: unknown }).window ??= {};
+    (window as { api?: unknown }).api = {
+      normalizeRepositoryPath: (p: string) => Promise.resolve(p),
+      loadRepository: () => Promise.resolve(true),
+      getPathBasename: (p: string) => Promise.resolve(p.split("/").pop()!),
+      loreCancel: vi.fn(),
+    };
+    const abortError = () =>
+      Object.assign(new Error("Aborted"), { name: "AbortError" });
+    const infoSignals: (AbortSignal | undefined)[] = [];
+    let rejectFirstStatus: ((err: Error) => void) | undefined;
+    let statusCalls = 0;
+    awaitLoreInvokeMock.mockImplementation(
+      (options: AwaitLoreInvokeOptions<unknown>) => {
+        switch (options.args.loreLibCall) {
+          case "repositoryInfo":
+            infoSignals.push(options.signal);
+            if (infoSignals.length > 1) {
+              return Promise.resolve({ status: 0 });
+            }
+            return new Promise((_resolve, reject) => {
+              options.signal?.addEventListener("abort", () =>
+                reject(abortError())
+              );
+            });
+          case "repositoryStatus":
+            if (++statusCalls === 1) {
+              return new Promise((_resolve, reject) => {
+                rejectFirstStatus = reject;
+              });
+            }
+            options.onEvent?.({
+              tag: LoreEventTag.REPOSITORY_STATUS_REVISION,
+              data: { repository: "repo-id", revisionLocal: "r1" },
+            } as unknown as LoreEvent);
+            return Promise.resolve({ status: 0 });
+          default:
+            return Promise.resolve({ status: 0 });
+        }
+      }
+    );
+    cancelSupersededStatusReadsMock.mockImplementation(() =>
+      rejectFirstStatus?.(abortError())
+    );
+    const getState = () => ({ repositories: { list: {} } }) as never;
+    const dispatch = (() => undefined) as never;
+
+    const first = loreLoadRepository({
+      path: REPO_PATH,
+      forceCheckAuth: true,
+    })(dispatch, getState, undefined);
+    await vi.waitFor(() => expect(rejectFirstStatus).toBeDefined());
+    expect(infoSignals[0]?.aborted).toBe(false);
+
+    const second = loreLoadRepository({
+      path: REPO_PATH,
+      forceCheckAuth: true,
+      statusArgs: { staged: false, scan: false },
+    })(dispatch, getState, undefined);
+
+    const firstResult = await first;
+    await second;
+
+    expect(firstResult.meta.requestStatus).toBe("rejected");
+    expect(infoSignals[0]?.aborted).toBe(true);
+  });
+});
+
 describe("signed-in identity on an authed server", () => {
   const tokenEvent = {
     tag: LoreEventTag.AUTH_USER_TOKEN,
