@@ -846,6 +846,35 @@ describe("cancel", () => {
     expect(child.kill).toHaveBeenCalledTimes(1);
   });
 
+  it("retires the shared worker from new reads after a status cancel spares a sibling", async () => {
+    runInWorker(countArgs({ commandId: "s1" }), vi.fn());
+    const p2 = runInWorker(listArgs({ commandId: "other" }), vi.fn());
+    const first = getChildren()[0];
+
+    cancel("s1");
+    const p3 = runInWorker(listArgs({ commandId: "new" }), vi.fn());
+    expect(getChildren()).toHaveLength(2);
+    const second = getChildren()[1];
+    expect(second.postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "invoke" })
+    );
+    expect(first.postMessage).not.toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "invoke",
+        args: expect.objectContaining({ commandId: "new" }),
+      })
+    );
+
+    first.emit("message", { type: "result", commandId: "other", status: 0 });
+    await expect(p2).resolves.toEqual({ status: 0, errorMessage: undefined });
+    expect(first.kill).toHaveBeenCalledTimes(1);
+    expect(second.kill).not.toHaveBeenCalled();
+
+    second.emit("message", { type: "result", commandId: "new", status: 0 });
+    await expect(p3).resolves.toEqual({ status: 0, errorMessage: undefined });
+    expect(second.kill).not.toHaveBeenCalled();
+  });
+
   it("is a no-op for an unknown command", () => {
     runInWorker(listArgs(), vi.fn());
     cancel("does-not-exist");
@@ -1117,20 +1146,49 @@ describe("idle eviction of long-lived workers", () => {
     vi.advanceTimersByTime(IDLE_EVICT_MS + 1);
     expect(child.kill).toHaveBeenCalledTimes(1);
 
-    void runInWorker(listArgs({ commandId: "cmd-2" }), vi.fn());
+    const onEvent = vi.fn();
+    const p2 = runInWorker(listArgs({ commandId: "cmd-2" }), onEvent);
     expect(getChildren()).toHaveLength(2);
+    const replacement = getChildren()[1];
+    expect(replacement.postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "invoke",
+        args: expect.objectContaining({ commandId: "cmd-2" }),
+      })
+    );
+    expect(child.postMessage).not.toHaveBeenCalledWith(
+      expect.objectContaining({
+        args: expect.objectContaining({ commandId: "cmd-2" }),
+      })
+    );
+    const event = { kind: "test" };
+    replacement.emit("message", {
+      type: "events",
+      commandId: "cmd-2",
+      events: [event],
+    });
+    expect(onEvent).toHaveBeenCalledWith(event);
+    finish(replacement, "cmd-2");
+    await expect(p2).resolves.toEqual({ status: 0, errorMessage: undefined });
   });
 
-  it("does not kill a worker that took a new command inside the window", async () => {
+  it("does not kill a worker that took a new command inside the window, and re-arms the idle timer", async () => {
     const p = runInWorker(listArgs(), vi.fn());
     const child = getChildren()[0];
     finish(child);
     await p;
     vi.advanceTimersByTime(IDLE_EVICT_MS - 10);
-    void runInWorker(listArgs({ commandId: "cmd-2" }), vi.fn());
+    const p2 = runInWorker(listArgs({ commandId: "cmd-2" }), vi.fn());
     vi.advanceTimersByTime(IDLE_EVICT_MS * 2);
     expect(child.kill).not.toHaveBeenCalled();
     expect(getChildren()).toHaveLength(1);
+
+    finish(child, "cmd-2");
+    await expect(p2).resolves.toEqual({ status: 0, errorMessage: undefined });
+    vi.advanceTimersByTime(IDLE_EVICT_MS - 1);
+    expect(child.kill).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(2);
+    expect(child.kill).toHaveBeenCalledTimes(1);
   });
 
   it("evicts an idle revisionHistory worker", async () => {
@@ -1140,6 +1198,18 @@ describe("idle eviction of long-lived workers", () => {
     await p;
     vi.advanceTimersByTime(IDLE_EVICT_MS + 1);
     expect(child.kill).toHaveBeenCalledTimes(1);
+
+    const p2 = runInWorker(revisionArgs({ commandId: "cmd-2" }), vi.fn());
+    expect(getChildren()).toHaveLength(2);
+    const replacement = getChildren()[1];
+    expect(replacement.postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "invoke",
+        args: expect.objectContaining({ commandId: "cmd-2" }),
+      })
+    );
+    finish(replacement, "cmd-2");
+    await expect(p2).resolves.toEqual({ status: 0, errorMessage: undefined });
   });
 
   it("leaves no pending timer once the worker exits", async () => {

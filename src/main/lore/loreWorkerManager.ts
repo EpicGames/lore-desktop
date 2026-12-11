@@ -121,19 +121,14 @@ function reapIfRetired(child: Electron.UtilityProcess): void {
   killDetached(child);
 }
 
-// The sibling that spared a cancelled revisionHistory or shared-status worker
-// has now finished, so nothing is left to protect the reads the cancel could
-// not stop. Only a worker that took such a cancel qualifies — allCancelled is
+// The sibling that spared a cancelled revisionHistory worker has now finished,
+// so nothing is left to protect the reads the cancel could not stop. Only a
+// worker that took such a cancel qualifies — allCancelled is
 // vacuously true of an untouched idle one, and killing that would destroy reuse.
 function reapIfTaintedAndCancelled(child: Electron.UtilityProcess): void {
   if (!tainted.has(child) || !allCancelled(child)) return;
-  if (revisionHistoryWorker === child) {
-    revisionHistoryWorker = undefined;
-  } else if (sharedWorker === child) {
-    sharedWorker = undefined;
-  } else {
-    return;
-  }
+  if (revisionHistoryWorker !== child) return;
+  revisionHistoryWorker = undefined;
   tainted.delete(child);
   killDetached(child);
 }
@@ -359,7 +354,6 @@ export function cancel(commandId: string): void {
     reapIfRetired(owner);
     const hasCancelledStatus =
       statusCommands.has(commandId) ||
-      tainted.has(owner) ||
       ownedCommands(owner).some(
         (id) => statusCommands.has(id) && cancelRequested.has(id)
       );
@@ -368,10 +362,10 @@ export function cancel(commandId: string): void {
       if (allCancelled(owner)) {
         if (sharedWorker === owner) sharedWorker = undefined;
         retiring.delete(owner);
-        tainted.delete(owner);
         killDetached(owner);
       } else if (owner === sharedWorker) {
-        tainted.add(owner);
+        sharedWorker = undefined;
+        retiring.add(owner);
       }
     }
   }
