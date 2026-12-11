@@ -25,6 +25,7 @@ export function cancelSupersededStatusReads(
       read.queueKey !== newStatusKey &&
       // A read without a queue key never proves it is the sole awaiter.
       read.queueKey !== undefined &&
-      isSoleAwaiter(read.queueKey)
+      isSoleAwaiter(read.queueKey),
+    "superseded"
   );
 }

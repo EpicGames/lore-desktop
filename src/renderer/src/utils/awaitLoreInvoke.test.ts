@@ -5,6 +5,7 @@ import { LoreEventTag } from "@lore-vcs/sdk/types/enums";
 import { openOperation } from "@renderer/observability/operation";
 
 import {
+  escalateSupersededCancels,
   awaitLoreInvoke,
   createAbortError,
   isCancellation,
@@ -374,6 +375,82 @@ describe("awaitLoreInvoke", () => {
       await expect(promise).rejects.toMatchObject({ name: "AbortError" });
       expect(mockLoreCancel).toHaveBeenCalledWith("cmd-1");
       expect(mockUnsubscribe).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(["branchSwitch", "superseded"] as const)(
+      "forwards the %s abort reason to the cancel",
+      async (reason) => {
+        mockLoreInvoke.mockReturnValue(
+          makeDeferred<LoreInvokeResult>().promise
+        );
+        const controller = new AbortController();
+        const promise = awaitLoreInvoke({
+          args: makeArgs("cmd-1"),
+          signal: controller.signal,
+        });
+
+        controller.abort(reason);
+
+        await expect(promise).rejects.toMatchObject({ name: "AbortError" });
+        expect(mockLoreCancel).toHaveBeenCalledWith("cmd-1", reason);
+      }
+    );
+
+    it("re-sends a superseded cancel as branchSwitch until the reply settles it", async () => {
+      const deferred = makeDeferred<LoreInvokeResult>();
+      mockLoreInvoke.mockReturnValue(deferred.promise);
+      const controller = new AbortController();
+      const promise = awaitLoreInvoke({
+        args: makeArgs("cmd-1"),
+        signal: controller.signal,
+      });
+      controller.abort("superseded");
+      await expect(promise).rejects.toMatchObject({ name: "AbortError" });
+      mockLoreCancel.mockClear();
+
+      escalateSupersededCancels("/other");
+      expect(mockLoreCancel).not.toHaveBeenCalled();
+
+      escalateSupersededCancels("/repo/");
+      expect(mockLoreCancel).toHaveBeenCalledWith("cmd-1", "branchSwitch");
+
+      mockLoreCancel.mockClear();
+      escalateSupersededCancels("/repo");
+      expect(mockLoreCancel).not.toHaveBeenCalled();
+    });
+
+    it("does not re-send a superseded cancel once the reply has arrived", async () => {
+      const deferred = makeDeferred<LoreInvokeResult>();
+      mockLoreInvoke.mockReturnValue(deferred.promise);
+      const controller = new AbortController();
+      const promise = awaitLoreInvoke({
+        args: makeArgs("cmd-2"),
+        signal: controller.signal,
+      });
+      controller.abort("superseded");
+      await expect(promise).rejects.toMatchObject({ name: "AbortError" });
+      deferred.resolve({ status: 1, cancelled: true });
+      await Promise.resolve();
+      await Promise.resolve();
+      mockLoreCancel.mockClear();
+
+      escalateSupersededCancels("/repo");
+
+      expect(mockLoreCancel).not.toHaveBeenCalled();
+    });
+
+    it("sends no reason for an unrecognised abort reason", async () => {
+      mockLoreInvoke.mockReturnValue(makeDeferred<LoreInvokeResult>().promise);
+      const controller = new AbortController();
+      const promise = awaitLoreInvoke({
+        args: makeArgs("cmd-1"),
+        signal: controller.signal,
+      });
+
+      controller.abort("whatever");
+
+      await expect(promise).rejects.toMatchObject({ name: "AbortError" });
+      expect(mockLoreCancel).toHaveBeenCalledWith("cmd-1");
     });
 
     it("does not invoke at all when the signal is already aborted", async () => {

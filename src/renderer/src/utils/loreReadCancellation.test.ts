@@ -21,6 +21,24 @@ describe("loreReadCancellation", () => {
     vi.clearAllMocks();
   });
 
+  it("passes the cancel reason to the read's abort, and none when omitted", () => {
+    const withReason = vi.fn();
+    const without = vi.fn();
+    registerCancellableRead("branchList", {
+      abort: withReason,
+      repositoryPath: "/a",
+    });
+    cancelReads("branchList", undefined, "superseded");
+    registerCancellableRead("branchList", {
+      abort: without,
+      repositoryPath: "/a",
+    });
+    cancelReads("branchList");
+
+    expect(withReason).toHaveBeenCalledWith("superseded");
+    expect(without).toHaveBeenCalledWith();
+  });
+
   it("cancels every registered read in a domain", () => {
     const abortA = vi.fn();
     const abortB = vi.fn();

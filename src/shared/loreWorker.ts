@@ -4,6 +4,14 @@
 import type { InvokeArguments } from "./invoke";
 import type { LoreEvent } from "@lore-vcs/sdk/types/events";
 
+export type LoreCancelReason = "branchSwitch" | "superseded";
+
+export function parseLoreCancelReason(
+  value: unknown
+): LoreCancelReason | undefined {
+  return value === "branchSwitch" || value === "superseded" ? value : undefined;
+}
+
 // Messages between the main process and the lore utilityProcess worker.
 
 export type WorkerInbound =

@@ -36,6 +36,7 @@ describe("cancelReadsForBranchSwitch", () => {
     cancelReadsForBranchSwitch({}, `${REPO}/`);
 
     expect(status).toHaveBeenCalledTimes(1);
+    expect(status).toHaveBeenCalledWith("branchSwitch");
     expect(history).toHaveBeenCalledTimes(1);
     expect(otherStatus).not.toHaveBeenCalled();
   });

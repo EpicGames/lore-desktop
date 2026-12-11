@@ -17,6 +17,8 @@
 // what arrives next, so a read born while a page deactivates is rejected on
 // arrival rather than chased by a second, time-delayed sweep.
 
+import type { LoreCancelReason } from "@shared/loreWorker";
+
 export type CancellableReadDomain =
   | "branchList"
   | "revisionHistory"
@@ -30,7 +32,7 @@ export type ReadSurface = "revisionsPage" | "branchExplorer";
 
 export interface CancellableRead {
   // Aborts the signal the read's awaitLoreInvoke was given.
-  abort: () => void;
+  abort: (reason?: LoreCancelReason) => void;
   repositoryPath: string;
   surface?: ReadSurface;
   // The read's loreQueue key. Lets a trigger spare a run the superseding read
@@ -104,13 +106,15 @@ export function registerCancellableRead(
 // `predicate` (all when omitted).
 export function cancelReads(
   domain: CancellableReadDomain,
-  predicate?: (read: CancellableRead) => boolean
+  predicate?: (read: CancellableRead) => boolean,
+  reason?: LoreCancelReason
 ): void {
   const list = readsByDomain[domain];
   for (let i = list.length - 1; i >= 0; i--) {
     if (predicate && !predicate(list[i])) continue;
     const [read] = list.splice(i, 1);
-    read.abort();
+    if (reason) read.abort(reason);
+    else read.abort();
   }
 }
 

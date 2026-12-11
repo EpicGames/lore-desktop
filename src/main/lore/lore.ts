@@ -17,6 +17,7 @@ import {
   mutatesCredentials,
   usesDedicatedWorker,
   usesRevisionHistoryWorker,
+  parseLoreCancelReason,
 } from "@shared/loreWorker";
 import { app, type IpcMainInvokeEvent, type WebContents } from "electron";
 import log from "electron-log";
@@ -575,15 +576,18 @@ export function initLoreIPC(
   };
 
   // Only worker commands are cancellable; writes never run in a worker.
-  ipcMain.on(ipcEvent.LORE_INVOKE_CANCEL, (event, commandId: unknown) => {
-    if (typeof commandId !== "string") return;
-    if (commandCallers[commandId] !== event.sender.id) {
-      log.warn("Refused lore cancel: not the caller of that command");
-      return;
+  ipcMain.on(
+    ipcEvent.LORE_INVOKE_CANCEL,
+    (event, commandId: unknown, reason: unknown) => {
+      if (typeof commandId !== "string") return;
+      if (commandCallers[commandId] !== event.sender.id) {
+        log.warn("Refused lore cancel: not the caller of that command");
+        return;
+      }
+      observe(() => observability?.timeline.cancelRequested(commandId));
+      cancel(commandId, parseLoreCancelReason(reason));
     }
-    observe(() => observability?.timeline.cancelRequested(commandId));
-    cancel(commandId);
-  });
+  );
 
   // Warm up shared worker to avoid startup cost on first command.
   warmupLoreWorker();

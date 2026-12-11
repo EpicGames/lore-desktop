@@ -1229,7 +1229,11 @@ describe("initLoreIPC — worker routing", () => {
     function cancelListener() {
       const [channel, listener] = ipcMain.on.mock.calls[0];
       expect(channel).toBe(ipcEvent.LORE_INVOKE_CANCEL);
-      return listener as (event: unknown, commandId: unknown) => void;
+      return listener as (
+        event: unknown,
+        commandId: unknown,
+        reason?: unknown
+      ) => void;
     }
 
     it("cancels a command for the view that started it", async () => {
@@ -1239,7 +1243,24 @@ describe("initLoreIPC — worker routing", () => {
 
       cancelListener()({ sender }, "cmd-42");
 
-      expect(cancelMock).toHaveBeenCalledWith("cmd-42");
+      expect(cancelMock).toHaveBeenCalledWith("cmd-42", undefined);
+      finish({ status: 0 });
+      await done;
+    });
+
+    it.each([
+      ["branchSwitch", "branchSwitch"],
+      ["superseded", "superseded"],
+      ["an unknown reason", undefined],
+    ])("forwards %s to the worker manager", async (_label, expected) => {
+      const sender = makeSender();
+      const { done, finish } = startScan(sender);
+      await vi.waitFor(() => expect(runInWorkerMock).toHaveBeenCalled());
+
+      const sent = _label === "an unknown reason" ? "bogus" : expected;
+      cancelListener()({ sender }, "cmd-42", sent);
+
+      expect(cancelMock).toHaveBeenCalledWith("cmd-42", expected);
       finish({ status: 0 });
       await done;
     });

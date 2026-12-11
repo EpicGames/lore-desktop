@@ -47,6 +47,7 @@ describe("cancelSupersededStatusReads", () => {
     cancelSupersededStatusReads(REPO, uniqueKey("scoped"));
 
     expect(abort).toHaveBeenCalledOnce();
+    expect(abort).toHaveBeenCalledWith("superseded");
   });
 
   it("spares the run the superseding load is about to join", () => {

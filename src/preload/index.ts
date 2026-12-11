@@ -27,6 +27,7 @@ import type {
   IpcLoreEventBatch,
   LoreInvokeResult,
 } from "@shared/invoke";
+import type { LoreCancelReason } from "@shared/loreWorker";
 import type {
   ObservabilityCapabilities,
   ObservabilityConsentChoice,
@@ -70,7 +71,7 @@ export type IpcUnsubscribe = () => void;
 export interface Api {
   loreInvoke<T>(args: InvokeArguments<T>): Promise<LoreInvokeResult>;
   // Fire-and-forget: cancel the worker-run command (graceful, kill on quit).
-  loreCancel(commandId: string): void;
+  loreCancel(commandId: string, reason?: LoreCancelReason): void;
   onLoreInvoke(
     cb: (event: IpcRendererEvent, args: InvokeArguments) => void
   ): IpcUnsubscribe;
@@ -260,8 +261,8 @@ export interface Api {
 const api: Api = {
   // Lore commands
   loreInvoke: (args) => ipcRenderer.invoke(ipcEvent.LORE_INVOKE, args),
-  loreCancel: (commandId) =>
-    ipcRenderer.send(ipcEvent.LORE_INVOKE_CANCEL, commandId),
+  loreCancel: (commandId, reason) =>
+    ipcRenderer.send(ipcEvent.LORE_INVOKE_CANCEL, commandId, reason),
   onLoreInvoke: (cb) => {
     ipcRenderer.on(ipcEvent.LORE_INVOKE, cb);
     return () => ipcRenderer.removeListener(ipcEvent.LORE_INVOKE, cb);

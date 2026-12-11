@@ -568,7 +568,7 @@ describe("handles and cancel", () => {
     listener({ sender }, "cmd-42");
 
     expect(cancelRequested).toHaveBeenCalledWith("cmd-42");
-    expect(cancelMock).toHaveBeenCalledWith("cmd-42");
+    expect(cancelMock).toHaveBeenCalledWith("cmd-42", undefined);
     finish({ status: 0 });
     await done;
   });
@@ -591,7 +591,7 @@ describe("handles and cancel", () => {
     await vi.waitFor(() => expect(runInWorkerMock).toHaveBeenCalled());
     const [, listener] = ipcMain.on.mock.calls[0];
     listener({ sender }, "cmd-cancel_1");
-    expect(cancelMock).toHaveBeenCalledWith("cmd-cancel_1");
+    expect(cancelMock).toHaveBeenCalledWith("cmd-cancel_1", undefined);
     finish({ status: 1, cancelled: true });
 
     expect(await done).toEqual({

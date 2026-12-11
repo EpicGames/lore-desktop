@@ -4,7 +4,9 @@
 import { LoreEventTag } from "@lore-vcs/sdk/types/enums";
 import { hiResNow } from "@renderer/utils/hiResNow";
 import { subscribeToCommand } from "@renderer/utils/loreEventDispatcher";
+import { isSameRepositoryPath } from "@renderer/utils/loreReadCancellation";
 import { recordCommandHandled } from "@renderer/utils/recordCommandHandled";
+import { parseLoreCancelReason } from "@shared/loreWorker";
 
 import type { LoreEvent } from "@lore-vcs/sdk/types/events";
 import type { OperationHandle } from "@renderer/observability/operation";
@@ -82,6 +84,18 @@ export function isCancellation(err: unknown): boolean {
   );
 }
 
+const supersededCancels: Record<string, string> = Object.create(null);
+
+export function escalateSupersededCancels(repositoryPath: string): void {
+  for (const commandId of Object.keys(supersededCancels)) {
+    if (!isSameRepositoryPath(supersededCancels[commandId], repositoryPath)) {
+      continue;
+    }
+    delete supersededCancels[commandId];
+    window.api.loreCancel(commandId, "branchSwitch");
+  }
+}
+
 // Invokes a Lore SDK command and awaits completion.
 //
 // Subscribes (via loreEventDispatcher, scoped to this commandId) to the
@@ -148,7 +162,12 @@ export async function awaitLoreInvoke<T>(
     // Stale events stop at teardown; whatever the zombie stream already
     // delivered is the caller's to discard on AbortError.
     const onAbort = (): void => {
-      window.api.loreCancel(args.commandId);
+      const reason = parseLoreCancelReason(signal?.reason);
+      if (reason) window.api.loreCancel(args.commandId, reason);
+      else window.api.loreCancel(args.commandId);
+      if (reason === "superseded" && args.repositoryPath) {
+        supersededCancels[args.commandId] = args.repositoryPath;
+      }
       if (settled) return;
       settled = true;
       reject(createAbortError());
@@ -193,6 +212,7 @@ export async function awaitLoreInvoke<T>(
         ...(operationId !== undefined && { operationId }),
       })
       .then((result) => {
+        delete supersededCancels[args.commandId];
         if (settled) {
           teardown();
           return;
@@ -225,6 +245,7 @@ export async function awaitLoreInvoke<T>(
         }
       })
       .catch((err) => {
+        delete supersededCancels[args.commandId];
         teardown();
         if (settled) return;
         reject(err);

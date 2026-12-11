@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 
+import { escalateSupersededCancels } from "./awaitLoreInvoke";
 import { cancelRepositoryScans } from "./cancelRepositoryScans";
 import { cancelReads, isSameRepositoryPath } from "./loreReadCancellation";
 
@@ -18,6 +19,7 @@ export function cancelReadsForBranchSwitch(
   const isThisRepository = (read: { repositoryPath: string }) =>
     isSameRepositoryPath(read.repositoryPath, repositoryPath);
   cancelReads("revisionHistory", isThisRepository);
-  cancelReads("repositoryStatus", isThisRepository);
+  cancelReads("repositoryStatus", isThisRepository, "branchSwitch");
+  escalateSupersededCancels(repositoryPath);
   cancelRepositoryScans(repositories, isThisRepository);
 }

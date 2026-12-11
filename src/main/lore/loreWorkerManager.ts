@@ -41,7 +41,11 @@ import { treeKill } from "../utils/treeKill";
 
 import type { LoreEvent } from "@lore-vcs/sdk/types/events";
 import type { InvokeArguments, LoreInvokeResult } from "@shared/invoke";
-import type { WorkerInbound, WorkerOutbound } from "@shared/loreWorker";
+import type {
+  LoreCancelReason,
+  WorkerInbound,
+  WorkerOutbound,
+} from "@shared/loreWorker";
 
 // Grace window before a shutdown kill, mirroring scripts/dev.mjs.
 const SHUTDOWN_GRACE_MS = 4000;
@@ -87,6 +91,7 @@ const tainted = new Set<Electron.UtilityProcess>();
 // holding the repository lock, which stalls the write queued behind it (a
 // branch switch), so these cancels kill the worker when nothing else is wanted.
 const statusCommands = new Set<string>();
+const supersededCancels = new Set<string>();
 // Workers a kill has been issued for, until their exit handler fires. treeKill
 // is best-effort (taskkill is async and a failed exit is unobserved), so
 // shutdown must still be able to await and re-kill them.
@@ -177,6 +182,7 @@ function createWorker(dedicated: boolean): Electron.UtilityProcess {
       delete pending[msg.commandId];
       delete ownerWorker[msg.commandId];
       statusCommands.delete(msg.commandId);
+      supersededCancels.delete(msg.commandId);
       // Either side may have observed the cancel first: the worker flags a
       // broken stream, the manager flags the request itself. The delete must
       // run unconditionally (not short-circuited behind msg.cancelled) or the
@@ -218,6 +224,7 @@ function createWorker(dedicated: boolean): Electron.UtilityProcess {
       if (owner !== child) continue;
       delete ownerWorker[commandId];
       statusCommands.delete(commandId);
+      supersededCancels.delete(commandId);
       const p = pending[commandId];
       if (!p) continue;
       delete pending[commandId];
@@ -312,10 +319,12 @@ export function runInWorker(
   });
 }
 
-export function cancel(commandId: string): void {
+export function cancel(commandId: string, reason?: LoreCancelReason): void {
   const owner = ownerWorker[commandId];
   if (!owner) return;
   cancelRequested.add(commandId);
+  if (reason === "superseded") supersededCancels.add(commandId);
+  else supersededCancels.delete(commandId);
   // A kill is already in flight, and its exit handler resolves every command
   // this worker owns as cancelled. Detached revisionHistory workers stay
   // recognisable here, so without this a shutdown cancel-all would issue one
@@ -355,10 +364,17 @@ export function cancel(commandId: string): void {
     const hasCancelledStatus =
       statusCommands.has(commandId) ||
       ownedCommands(owner).some(
-        (id) => statusCommands.has(id) && cancelRequested.has(id)
+        (id) =>
+          statusCommands.has(id) &&
+          cancelRequested.has(id) &&
+          !supersededCancels.has(id)
       );
     // Clearing the handle first makes the next invoke fork a replacement.
-    if (hasCancelledStatus && !terminating.has(owner)) {
+    if (
+      reason !== "superseded" &&
+      hasCancelledStatus &&
+      !terminating.has(owner)
+    ) {
       if (allCancelled(owner)) {
         if (sharedWorker === owner) sharedWorker = undefined;
         retiring.delete(owner);

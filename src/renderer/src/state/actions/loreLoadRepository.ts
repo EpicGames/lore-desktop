@@ -290,7 +290,7 @@ async function runRepositoryStatus(
       const controller = new AbortController();
       const unregister = cancellable
         ? registerCancellableRead("repositoryStatus", {
-            abort: () => controller.abort(),
+            abort: (reason) => controller.abort(reason),
             repositoryPath,
             queueKey: key,
           })

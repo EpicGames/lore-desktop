@@ -812,6 +812,57 @@ describe("cancel", () => {
     expect(getChildren()).toHaveLength(2);
   });
 
+  it("kills the shared worker for a branchSwitch status cancel", () => {
+    runInWorker(countArgs(), vi.fn());
+    cancel("cmd-1", "branchSwitch");
+    expect(getChildren()[0].kill).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the warm shared worker for a superseded status cancel", async () => {
+    const p = runInWorker(countArgs(), vi.fn());
+    const child = getChildren()[0];
+    cancel("cmd-1", "superseded");
+    expect(child.postMessage).toHaveBeenCalledWith({
+      type: "cancel",
+      commandId: "cmd-1",
+    });
+    expect(child.kill).not.toHaveBeenCalled();
+
+    child.emit("message", {
+      type: "result",
+      commandId: "cmd-1",
+      status: 1,
+      cancelled: true,
+    });
+    await expect(p).resolves.toMatchObject({ cancelled: true });
+
+    runInWorker(countArgs({ commandId: "cmd-2" }), vi.fn());
+    expect(getChildren()).toHaveLength(1);
+  });
+
+  it("does not let a superseded status cancel escalate an unrelated cancel", () => {
+    runInWorker(countArgs({ commandId: "s1" }), vi.fn());
+    runInWorker(listArgs({ commandId: "other" }), vi.fn());
+    runInWorker(listArgs({ commandId: "third" }), vi.fn());
+    const child = getChildren()[0];
+
+    cancel("s1", "superseded");
+    cancel("other");
+
+    expect(child.kill).not.toHaveBeenCalled();
+  });
+
+  it("escalates a superseded status cancel when it is re-cancelled for a branch switch", () => {
+    runInWorker(countArgs({ commandId: "s1" }), vi.fn());
+    const child = getChildren()[0];
+
+    cancel("s1", "superseded");
+    expect(child.kill).not.toHaveBeenCalled();
+    cancel("s1", "branchSwitch");
+
+    expect(child.kill).toHaveBeenCalledTimes(1);
+  });
+
   it("spares the shared worker while another command on it is still wanted", () => {
     runInWorker(countArgs(), vi.fn());
     runInWorker(listArgs({ commandId: "other" }), vi.fn());
