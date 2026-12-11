@@ -715,7 +715,13 @@ describe("operations", () => {
     sendRecord(ipcMain, 1, {
       kind: "operationStep",
       operationId: id,
-      step: { type: "step", name: "readFile", durationMs: 3, startOffsetMs: 0 },
+      step: {
+        type: "ipc",
+        channel: "loadRepositoryFile",
+        durationMs: 3,
+        startOffsetMs: 0,
+        ok: true,
+      },
     });
     sendRecord(ipcMain, 1, {
       kind: "operationJoined",
@@ -743,7 +749,13 @@ describe("operations", () => {
         outcome: "ok",
         commands: { started: [], joined: [joined], cached: 1 },
         steps: [
-          { type: "step", name: "readFile", durationMs: 3, startOffsetMs: 0 },
+          {
+            type: "ipc",
+            channel: "loadRepositoryFile",
+            durationMs: 3,
+            startOffsetMs: 0,
+            ok: true,
+          },
         ],
       }),
     ]);

@@ -3,6 +3,13 @@
 
 import { NOOP_OPERATION, openOperation } from "../operation";
 
+import type { StepName } from "@shared/observabilityOperations";
+
+// No step names are listed yet, so the step timer is tested with stand-ins.
+const STEP_A = "stepA" as StepName;
+const STEP_B = "stepB" as StepName;
+const STEP_C = "stepC" as StepName;
+
 function makeDeferred<T>() {
   let resolve!: (value: T) => void;
   let reject!: (reason?: unknown) => void;
@@ -134,7 +141,7 @@ describe("openOperation", () => {
     await flush();
 
     expect(op.id()).toBeUndefined();
-    op.step("buildRows", () => 1);
+    op.step(STEP_A, () => 1);
     await op.ipc("loadRepository", async () => "r");
     op.joined("cmd-2");
     op.cached();
@@ -149,7 +156,7 @@ describe("openOperation", () => {
 
     expect(op.id()).toBeUndefined();
     expect(() => {
-      op.step("parseDiff", () => 1);
+      op.step(STEP_B, () => 1);
       op.joined("cmd-1");
       op.cached();
       op.markFirstVisible();
@@ -199,7 +206,7 @@ describe("step", () => {
   it("times a sync step and returns its value", () => {
     const op = openOperation("selectFile", "user");
 
-    expect(op.step("buildRows", () => 42)).toBe(42);
+    expect(op.step(STEP_A, () => 42)).toBe(42);
 
     expect(sent()).toEqual([
       {
@@ -207,7 +214,7 @@ describe("step", () => {
         operationId: op.id(),
         step: {
           type: "step",
-          name: "buildRows",
+          name: STEP_A,
           durationMs: expect.any(Number),
           startOffsetMs: expect.any(Number),
         },
@@ -223,7 +230,7 @@ describe("step", () => {
     const err = new Error("bad");
 
     expect(() =>
-      op.step("parseDiff", () => {
+      op.step(STEP_B, () => {
         throw err;
       })
     ).toThrow(err);
@@ -234,7 +241,7 @@ describe("step", () => {
     const op = openOperation("selectFile", "user");
     const deferred = makeDeferred<string>();
 
-    const returned = op.step("readFile", () => deferred.promise);
+    const returned = op.step(STEP_C, () => deferred.promise);
 
     expect(returned).toBe(deferred.promise);
     await Promise.resolve();
@@ -244,7 +251,7 @@ describe("step", () => {
     await Promise.resolve();
     expect(sent()).toEqual([
       expect.objectContaining({
-        step: expect.objectContaining({ type: "step", name: "readFile" }),
+        step: expect.objectContaining({ type: "step", name: STEP_C }),
       }),
     ]);
   });
@@ -253,7 +260,7 @@ describe("step", () => {
     const op = openOperation("selectFile", "user");
     const err = new Error("nope");
 
-    const returned = op.step("readFile", () => Promise.reject(err));
+    const returned = op.step(STEP_C, () => Promise.reject(err));
 
     await expect(returned).rejects.toBe(err);
     await Promise.resolve();
@@ -325,7 +332,7 @@ describe("marks and outcomes", () => {
     op.markFirstVisible();
     op.joined("cmd-1");
     op.cached();
-    op.step("buildRows", () => 1);
+    op.step(STEP_A, () => 1);
     op.supersededBy(openOperation("selectFile", "user"));
     await flush();
 
@@ -387,7 +394,7 @@ describe("marks and outcomes", () => {
 describe("NOOP_OPERATION", () => {
   it("is inert", async () => {
     expect(NOOP_OPERATION.id()).toBeUndefined();
-    expect(NOOP_OPERATION.step("buildRows", () => "v")).toBe("v");
+    expect(NOOP_OPERATION.step(STEP_A, () => "v")).toBe("v");
     await expect(
       NOOP_OPERATION.ipc("loadRepository", async () => "r")
     ).resolves.toBe("r");

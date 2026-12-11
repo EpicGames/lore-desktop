@@ -26,16 +26,9 @@ export const OPERATION_TRIGGERS = [
 ] as const;
 export type OperationTrigger = (typeof OPERATION_TRIGGERS)[number];
 
-// Starter registry: adding a name means updating the docs data list and
-// bumping its version.
-export const STEP_NAMES = [
-  "readFile",
-  "listDirectory",
-  "readViewRules",
-  "parseDiff",
-  "buildRows",
-  "selectPersistable",
-] as const;
+// A name is listed only once code records it, because the docs data list
+// promises every name here; adding one also bumps the data list's version.
+export const STEP_NAMES = [] as const satisfies readonly string[];
 export type StepName = (typeof STEP_NAMES)[number];
 
 export const IPC_STEP_CHANNELS = [
@@ -45,11 +38,7 @@ export const IPC_STEP_CHANNELS = [
   "loadRepository",
   "normalizeRepositoryPath",
   "getPathBasename",
-  "loadConflictBackup",
-  "copyRepoFileToTemp",
   "removeTempFile",
-  "loadTemporaryFile",
-  "setRepositoryExcludedPaths",
 ] as const;
 export type IpcStepChannel = (typeof IPC_STEP_CHANNELS)[number];
 

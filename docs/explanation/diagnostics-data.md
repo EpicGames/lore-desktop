@@ -37,9 +37,8 @@ An operation is one action, such as opening a repository, selecting a file, expa
 - Timings: when the operation started, when its result was first shown on screen, and when it finished. If the app could not measure the moment the result was drawn, for example because its window was hidden, the "first shown" time is an estimate, and a flag in the record says so.
 - The outcome: finished, failed, cancelled, replaced by a newer operation, or abandoned.
 - Which Lore commands it started, which it joined because they were already running, and how many results it reused from cache. Commands appear only as random command ids.
-- Named steps inside the operation, with when each started and how long it took. Step names come from a fixed list: `readFile`, `listDirectory`, `readViewRules`, `parseDiff`, `buildRows`, `selectPersistable`.
-- Calls between the app's window and its background process, with how long each took and whether it succeeded. Call names come from a fixed list: `loadRepositoryFile`, `getRepositoryFs`, `getActiveViewRules`, `loadRepository`, `normalizeRepositoryPath`, `getPathBasename`, `loadConflictBackup`, `copyRepoFileToTemp`, `removeTempFile`, `loadTemporaryFile`, `setRepositoryExcludedPaths`.
-- How many command ids or steps were left out because the record was full.
+- Calls between the app's window and its background process, with how long each took and whether it succeeded. Call names come from a fixed list: `loadRepositoryFile`, `getRepositoryFs`, `getActiveViewRules`, `loadRepository`, `normalizeRepositoryPath`, `getPathBasename`, `removeTempFile`.
+- How many command ids, and how many calls or steps, were left out because the record was full.
 - Whether another operation caused this one, or replaced it, as a random operation id.
 - For an operation caused by a change to the `.lore` folder, which kinds of entry changed: configuration, lock, view, identity, or other. Never their names or paths.
 - How many times the screen stalled while the operation ran, when that was measured.

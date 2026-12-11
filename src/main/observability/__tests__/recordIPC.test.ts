@@ -317,14 +317,8 @@ const ipcStep = {
 describe("operation and session payloads", () => {
   it.each([
     [
-      "operationStep (step)",
-      { kind: "operationStep", operationId: OP, step: { ...step, x: 1 } },
-      "onOperationStep",
-      ["1", OP, step],
-    ],
-    [
       "operationStep (ipc)",
-      { kind: "operationStep", operationId: OP, step: ipcStep },
+      { kind: "operationStep", operationId: OP, step: { ...ipcStep, x: 1 } },
       "onOperationStep",
       ["1", OP, ipcStep],
     ],
@@ -410,6 +404,8 @@ describe("operation and session payloads", () => {
         step: { ...step, name: "readSecrets" },
       },
     ],
+    // No step names are listed yet, so even a formerly listed one is refused.
+    ["an unlisted step name", { kind: "operationStep", operationId: OP, step }],
     [
       "an unknown ipc channel",
       {
@@ -435,7 +431,7 @@ describe("operation and session payloads", () => {
       {
         kind: "operationStep",
         operationId: OP,
-        step: { ...step, durationMs: -1 },
+        step: { ...ipcStep, durationMs: -1 },
       },
     ],
     [
@@ -443,7 +439,7 @@ describe("operation and session payloads", () => {
       {
         kind: "operationStep",
         operationId: OP,
-        step: { ...step, durationMs: DAY_MS + 1 },
+        step: { ...ipcStep, durationMs: DAY_MS + 1 },
       },
     ],
     [
@@ -451,7 +447,7 @@ describe("operation and session payloads", () => {
       {
         kind: "operationStep",
         operationId: OP,
-        step: { ...step, startOffsetMs: DAY_MS + 1 },
+        step: { ...ipcStep, startOffsetMs: DAY_MS + 1 },
       },
     ],
     [
@@ -459,7 +455,7 @@ describe("operation and session payloads", () => {
       {
         kind: "operationStep",
         operationId: OP,
-        step: { ...step, durationMs: NaN },
+        step: { ...ipcStep, durationMs: NaN },
       },
     ],
     ["a missing step", { kind: "operationStep", operationId: OP }],

@@ -584,13 +584,20 @@ describe("steps", () => {
     const { registry, records, openOp } = harness();
     const id = openOp();
     const valid = {
+      type: "ipc",
+      channel: "getRepositoryFs",
+      durationMs: 2,
+      startOffsetMs: 0,
+      ok: true,
+    };
+    registry.addStep(1, id, valid);
+    // No step names are listed yet, so every named step is dropped.
+    registry.addStep(1, id, {
       type: "step",
       name: "readFile",
       durationMs: 2,
       startOffsetMs: 0,
-    };
-    registry.addStep(1, id, valid);
-    registry.addStep(1, id, { ...valid, name: "secretStep" });
+    });
     registry.addStep(1, id, {
       type: "ipc",
       channel: "deleteEverything",
@@ -619,10 +626,11 @@ describe("steps", () => {
     const id = openOp();
     for (let i = 0; i < 70; i++) {
       registry.addStep(1, id, {
-        type: "step",
-        name: "buildRows",
+        type: "ipc",
+        channel: "getRepositoryFs",
         durationMs: i,
         startOffsetMs: i,
+        ok: true,
       });
     }
     registry.settle(1, id, "ok");
