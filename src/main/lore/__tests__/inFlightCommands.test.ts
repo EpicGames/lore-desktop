@@ -123,6 +123,19 @@ describe("createInFlightCommands", () => {
     expect(pushes.at(-1)?.commands[0].phase).toBe("showingResults");
   });
 
+  it("reports showing results at once, before the command ends", () => {
+    const { tracker, advance, pushes } = setup();
+    tracker.begin("a", info());
+    tracker.setPhase("a", "working");
+    advance(3000);
+    const before = pushes.length;
+    tracker.setPhase("a", "showingResults");
+    expect(pushes.length).toBe(before + 1);
+    expect(pushes.at(-1)?.commands[0].phase).toBe("showingResults");
+    tracker.end("a");
+    expect(pushes.at(-1)?.commands).toEqual([]);
+  });
+
   it("reports a lock wait at once, with the oldest own command as holder", () => {
     const { tracker, advance, pushes } = setup();
     tracker.begin("holder", info({ command: "branchSwitch", trigger: "user" }));

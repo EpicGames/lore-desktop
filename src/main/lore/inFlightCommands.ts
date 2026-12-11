@@ -150,7 +150,12 @@ export function createInFlightCommands(deps: InFlightCommandsDeps) {
       entry.phase = phase;
       // A lock wait is reported at once, and so is its end: the banner reads
       // its holders from these pushes, and the next tick would show a stale cause.
-      if (phase === "waitingForLock" || wasWaiting) {
+      // Results are reported at once too: the command ends right after delivery.
+      if (
+        phase === "waitingForLock" ||
+        phase === "showingResults" ||
+        wasWaiting
+      ) {
         cancelTimer?.();
         evaluate();
       }

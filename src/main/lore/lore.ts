@@ -507,12 +507,13 @@ export function initLoreIPC(
       // Stream ended abnormally; log for diagnosis.
       log.error(formatLoreThrow(errorContext(), error));
     } finally {
+      // Flush before LORE_INVOKE_END so renderer can drop per-command buffers,
+      // and before the end so the showingResults summary precedes the empty one.
+      batcher.flush();
       observe(() => inFlight.end(commandId));
       endOwnLoreActivity();
       // Recycle on credential changes even if command failed.
       if (mutatesCredentials(args)) recycleWorkers();
-      // Flush before LORE_INVOKE_END so renderer can drop per-command buffers.
-      batcher.flush();
       if (observability) {
         observe(() =>
           timeline?.end(commandId, {

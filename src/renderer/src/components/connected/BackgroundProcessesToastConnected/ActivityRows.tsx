@@ -3,16 +3,19 @@
 
 import { Button, ProgressIndicator, themeVars } from "@epicgames/eds-react";
 import { useAppSelector } from "@renderer/state/hooks";
-import { selectActivityRows } from "@renderer/state/slices/longRunningOperationsSlice";
+import {
+  selectActivityRows,
+  selectInFlightCommands,
+} from "@renderer/state/slices/longRunningOperationsSlice";
 import { spacing } from "@renderer/theme/spacing";
 import { commandName, phaseLabel } from "@renderer/utils/inFlightCommandNames";
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { ElapsedLabel } from "./ElapsedLabel";
 
 import type { CssProps } from "@renderer/theme/styles";
-import type { InFlightCommand } from "@shared/inFlightCommands";
+import type { InFlightCommand, InFlightPhase } from "@shared/inFlightCommands";
 
 const rowStyle: CssProps = {
   minWidth: "250px",
@@ -24,6 +27,8 @@ const rowStyle: CssProps = {
   alignItems: "center",
   gap: spacing(1),
 };
+
+const listStyle: CssProps = { display: "flex", flexDirection: "column" };
 
 const labelStyle: CssProps = { flex: 1, minWidth: 0 };
 
@@ -39,43 +44,46 @@ const liveRegionStyle: CssProps = {
 };
 
 const ActivityRow = memo(function ActivityRow({
-  commands,
+  command,
+  phase,
+  startedAt,
+  cancelIds,
   isBackground,
 }: {
-  commands: InFlightCommand[];
+  command: string;
+  phase: InFlightPhase;
+  startedAt: number;
+  cancelIds: string;
   isBackground: boolean;
 }) {
   const { t } = useTranslation();
-  const [oldest] = commands;
-  const cancellable = useMemo(
-    () => commands.filter((command) => command.cancellable),
-    [commands]
-  );
   // Background reads are safe to stop: the next refresh starts them again.
   const handleCancel = useCallback(() => {
-    for (const command of cancellable) {
-      window.api.loreCancel(command.commandId);
+    for (const commandId of JSON.parse(cancelIds) as string[]) {
+      window.api.loreCancel(commandId);
     }
-  }, [cancellable]);
-  const phase = phaseLabel(t, oldest.phase);
+  }, [cancelIds]);
   return (
     <div css={rowStyle} data-testid="activity-row">
       <div css={labelStyle}>
         <ProgressIndicator
           label={
             <ElapsedLabel
-              since={oldest.startedAt}
+              since={startedAt}
               messageKey={
                 isBackground
                   ? "activity.label.background"
                   : "activity.label.user"
               }
-              params={{ name: commandName(t, oldest.command), phase }}
+              params={{
+                name: commandName(t, command),
+                phase: phaseLabel(t, phase),
+              }}
             />
           }
         />
       </div>
-      {cancellable.length > 0 ? (
+      {cancelIds !== "[]" ? (
         <Button variant="ghost" onClick={handleCancel}>
           {t("activity.cancel")}
         </Button>
@@ -84,6 +92,17 @@ const ActivityRow = memo(function ActivityRow({
   );
 });
 
+const cancelIdsOf = (commands: InFlightCommand[]) =>
+  JSON.stringify(
+    commands
+      .filter((command) => command.cancellable)
+      .map((command) => command.commandId)
+  );
+
+// Module-level so a remount of the monitor does not announce a running command
+// again; pruned against every in-flight command, not just the visible rows.
+const announced: Record<string, number> = Object.create(null);
+
 // Announces each command once, when it first appears; later ticks and phase
 // changes stay silent.
 function useAnnouncement(
@@ -91,20 +110,21 @@ function useAnnouncement(
   background: InFlightCommand[]
 ): string {
   const { t } = useTranslation();
-  const announced = useRef<Record<string, true>>(Object.create(null));
+  const inFlight = useAppSelector(selectInFlightCommands);
   const [message, setMessage] = useState("");
   useEffect(() => {
     const current = [...user, ...background];
     const present: Record<string, true> = Object.create(null);
-    for (const command of current) present[command.commandId] = true;
-    for (const id of Object.keys(announced.current)) {
-      if (!present[id]) delete announced.current[id];
+    for (const command of inFlight) present[command.commandId] = true;
+    for (const id of Object.keys(announced)) {
+      if (!present[id]) delete announced[id];
     }
     const fresh = current.filter(
-      (command) => !announced.current[command.commandId]
+      (command) => announced[command.commandId] !== command.startedAt
     );
     if (fresh.length === 0) return;
-    for (const command of fresh) announced.current[command.commandId] = true;
+    for (const command of fresh)
+      announced[command.commandId] = command.startedAt;
     // One message per change; a person's command outranks background work.
     const first =
       fresh.find((command) => command.trigger === "user") ?? fresh[0];
@@ -116,7 +136,7 @@ function useAnnouncement(
             phase: phaseLabel(t, first.phase),
           })
     );
-  }, [user, background, t]);
+  }, [user, background, inFlight, t]);
   return message;
 }
 
@@ -124,7 +144,7 @@ export const ActivityRows = memo(function ActivityRows() {
   const { user, background } = useAppSelector(selectActivityRows);
   const message = useAnnouncement(user, background);
   return (
-    <>
+    <div css={listStyle}>
       <div
         css={liveRegionStyle}
         role="status"
@@ -136,13 +156,22 @@ export const ActivityRows = memo(function ActivityRows() {
       {user.map((command) => (
         <ActivityRow
           key={command.commandId}
-          commands={[command]}
+          command={command.command}
+          phase={command.phase}
+          startedAt={command.startedAt}
+          cancelIds={cancelIdsOf([command])}
           isBackground={false}
         />
       ))}
       {background.length > 0 ? (
-        <ActivityRow commands={background} isBackground />
+        <ActivityRow
+          command={background[0].command}
+          phase={background[0].phase}
+          startedAt={background[0].startedAt}
+          cancelIds={cancelIdsOf(background)}
+          isBackground
+        />
       ) : null}
-    </>
+    </div>
   );
 });

@@ -272,7 +272,8 @@ describe("remoteBranchesAlertMiddleware", () => {
     expect(dispatchBranchListRefresh).toHaveBeenCalledWith(
       expect.anything(),
       { id: "repo-1", repositoryPath: "/repo" },
-      { trigger: "manual" }
+      { trigger: "manual" },
+      { userRequested: true }
     );
 
     invoke(rejected());

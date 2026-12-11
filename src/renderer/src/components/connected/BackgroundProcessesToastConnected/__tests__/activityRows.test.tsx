@@ -14,6 +14,7 @@ import longRunningOperationsReducer, {
   setInFlightCommands,
 } from "@renderer/state/slices/longRunningOperationsSlice";
 import i18n from "@renderer/utils/i18n";
+import { commandName } from "@renderer/utils/inFlightCommandNames";
 import {
   act,
   cleanup,
@@ -27,7 +28,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { BackgroundProcessesToastConnected } from "../BackgroundProcessesToastConnected";
 
+import type * as InFlightCommandNames from "@renderer/utils/inFlightCommandNames";
 import type { InFlightCommand } from "@shared/inFlightCommands";
+
+vi.mock("@renderer/utils/inFlightCommandNames", async (importOriginal) => {
+  const actual = await importOriginal<typeof InFlightCommandNames>();
+  return { ...actual, commandName: vi.fn(actual.commandName) };
+});
 
 const NOW = 1_700_000_000_000;
 
@@ -47,8 +54,8 @@ const command = (
 
 const loreCancel = vi.fn();
 
-function renderToast() {
-  const store = configureStore({
+const makeStore = () =>
+  configureStore({
     reducer: {
       backgroundProcesses: backgroundProcessesReducer,
       longRunningOperations: longRunningOperationsReducer,
@@ -56,7 +63,10 @@ function renderToast() {
     middleware: (getDefaultMiddleware) =>
       getDefaultMiddleware({ serializableCheck: false }),
   });
-  render(
+
+function renderToast(existingStore?: ReturnType<typeof makeStore>) {
+  const store = existingStore ?? makeStore();
+  const { unmount } = render(
     <I18nextProvider i18n={i18n}>
       <Provider store={store}>
         <BackgroundProcessesToastConnected />
@@ -67,7 +77,7 @@ function renderToast() {
     act(() => {
       store.dispatch(setInFlightCommands(commands));
     });
-  return { store, push };
+  return { store, push, unmount };
 }
 
 beforeEach(() => {
@@ -141,6 +151,14 @@ describe("activity rows", () => {
     expect(loreCancel).toHaveBeenCalledWith("readable");
   });
 
+  it("cancels an id containing a comma as exactly one command", () => {
+    const { push } = renderToast();
+    push([command("a,b", { cancellable: true })]);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(loreCancel).toHaveBeenCalledTimes(1);
+    expect(loreCancel).toHaveBeenCalledWith("a,b");
+  });
+
   it("collapses background commands into one row", () => {
     const { push } = renderToast();
     push([
@@ -197,6 +215,37 @@ describe("activity rows", () => {
     expect(rows()).toHaveLength(0);
   });
 
+  it("keeps the rows in one list, user rows first and the background row last", () => {
+    const { push } = renderToast();
+    push([
+      command("old", { startedAt: NOW - 6000 }),
+      command("new", { startedAt: NOW - 4000 }),
+      command("bg", { trigger: "background" }),
+    ]);
+    const list = rows()[0].parentElement as HTMLElement;
+    expect(list.parentElement?.children).toHaveLength(1);
+    expect(list.children).toHaveLength(4);
+    expect(
+      rows().map((row) => row.textContent?.includes("Refreshing"))
+    ).toEqual([false, false, true]);
+  });
+
+  it("keeps rows from re-rendering when only the summary objects change", () => {
+    const { push } = renderToast();
+    push([
+      command("a", { cancellable: true }),
+      command("b", { trigger: "background" }),
+    ]);
+    vi.mocked(commandName).mockClear();
+    push([
+      command("a", { cancellable: true }),
+      command("b", { trigger: "background" }),
+    ]);
+    expect(commandName).not.toHaveBeenCalled();
+    push([command("a", { cancellable: true, phase: "showingResults" })]);
+    expect(commandName).toHaveBeenCalled();
+  });
+
   it("drops a row once main stops reporting it", () => {
     const { push } = renderToast();
     push([command("a")]);
@@ -242,6 +291,48 @@ describe("activity live region", () => {
       "commit is taking longer than usual: working in Lore"
     );
     expect(region().textContent).not.toMatch(/\d+ s/);
+  });
+
+  it("does not announce a running command again when the monitor remounts", () => {
+    const first = renderToast();
+    first.push([command("remount")]);
+    expect(region().textContent).not.toBe("");
+    first.unmount();
+    renderToast(first.store);
+    expect(region().textContent).toBe("");
+  });
+
+  it("does not announce a command again after it leaves the visible rows and returns", () => {
+    const { store, push } = renderToast();
+    push([command("a")]);
+    act(() => {
+      store.dispatch(
+        addLongRunningOperation({
+          commandId: "a",
+          operation: {
+            loreCall: "branchSwitch",
+            repositoryPath: "/repo",
+            startedAt: NOW,
+            hasProgressRow: true,
+          },
+        })
+      );
+    });
+    expect(rows()).toHaveLength(0);
+    push([command("a"), command("b", { command: "revisionCommit" })]);
+    expect(region().textContent).toBe(
+      "commit is taking longer than usual: working in Lore"
+    );
+  });
+
+  it("announces a new command that reuses an id after the old one ended while collapsed", () => {
+    const { push } = renderToast();
+    push([command("a", { startedAt: NOW - 5000 })]);
+    expect(region().textContent).toContain("working in Lore");
+    push([command("a", { command: "revisionCommit", startedAt: NOW - 4000 })]);
+    expect(region().textContent).toBe(
+      "commit is taking longer than usual: working in Lore"
+    );
   });
 
   it("announces collapsed background work generically", () => {

@@ -37,6 +37,7 @@ type BranchListArgs = {
   showDeferredProgress?: boolean;
   // See loreLoadRepository's `background`.
   background?: boolean;
+  userRequested?: boolean;
   // From toOperationRef; whoever opened the operation settles it.
   operation?: string;
 } & BranchListMetadata;
@@ -152,6 +153,7 @@ export const loreBranchList = createAsyncThunk<
                 resolveOnComplete: true,
                 args: {
                   commandId: requestId,
+                  trigger: request.userRequested ? "user" : undefined,
                   loreLibCall: "branchList",
                   loreGlobalArgs: BRANCH_LIST_SPLIT_ENABLED
                     ? branchListGlobalArgs(location)

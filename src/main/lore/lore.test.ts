@@ -992,6 +992,59 @@ describe("initLoreIPC", () => {
 
     expect(order).toEqual(["events", "invoke-end"]);
   });
+
+  it("shows the results phase, delivers the last batch, then ends the command", async () => {
+    const order: string[] = [];
+    const sender = {
+      id: nextViewId++,
+      isDestroyed: () => false,
+      send: vi.fn(() => order.push("events")),
+    };
+    const event = makeIpcEvent(
+      sender as unknown as ReturnType<typeof makeSender>
+    );
+    broadcastFn.mockImplementation(
+      (channel: string, payload?: { commands: { phase: string }[] }) => {
+        if (channel === ipcEvent.LORE_IN_FLIGHT) {
+          order.push(
+            payload && payload.commands.length > 0
+              ? `in-flight:${payload.commands[0].phase}`
+              : "in-flight:end"
+          );
+        } else if (channel === ipcEvent.LORE_INVOKE_END) {
+          order.push("invoke-end");
+        }
+      }
+    );
+    const start = Date.now();
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(start);
+    const timedIpc = { handle: vi.fn(), on: vi.fn() };
+    initLoreIPC(
+      timedIpc as unknown as Electron.IpcMain,
+      () => [],
+      getLoadedRoot
+    );
+    const timedHandler = timedIpc.handle.mock.calls[0][1];
+    vi.mocked(lore).branchInfo = vi.fn().mockReturnValue({
+      asyncIter: async function* () {
+        nowSpy.mockReturnValue(start + 10_000);
+        yield { tag: LoreEventTag.COMPLETE, data: { status: 0 } };
+      },
+    });
+
+    try {
+      await timedHandler(event, makeArgs());
+    } finally {
+      nowSpy.mockRestore();
+    }
+
+    expect(order).toEqual([
+      "in-flight:showingResults",
+      "events",
+      "in-flight:end",
+      "invoke-end",
+    ]);
+  });
 });
 
 // ref 24760: the console is not a broadcasting view while collapsed, so a

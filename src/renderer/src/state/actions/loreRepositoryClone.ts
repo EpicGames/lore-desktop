@@ -11,6 +11,7 @@ import {
   createAbortError,
   isCancellation,
 } from "@renderer/utils/awaitLoreInvoke";
+import { runProgressRowCommand } from "@renderer/utils/loreProgressRowCommands";
 import { isTransientConnectionError } from "@shared/loreErrors";
 import { ulid } from "ulid";
 
@@ -103,16 +104,24 @@ export const loreRepositoryClone = createAsyncThunk<
       const onAbort = () => window.api.loreCancel(cloneCommandId);
       signal.addEventListener("abort", onAbort);
       try {
-        await awaitLoreInvoke<LoreRepositoryCloneArgs>({
-          args: {
+        await runProgressRowCommand(
+          {
             commandId: cloneCommandId,
-            loreLibCall: "repositoryClone",
-            repositoryPath: localPath,
-            loreLibArgs: { repositoryUrl, bare, revision },
-            viewRules,
-            metadata,
+            ownsRow: !!showProgress,
+            signal,
           },
-        });
+          () =>
+            awaitLoreInvoke<LoreRepositoryCloneArgs>({
+              args: {
+                commandId: cloneCommandId,
+                loreLibCall: "repositoryClone",
+                repositoryPath: localPath,
+                loreLibArgs: { repositoryUrl, bare, revision },
+                viewRules,
+                metadata,
+              },
+            })
+        );
         break;
       } catch (err) {
         // Detect abort errors from the synthesized errorMessage

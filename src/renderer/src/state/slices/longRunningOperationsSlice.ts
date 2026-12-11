@@ -199,14 +199,14 @@ const hasOwnRow = (
   );
 };
 
-const selectInFlight = (
+const NO_IN_FLIGHT: InFlightCommand[] = [];
+
+export const selectInFlightCommands = (
   state: Partial<Pick<RootState, "longRunningOperations">>
 ) => state.longRunningOperations?.inFlight ?? NO_IN_FLIGHT;
 
-const NO_IN_FLIGHT: InFlightCommand[] = [];
-
 export const selectActivityRows = createSelector(
-  [selectInFlight, selectOperations],
+  [selectInFlightCommands, selectOperations],
   (inFlight, operations): IActivityRows => {
     const rows: IActivityRows = { user: [], background: [] };
     for (const command of inFlight) {

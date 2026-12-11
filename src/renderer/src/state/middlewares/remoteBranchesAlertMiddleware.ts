@@ -106,7 +106,8 @@ export const remoteBranchesAlertMiddleware: Middleware = (
                 dispatchBranchListRefresh(
                   storeApi.dispatch,
                   { id: repository.id, repositoryPath: path },
-                  branchListRefreshRule("manual")
+                  branchListRefreshRule("manual"),
+                  { userRequested: true }
                 );
               },
             },

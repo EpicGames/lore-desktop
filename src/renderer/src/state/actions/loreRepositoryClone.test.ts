@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { LoreEventTag } from "@lore-vcs/sdk/types/enums";
+import { isProgressRowCommand } from "@renderer/utils/loreProgressRowCommands";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { loreRepositoryClone } from "./loreRepositoryClone";
@@ -374,6 +375,52 @@ describe("loreRepositoryClone progress metadata", () => {
     await run();
 
     expect(captured).toEqual([{ cloneOwner: expect.any(String) }]);
+  });
+
+  it("registers every attempt as owning the progress row while it runs", async () => {
+    vi.useFakeTimers();
+    const attempts: Array<{ id: string; owned: boolean }> = [];
+    let calls = 0;
+    awaitLoreInvokeMock.mockImplementation(
+      (options: AwaitLoreInvokeOptions<unknown>) => {
+        if (options.args.loreLibCall !== "repositoryClone") {
+          return authOk(options);
+        }
+        attempts.push({
+          id: options.args.commandId,
+          owned: isProgressRowCommand(options.args.commandId),
+        });
+        return calls++ === 0
+          ? Promise.reject(new Error(REPORTED_ERROR))
+          : Promise.resolve({ status: 0 });
+      }
+    );
+
+    const promise = run(true);
+    await vi.advanceTimersByTimeAsync(5_000);
+    await promise;
+
+    expect(attempts).toHaveLength(2);
+    expect(attempts.map((a) => a.owned)).toEqual([true, true]);
+    expect(attempts[0].id).not.toBe(attempts[1].id);
+    expect(attempts.some((a) => isProgressRowCommand(a.id))).toBe(false);
+  });
+
+  it("does not register the attempt without a progress row", async () => {
+    let owned: boolean | undefined;
+    awaitLoreInvokeMock.mockImplementation(
+      (options: AwaitLoreInvokeOptions<unknown>) => {
+        if (options.args.loreLibCall !== "repositoryClone") {
+          return authOk(options);
+        }
+        owned = isProgressRowCommand(options.args.commandId);
+        return Promise.resolve({ status: 0 });
+      }
+    );
+
+    await run();
+
+    expect(owned).toBe(false);
   });
 
   it("keeps the same progressRequestId across retries", async () => {

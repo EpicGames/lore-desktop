@@ -87,6 +87,26 @@ describe("loreBranchList", () => {
     expect(args.metadata).toEqual({ repositoryId: "repo-1" });
   });
 
+  it.each([
+    [true, "user"],
+    [undefined, undefined],
+  ])(
+    "claims the trigger only when the caller says a person asked (userRequested %s)",
+    async (userRequested, trigger) => {
+      await makeStore().dispatch(
+        loreBranchList({
+          repositoryId: "r1",
+          path: "/repo",
+          location: "local",
+          userRequested,
+        })
+      );
+
+      const args = invokeArgsSpy.mock.calls[0][0] as { trigger?: string };
+      expect(args.trigger).toBe(trigger);
+    }
+  );
+
   it.each<[string, ProgressFlags, boolean]>([
     ["showProgress", { showProgress: true }, true],
     ["showDeferredProgress", { showDeferredProgress: true }, true],

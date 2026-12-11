@@ -84,12 +84,13 @@ export function dispatchBranchListRefresh(
   opts: {
     background?: boolean;
     showProgress?: boolean;
+    userRequested?: boolean;
     // Ref of the operation every listing of this refresh runs for.
     operation?: string;
   } = {}
 ): Promise<unknown> {
   // A thunk so the Remote-filter check reads current state in this one place.
-  const { operation, ...localOpts } = opts;
+  const { operation, userRequested, ...localOpts } = opts;
   return dispatch((_dispatch, getState) => {
     const state = getState();
     // Judged by the target repo's path, not the loaded one: a commit can land
@@ -116,6 +117,7 @@ export function dispatchBranchListRefresh(
               ? localOpts
               : { showDeferredProgress: true }),
             ...(operation && { operation }),
+            ...(userRequested && { userRequested }),
           })
         )
       );

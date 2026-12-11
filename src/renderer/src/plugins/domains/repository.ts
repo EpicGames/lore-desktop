@@ -500,15 +500,14 @@ function beginExplorerRead():
 function dispatchExplorerBranchList(
   host: RendererCommandHost,
   repo: { id: string; repositoryPath: string },
-  rule: BranchListRefreshRule
+  rule: BranchListRefreshRule,
+  userRequested = false
 ): Promise<unknown> {
   const read = beginExplorerRead();
-  const listed = dispatchBranchListRefresh(
-    host.dispatch,
-    repo,
-    rule,
-    read ? { operation: toOperationRef(read.operation) } : {}
-  );
+  const listed = dispatchBranchListRefresh(host.dispatch, repo, rule, {
+    ...(read && { operation: toOperationRef(read.operation) }),
+    ...(userRequested && { userRequested }),
+  });
   if (read) listed.then(read.end, read.end);
   return listed;
 }
@@ -798,7 +797,8 @@ export const repository = defineRendererDomain({
       await dispatchExplorerBranchList(
         host,
         repo,
-        branchListRefreshRule("manual")
+        branchListRefreshRule("manual"),
+        true
       );
     },
 
