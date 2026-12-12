@@ -71,8 +71,12 @@ vi.mock("../../state/actions/loreRevisionHistory", async () => {
 });
 
 // Import the batcher AFTER mocks are installed.
-const { HISTORY_WALK_CONCURRENCY, createRevisionsCohortBatcher } =
-  await import("../domains/revisionsCohortBatcher");
+const {
+  HISTORY_WALK_CONCURRENCY,
+  HISTORY_WALK_INACTIVITY_TIMEOUT_MS,
+  HISTORY_WALK_PROGRESS_POLL_MS,
+  createRevisionsCohortBatcher,
+} = await import("../domains/revisionsCohortBatcher");
 
 // ---------------------------------------------------------------------------
 // Store factory + helpers
@@ -1683,5 +1687,186 @@ describe("revisionsCohortBatcher — per-branch early resolution", () => {
     const slowResult = await slow;
     expect(slowResult.branchId).toBe("b-slow");
     expect(settleOrder).toEqual(["b-fast", "b-slow"]);
+  });
+});
+
+describe("revisionsCohortBatcher — walk inactivity deadline", () => {
+  const ids = Array.from(
+    { length: HISTORY_WALK_CONCURRENCY + 2 },
+    (_, i) => `h${i}`
+  );
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("times out six hung walks, resolves fail-soft, logs, and starts queued walks", async () => {
+    revisionHistoryImpl.mockImplementation((args: { branchKey: string }) =>
+      ids.indexOf(args.branchKey) < HISTORY_WALK_CONCURRENCY
+        ? new Promise(() => {})
+        : Promise.resolve({ stoppedAtCache: false })
+    );
+    dispatchRevisionEntry(store, ids[0], "rev-h0", "msg", 1, 1700000000000);
+    const { deps, abortSpy } = makeDepsWithAbortSpy(store);
+    batcher = createRevisionsCohortBatcher(deps);
+    const requests = ids.map((id) =>
+      batcher.request(id, { length: 100 }).then(
+        (r) => ({ ok: true as const, r }),
+        (e: Error) => ({ ok: false as const, e })
+      )
+    );
+    await vi.advanceTimersByTimeAsync(1);
+    expect(revisionHistorySpy).toHaveBeenCalledTimes(HISTORY_WALK_CONCURRENCY);
+
+    await vi.advanceTimersByTimeAsync(HISTORY_WALK_INACTIVITY_TIMEOUT_MS);
+    const settled = await Promise.all(requests);
+
+    expect(revisionHistorySpy).toHaveBeenCalledTimes(ids.length);
+    for (const [i, s] of settled.entries()) {
+      expect(s.ok).toBe(true);
+      if (s.ok) {
+        expect(s.r.branchId).toBe(ids[i]);
+        expect(s.r.revisions.map((r) => r.revision)).toEqual(
+          i === 0 ? ["rev-h0"] : []
+        );
+      }
+    }
+    const warns = (deps.log.warn as ReturnType<typeof vi.fn>).mock.calls.map(
+      (c) => String(c[0])
+    );
+    expect(warns).toHaveLength(HISTORY_WALK_CONCURRENCY);
+    expect(warns[0]).toContain("branch h0");
+    expect(warns[0]).toContain("elapsed");
+    expect(warns[0]).toContain("last event");
+    expect(abortSpy).toHaveBeenCalledTimes(HISTORY_WALK_CONCURRENCY);
+  });
+
+  it("ignores a late result after the timeout", async () => {
+    let finish: () => void = () => {};
+    revisionHistoryImpl.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve({ stoppedAtCache: false });
+        })
+    );
+    const { deps } = makeDepsWithAbortSpy(store);
+    batcher = createRevisionsCohortBatcher(deps);
+    const outcomes: string[] = [];
+    void batcher.request("late", { length: 100 }).then(
+      () => outcomes.push("resolved"),
+      () => outcomes.push("rejected")
+    );
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.advanceTimersByTimeAsync(HISTORY_WALK_INACTIVITY_TIMEOUT_MS);
+    expect(outcomes).toEqual(["resolved"]);
+
+    finish();
+    await vi.advanceTimersByTimeAsync(HISTORY_WALK_INACTIVITY_TIMEOUT_MS);
+    expect(outcomes).toEqual(["resolved"]);
+    expect(deps.log.warn).toHaveBeenCalledTimes(1);
+  });
+
+  it("resolves fail-soft with partial revisions streamed before stalling", async () => {
+    revisionHistoryImpl.mockImplementation(() => new Promise(() => {}));
+    const { deps, abortSpy } = makeDepsWithAbortSpy(store);
+    batcher = createRevisionsCohortBatcher(deps);
+    let settled: { branchId: string; revisions: Revision[] } | undefined;
+    const request = batcher.request("stall", { length: 100 });
+    void request.then((r) => {
+      settled = r;
+    });
+    await vi.advanceTimersByTimeAsync(1);
+
+    await vi.advanceTimersByTimeAsync(HISTORY_WALK_PROGRESS_POLL_MS / 2);
+    dispatchRevisionEntry(store, "stall", "rev-2", "msg", 2, 1700000002000);
+    dispatchRevisionEntry(store, "stall", "rev-1", "msg", 1, 1700000001000);
+
+    await vi.advanceTimersByTimeAsync(
+      HISTORY_WALK_INACTIVITY_TIMEOUT_MS - HISTORY_WALK_PROGRESS_POLL_MS
+    );
+    expect(settled).toBeUndefined();
+
+    await vi.advanceTimersByTimeAsync(2 * HISTORY_WALK_PROGRESS_POLL_MS);
+    const result = await request;
+    expect(result.branchId).toBe("stall");
+    expect(result.revisions.map((r) => r.revision)).toEqual(["rev-2", "rev-1"]);
+    expect(abortSpy).toHaveBeenCalledTimes(1);
+    expect(deps.log.warn).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not time out when wall-clock time jumps between polls", async () => {
+    revisionHistoryImpl.mockImplementation(() => new Promise(() => {}));
+    const { deps, abortSpy } = makeDepsWithAbortSpy(store);
+    batcher = createRevisionsCohortBatcher(deps);
+    let outcome = "pending";
+    const request = batcher.request("sleep", { length: 100 });
+    void request.then(
+      () => (outcome = "resolved"),
+      () => (outcome = "rejected")
+    );
+    await vi.advanceTimersByTimeAsync(1);
+
+    const idlePollsBeforeSleep = 5;
+    await vi.advanceTimersByTimeAsync(
+      idlePollsBeforeSleep * HISTORY_WALK_PROGRESS_POLL_MS
+    );
+    expect(outcome).toBe("pending");
+
+    vi.setSystemTime(Date.now() + HISTORY_WALK_INACTIVITY_TIMEOUT_MS * 2);
+    await vi.advanceTimersByTimeAsync(HISTORY_WALK_PROGRESS_POLL_MS);
+    expect(outcome).toBe("pending");
+    expect(deps.log.warn).not.toHaveBeenCalled();
+    expect(abortSpy).not.toHaveBeenCalled();
+
+    const totalIdlePolls = Math.ceil(
+      HISTORY_WALK_INACTIVITY_TIMEOUT_MS / HISTORY_WALK_PROGRESS_POLL_MS
+    );
+    const remainingBeforeLast = totalIdlePolls - idlePollsBeforeSleep - 2;
+    await vi.advanceTimersByTimeAsync(
+      remainingBeforeLast * HISTORY_WALK_PROGRESS_POLL_MS
+    );
+    expect(outcome).toBe("pending");
+
+    await vi.advanceTimersByTimeAsync(HISTORY_WALK_PROGRESS_POLL_MS);
+    await request;
+    expect(outcome).toBe("resolved");
+    expect(deps.log.warn).toHaveBeenCalledTimes(1);
+    expect(abortSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not cut off a walk that keeps emitting events", async () => {
+    let finish: () => void = () => {};
+    revisionHistoryImpl.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve({ stoppedAtCache: false });
+        })
+    );
+    const deps = makeDeps(store);
+    batcher = createRevisionsCohortBatcher(deps);
+    const request = batcher.request("busy", { length: 100 });
+    let outcome = "pending";
+    void request.then(
+      () => (outcome = "resolved"),
+      () => (outcome = "rejected")
+    );
+    await vi.advanceTimersByTimeAsync(1);
+
+    const tick = HISTORY_WALK_INACTIVITY_TIMEOUT_MS / 2;
+    for (let i = 0; i < 6; i++) {
+      await vi.advanceTimersByTimeAsync(tick);
+      dispatchRevisionEntry(store, "busy", `rev-${i}`, "msg", i + 1);
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    expect(outcome).toBe("pending");
+    expect(deps.log.warn).not.toHaveBeenCalled();
+
+    finish();
+    await request;
+    expect(outcome).toBe("resolved");
   });
 });

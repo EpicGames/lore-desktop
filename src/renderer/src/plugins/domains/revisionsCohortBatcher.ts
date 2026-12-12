@@ -19,6 +19,7 @@ import {
   loreRevisionHistory,
 } from "@renderer/state/actions/loreRevisionHistory";
 import { selectRevisionsForBranch } from "@renderer/state/selectors/lastLoadedRepositoryRevisionsSelector";
+import { getBranchRevisions } from "@renderer/state/slices/revisionShards";
 import { isReadScopeOpen } from "@renderer/utils/loreReadCancellation";
 import { getErrorMessage } from "@shared/loreErrors";
 
@@ -28,6 +29,37 @@ import type { AppDispatch, RootState } from "@renderer/state/store";
 // Each walk streams entries into Redux; more than a handful in flight
 // saturates the worker, IPC bridge and dispatch queue on 10k+ branch repos.
 export const HISTORY_WALK_CONCURRENCY = 6;
+
+export const HISTORY_WALK_INACTIVITY_TIMEOUT_MS = 30_000;
+export const HISTORY_WALK_PROGRESS_POLL_MS = 1_000;
+const HISTORY_WALK_MAX_IDLE_POLLS = Math.ceil(
+  HISTORY_WALK_INACTIVITY_TIMEOUT_MS / HISTORY_WALK_PROGRESS_POLL_MS
+);
+const HISTORY_WALK_IDLE_MS =
+  HISTORY_WALK_MAX_IDLE_POLLS * HISTORY_WALK_PROGRESS_POLL_MS;
+
+const watchForStalledWalk = <Progress>(
+  readProgress: () => Progress,
+  onStall: (polls: number, progress: Progress) => void
+): (() => void) => {
+  let lastProgress = readProgress();
+  let polls = 0;
+  let idlePolls = 0;
+  let timer: ReturnType<typeof setTimeout>;
+  const poll = (): void => {
+    polls += 1;
+    const progress = readProgress();
+    idlePolls = progress === lastProgress ? idlePolls + 1 : 0;
+    lastProgress = progress;
+    if (idlePolls < HISTORY_WALK_MAX_IDLE_POLLS) {
+      timer = setTimeout(poll, HISTORY_WALK_PROGRESS_POLL_MS);
+      return;
+    }
+    onStall(polls, progress);
+  };
+  timer = setTimeout(poll, HISTORY_WALK_PROGRESS_POLL_MS);
+  return () => clearTimeout(timer);
+};
 
 // ---------------------------------------------------------------------------
 // Types
@@ -346,15 +378,37 @@ export function createRevisionsCohortBatcher(
         detachers.push(() => signal.removeEventListener("abort", onAbort));
       }
 
+      let stopWatchdog = (): void => {};
       let fetchResult: { error?: unknown } = {};
       try {
         // .unwrap() is required: dispatching a thunk resolves with the
         // rejected ACTION, it never rejects, so without unwrap a failed
         // walk would look like a success and skip the fail-soft warn.
-        await thunkPromise?.unwrap();
+        if (thunkPromise) {
+          const stalled = new Promise<void>((resolve) => {
+            stopWatchdog = watchForStalledWalk(
+              () =>
+                getBranchRevisions(
+                  deps.getState().revisions.list[repo.id],
+                  branchId
+                ),
+              (polls, progress) => {
+                const elapsedMs = polls * HISTORY_WALK_PROGRESS_POLL_MS;
+                const entries = progress ? Object.keys(progress).length : 0;
+                deps.log.warn(
+                  `[revisionsCohortBatcher] branch ${branchId} history walk timed out (resolving from slice): no event for ${HISTORY_WALK_IDLE_MS}ms (elapsed ${elapsedMs}ms, last event at +${elapsedMs - HISTORY_WALK_IDLE_MS}ms, ${entries} revisions in slice)`
+                );
+                resolve();
+                thunkPromise.abort();
+              }
+            );
+          });
+          await Promise.race([thunkPromise.unwrap(), stalled]);
+        }
       } catch (err) {
         fetchResult = { error: err };
       } finally {
+        stopWatchdog();
         detachAbortListeners();
       }
 
