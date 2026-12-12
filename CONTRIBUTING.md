@@ -20,11 +20,11 @@ pnpm lint
 pnpm typecheck
 ```
 
-`pnpm lint` runs ESLint with `--fix`. If ESLint passes, it then checks that
-every TypeScript, JavaScript, CSS, and HTML source file starts with a
-copyright line and the MIT SPDX identifier, as described in
-[Copyright headers](#copyright-headers). Run `pnpm format` to apply the
-project's Prettier formatting.
+`pnpm lint` runs ESLint without changing any file. If ESLint passes, it then
+checks that every TypeScript, JavaScript, CSS, and HTML source file starts
+with a copyright line and the MIT SPDX identifier, as described in
+[Copyright headers](#copyright-headers). `pnpm lint:fix` runs the same checks
+with `--fix`. Run `pnpm format` to apply the project's Prettier formatting.
 
 ## Before you code
 

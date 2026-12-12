@@ -26,8 +26,8 @@ import {
 import { readFileForRenderer } from "./readFileForRenderer";
 import { readUassetPreview } from "./uasset/uassetPreview";
 
-import type * as FsPromisesModule from "fs/promises";
 import type * as SharedFsModule from "@shared/fs";
+import type * as FsPromisesModule from "fs/promises";
 
 const preview = {
   metadata: [{ key: "AssetClass", value: "Material" }],

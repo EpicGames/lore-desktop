@@ -191,10 +191,15 @@ pnpm install                      # Install dependencies
 pnpm dev -- /path/to/repository   # Development (repo path required)
 pnpm test                         # Tests
 pnpm typecheck                    # Type check
+pnpm lint                         # ESLint, then the copyright header check (what CI runs)
+pnpm lint:fix                     # Same checks with ESLint --fix
 pnpm knip                         # Dead-code lint (unused files/exports/deps)
 pnpm knip:fix                     # Auto-remove dead exports & unused deps
 pnpm build:mac                    # Build macOS
 ```
+
+Run `pnpm lint:fix` before every commit and commit the files it changes. CI
+runs `pnpm lint`, which changes no file and fails on any error.
 
 `pnpm knip` is report-only; `pnpm knip:fix` modifies files. Config in `knip.ts`.
 
