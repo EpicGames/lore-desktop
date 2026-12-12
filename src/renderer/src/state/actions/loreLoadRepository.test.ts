@@ -1127,6 +1127,7 @@ describe("signed-in identity on an authed server", () => {
   // What each successive authLocalUserInfo call does; the last one repeats.
   type UserInfoReply =
     | "alice"
+    | "aliceShortLivedSession"
     | "bob"
     | "signedOut"
     | "notAuthenticated"
@@ -1193,6 +1194,17 @@ describe("signed-in identity on an authed server", () => {
             }
             const emit = () => {
               if (reply === "alice") options.onEvent?.(tokenEvent);
+              if (reply === "aliceShortLivedSession") {
+                options.onEvent?.({
+                  ...tokenEvent,
+                  data: {
+                    ...tokenEvent.data,
+                    expires: Date.now() + 5 * 60 * 1000,
+                    sessionValid: true,
+                    refreshable: true,
+                  },
+                } as LoreEvent);
+              }
               if (reply === "bob") options.onEvent?.(bobToken);
               options.onEvent?.(okComplete);
             };
@@ -1239,6 +1251,21 @@ describe("signed-in identity on an authed server", () => {
     });
     // The forced check's token is reused, not fetched a second time.
     expect(userInfoCalls()).toHaveLength(1);
+  });
+
+  it("opens a repository without browser login when the SDK reports a valid short-lived session", async () => {
+    const result = await load({
+      forceCheckAuth: true,
+      userInfo: ["aliceShortLivedSession"],
+    });
+
+    expect(result.meta.requestStatus).toBe("fulfilled");
+    expect(result.payload).toMatchObject({ currentUser: ALICE });
+    expect(
+      awaitLoreInvokeMock.mock.calls.map(
+        ([options]) => options.args.loreLibCall
+      )
+    ).not.toContain("authLoginInteractive");
   });
 
   it("captures the user id and name on a first load", async () => {

@@ -51,7 +51,10 @@ const grpcLog = (message: string): LoreEvent =>
     },
   }) as unknown as LoreEvent;
 
-const tokenEvent = (expiresMsFromNow: number): LoreEvent =>
+const tokenEvent = (
+  expiresMsFromNow: number,
+  sessionValid?: boolean
+): LoreEvent =>
   ({
     userContext: 0,
     tag: LoreEventTag.AUTH_USER_TOKEN,
@@ -63,6 +66,7 @@ const tokenEvent = (expiresMsFromNow: number): LoreEvent =>
       preferredUsername: "test.user",
       flagServiceAccount: false,
       expires: Date.now() + expiresMsFromNow,
+      sessionValid,
     },
   }) as unknown as LoreEvent;
 
@@ -314,10 +318,23 @@ describe("needsReauth", () => {
     expect(needsReauth(result)).toBe(false);
   });
 
-  it("returns true for a token about to expire (within 10 minutes)", () => {
+  it.each([5 * 60 * 1000, -1000])(
+    "reuses a valid session with a token expiring in %i ms",
+    (expiresMsFromNow) => {
+      const result = interpretAuthEvents([
+        grpcLog("gRPC connecting"),
+        tokenEvent(expiresMsFromNow, true),
+        complete(0),
+        end(),
+      ]);
+      expect(needsReauth(result)).toBe(false);
+    }
+  );
+
+  it("requires login when the SDK reports an invalid session", () => {
     const result = interpretAuthEvents([
       grpcLog("gRPC connecting"),
-      tokenEvent(5 * 60 * 1000),
+      tokenEvent(-1000, false),
       complete(0),
       end(),
     ]);
@@ -356,7 +373,7 @@ describe("needsReauth", () => {
     // can force the re-login that lets the user switch accounts.
     const result = interpretAuthEvents([
       grpcLog("gRPC connecting"),
-      tokenEvent(60 * 60 * 1000),
+      tokenEvent(60 * 60 * 1000, true),
       complete(17),
       end(),
     ]);
