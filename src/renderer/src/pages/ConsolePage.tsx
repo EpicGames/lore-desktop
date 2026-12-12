@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { ConsoleContent } from "@renderer/components/ConsoleContent";
-import { ConsoleHeader } from "@renderer/components/ConsoleHeader";
+import { useEffect } from "react";
 
 import type { CssProps } from "@renderer/theme/styles";
 
@@ -12,9 +12,12 @@ const consoleWrapperStyle: CssProps = {
 };
 
 export const ConsolePage = () => {
+  useEffect(() => {
+    window.api.notifyConsoleReady();
+  }, []);
+
   return (
     <div css={consoleWrapperStyle}>
-      <ConsoleHeader />
       <ConsoleContent />
     </div>
   );

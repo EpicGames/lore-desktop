@@ -13,6 +13,11 @@ import {
 } from "./branchesSlice";
 import { isEmptyOrZeros } from "../../utils/isEmptyOrZeros";
 import {
+  indexRevisionHashes,
+  internRevisionMetadata,
+  shareParentHashes,
+} from "../../utils/revisionCompaction";
+import {
   branchListRequested,
   cancelPendingBranchInfo,
   loreBranchListEnd,
@@ -198,7 +203,7 @@ const revisionsSlice = createSlice({
       if (!branchMap[event.revision]) {
         branchMap[event.revision] = {
           ...event,
-          metadata,
+          metadata: internRevisionMetadata(metadata),
         };
       }
     },
@@ -214,6 +219,7 @@ const revisionsSlice = createSlice({
       }>
     ) => {
       const { entries, isParentResolution } = action.payload;
+      const byHash = indexRevisionHashes(entries);
 
       if (isParentResolution) {
         for (const { event, metadata } of entries) {
@@ -221,7 +227,10 @@ const revisionsSlice = createSlice({
           if (!state.parentResolutionRevisions[event.revision]) {
             state.parentResolutionRevisions[event.revision] = {
               ...event,
-              metadata,
+              ...(event.parent && {
+                parent: shareParentHashes(event.parent, byHash),
+              }),
+              metadata: internRevisionMetadata(metadata),
             };
           }
         }
@@ -240,7 +249,10 @@ const revisionsSlice = createSlice({
         if (!branchMap[event.revision]) {
           branchMap[event.revision] = {
             ...event,
-            metadata,
+            ...(event.parent && {
+              parent: shareParentHashes(event.parent, byHash),
+            }),
+            metadata: internRevisionMetadata(metadata),
           };
         }
       }

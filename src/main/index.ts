@@ -33,6 +33,10 @@ import {
 } from "./autoUpdater/autoUpdaterIPC";
 import { applyConsoleExpansion } from "./console/consoleExpansion";
 import {
+  createConsoleViewHost,
+  ensureConsoleViewIfExpanded,
+} from "./console/consoleViewHost";
+import {
   addRecentProject,
   cleanupStaleInstances,
   clearRecentProjects,
@@ -147,7 +151,7 @@ let isValidRepositoryPath = false;
 // sends the page to the repositories list for good — it does not ask again.
 let repositoryPathReady: Promise<unknown> = Promise.resolve();
 let mainWindow: BrowserWindow;
-let consoleView: WebContentsView;
+let consoleView: WebContentsView | undefined;
 let consoleHeight = CONSOLE_HEIGHT_MINIMIZED;
 let consoleExpanded = false;
 // Undefined until the app is ready; a quit before then has nothing to flush.
@@ -161,7 +165,7 @@ let broadcastingViewsCacheExpanded: boolean | null = null;
 function getBroadcastingViews(): WebContents[] {
   if (broadcastingViewsCacheExpanded !== consoleExpanded) {
     broadcastingViewsCache = consoleExpanded
-      ? [mainWindow.webContents, consoleView.webContents]
+      ? [mainWindow.webContents, consoleTarget()]
       : [mainWindow.webContents];
     broadcastingViewsCacheExpanded = consoleExpanded;
   }
@@ -303,6 +307,15 @@ function createWindow(settings: AppSettings = {}): BrowserWindow {
   mainWindow.on("maximize", debouncedStoreSettings);
   mainWindow.on("unmaximize", debouncedStoreSettings);
 
+  mainWindow.webContents.on("did-finish-load", () => {
+    mainWindow.webContents.send(ipcEvent.CONSOLE_SET_INSET, consoleHeight);
+  });
+
+  mainWindow.on("resize", () => {
+    layout();
+    debouncedStoreSettings();
+  });
+
   openExternalLinks(mainWindow.webContents);
 
   // HMR for renderer base on electron-vite cli.
@@ -322,58 +335,61 @@ function createWindow(settings: AppSettings = {}): BrowserWindow {
   return mainWindow;
 }
 
-function createConsoleView(mainWindow: BrowserWindow): WebContentsView {
+function buildConsoleView(): WebContentsView {
   // Recreating the console view invalidates the cached webContents reference.
   broadcastingViewsCacheExpanded = null;
-  consoleView = new WebContentsView({
+  const view = new WebContentsView({
     webPreferences: rendererWebPreferences(__dirname, app.isPackaged),
   });
+  consoleView = view;
 
   if (is.dev && process.env["ELECTRON_RENDERER_URL"]) {
-    consoleView.webContents.loadURL(
+    view.webContents.loadURL(
       `${process.env["ELECTRON_RENDERER_URL"]}/console.html`
     );
   } else {
-    consoleView.webContents.loadFile(
-      path.join(__dirname, "../renderer/console.html")
-    );
+    view.webContents.loadFile(path.join(__dirname, "../renderer/console.html"));
   }
 
-  openExternalLinks(consoleView.webContents);
+  openExternalLinks(view.webContents);
+  view.webContents.on(
+    "did-start-navigation",
+    (_event, _url, _isInPlace, isMainFrame) => {
+      if (isMainFrame) consoleHost.markNotReady();
+    }
+  );
 
+  mainWindow.contentView.addChildView(view);
   layout();
-  mainWindow.on("resize", () => {
-    layout();
-    debouncedStoreSettings();
-  });
-
-  const [w, h] = mainWindow.getContentSize();
-  // Match layout() exactly (no off-by-one). A +1 here made the collapsed
-  // console view's innerHeight one pixel taller than CONSOLE_HEIGHT_MINIMIZED,
-  // which the double-click handler misread as "expanded" on the first click.
-  consoleView.setBounds({
-    x: 0,
-    y: h - CONSOLE_HEIGHT_MINIMIZED,
-    width: w,
-    height: CONSOLE_HEIGHT_MINIMIZED,
-  });
-
-  mainWindow.contentView.addChildView(consoleView);
 
   if (is.dev) {
-    consoleView.webContents.openDevTools({ mode: "detach" });
+    view.webContents.openDevTools({ mode: "detach" });
   }
 
   log.info("Console view created and attached");
 
-  return consoleView;
+  return view;
+}
+
+const consoleHost = createConsoleViewHost(() => buildConsoleView().webContents);
+
+function consoleTarget(): WebContents {
+  return consoleHost.target as unknown as WebContents;
 }
 
 function layout() {
   const [cw, ch] = mainWindow.getContentSize();
-  const y = Math.max(0, ch - consoleHeight);
-  consoleView.setBounds({ x: 0, y, width: cw, height: consoleHeight });
   mainWindow.webContents.send(ipcEvent.CONSOLE_SET_INSET, consoleHeight);
+  if (!consoleView) return;
+  const expanded = consoleHeight > CONSOLE_HEIGHT_MINIMIZED;
+  const y = Math.max(0, ch - consoleHeight) + CONSOLE_HEIGHT_MINIMIZED;
+  consoleView.setVisible(expanded);
+  consoleView.setBounds({
+    x: 0,
+    y,
+    width: cw,
+    height: expanded ? consoleHeight - CONSOLE_HEIGHT_MINIMIZED : 0,
+  });
 }
 
 function storeSettings() {
@@ -725,7 +741,7 @@ app
     initAutoUpdaterIPC(ipcMain);
 
     const mainBrowserView = createWindow(appSettings);
-    createConsoleView(mainBrowserView);
+    ensureConsoleViewIfExpanded(consoleHost, consoleExpanded);
 
     // Discovery + activation happen here; shutdown is wired in below.
     await initPluginManager({
@@ -740,9 +756,7 @@ app
         if (mainWindow && !mainWindow.isDestroyed()) {
           targets.push(mainWindow.webContents);
         }
-        if (consoleView && !consoleView.webContents.isDestroyed()) {
-          targets.push(consoleView.webContents);
-        }
+        targets.push(consoleTarget());
         return targets;
       },
       getCurrentRepository: () => {
@@ -921,16 +935,15 @@ app
           const wasExpanded = consoleExpanded;
           consoleExpanded = consoleHeight > CONSOLE_HEIGHT_MINIMIZED;
 
-          applyConsoleExpansion(
-            wasExpanded,
-            consoleExpanded,
-            (channel, ...args) => consoleView.webContents.send(channel, ...args)
-          );
+          ensureConsoleViewIfExpanded(consoleHost, consoleExpanded);
+          applyConsoleExpansion(wasExpanded, consoleExpanded, consoleHost.send);
 
           layout();
         }
       )
     );
+
+    ipcMain.handle(ipcEvent.CONSOLE_GET_INSET, () => consoleHeight);
 
     ipcMain.on(
       ipcEvent.CONSOLE_SET_PROCESS_MONITOR_EXPANDED,
@@ -942,14 +955,26 @@ app
       }
     );
     ipcMain.on(ipcEvent.UPDATE_PROCESSES_STATE, (_event, state) => {
-      consoleView.webContents.send(ipcEvent.CONSOLE_GET_PROCESSES_STATE, state);
+      mainWindow.webContents.send(ipcEvent.CONSOLE_GET_PROCESSES_STATE, state);
+    });
+    ipcMain.on(ipcEvent.CONSOLE_READY, (event) => {
+      if (consoleView && event.sender === consoleView.webContents) {
+        consoleHost.markReady(() => {
+          if (consoleExpanded) {
+            applyConsoleExpansion(false, true, consoleHost.send);
+          }
+        });
+      }
     });
 
     app.on("activate", function () {
       if (BrowserWindow.getAllWindows().length === 0) {
         browserWindowShown = false;
-        const win = createWindow();
-        createConsoleView(win);
+        consoleView = undefined;
+        consoleHost.reset();
+        createWindow();
+        ensureConsoleViewIfExpanded(consoleHost, consoleExpanded);
+        layout();
       } else {
         focusMainWindow();
       }

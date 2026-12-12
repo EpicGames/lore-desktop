@@ -11,6 +11,10 @@ import { ProcessMonitorConnected } from "../connected/ProcessMonitorConnected";
 import type { CssProps } from "@renderer/theme/styles";
 
 const containerStyle: CssProps = {
+  position: "fixed",
+  left: 0,
+  right: 0,
+  zIndex: 2147483647,
   display: "flex",
   alignItems: "center",
   justifyContent: "space-between",
@@ -36,12 +40,28 @@ const terminalIconStyle: CssProps = {
 export const ConsoleHeader = () => {
   const consoleRef = useRef<HTMLDivElement>(null);
   const [dragging, setDragging] = useState(false);
+  const [inset, setInset] = useState<number>(config.consoleHeightMinimized);
 
   useEffect(() => {
-    // Coalesce pointermove events to one IPC send per animation frame.
-    // Native pointermove can fire far more often than the display refreshes,
-    // so without batching we flood the main process with redundant resize
-    // requests; rAF keeps the resize tracking the cursor at the frame rate.
+    let received = false;
+    let active = true;
+    const unsubscribe = window.api.onConsoleSetInset((_e, height) => {
+      received = true;
+      setInset(height);
+    });
+    window.api
+      .getConsoleInset()
+      .then((height) => {
+        if (active && !received) setInset(height);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, []);
+
+  useEffect(() => {
     let frame: number | null = null;
     let pendingHeight: number | null = null;
 
@@ -75,16 +95,11 @@ export const ConsoleHeader = () => {
   }, [dragging]);
 
   const onDoubleClick = useCallback(() => {
-    // The console view's own window height equals the current console height.
-    // If it's expanded (taller than minimized), collapse it; otherwise expand.
-    // Allow a 1px tolerance so a collapsed view that is laid out at
-    // consoleHeightMinimized +/- 1 is still treated as collapsed (otherwise the
-    // first double-click is misread as "expanded" and does nothing).
-    const isExpanded = window.innerHeight > config.consoleHeightMinimized + 1;
+    const isExpanded = inset > config.consoleHeightMinimized + 1;
     window.api.setConsoleHeight(
       isExpanded ? config.consoleHeightMinimized : config.consoleHeightMaximized
     );
-  }, []);
+  }, [inset]);
 
   const onPointerDown = useCallback((e: React.PointerEvent) => {
     setDragging(true);
@@ -92,7 +107,10 @@ export const ConsoleHeader = () => {
   }, []);
 
   return (
-    <div css={containerStyle}>
+    <div
+      css={containerStyle}
+      style={{ bottom: inset - config.consoleHeightMinimized }}
+    >
       <div
         ref={consoleRef}
         css={consoleHeaderStyle}

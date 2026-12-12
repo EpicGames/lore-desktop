@@ -3,7 +3,6 @@
 
 import { themeVars } from "@epicgames/eds-react";
 import { subscribeGlobalBatch } from "@renderer/utils/loreEventDispatcher";
-import config from "@shared/config";
 import { useCallback, useLayoutEffect, useState } from "react";
 
 import { ConsoleCommandList } from "../ConsoleCommandList";
@@ -31,7 +30,7 @@ export type EventsLogState = {
 const consoleContentWrapperStyle: CssProps = {
   display: "flex",
   flexDirection: "row",
-  height: `calc(100% - ${config.consoleHeightMinimized}px)`,
+  height: "100%",
   borderTop: `1px solid ${themeVars.color.neutral[400]}`,
 };
 

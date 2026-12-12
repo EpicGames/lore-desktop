@@ -22,6 +22,7 @@ import { PrivacySettingsModalConnected } from "./components/connected/PrivacySet
 import { UefnUnsupportedDialogConnected } from "./components/connected/UefnUnsupportedDialogConnected";
 import { UpdatesModalConnected } from "./components/connected/UpdatesModalConnected";
 import { WorkspaceViewRequestModalConnected } from "./components/connected/WorkspaceViewRequestModalConnected";
+import { ConsoleHeader } from "./components/ConsoleHeader";
 import { GlobalStyles } from "./components/GlobalStyles";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { bootStore } from "./state/bootStore";
@@ -67,6 +68,7 @@ createRoot(rootElement).render(
         <ConsentDialogConnected />
         <PrivacySettingsModalConnected />
         <PerformanceSettingsModalConnected />
+        <ConsoleHeader />
       </main>
     </Router>
   </Provider>

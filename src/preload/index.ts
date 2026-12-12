@@ -161,10 +161,12 @@ export interface Api {
   pickPerformanceSharedStorePath(): Promise<PerformanceSharedStorePickResult>;
 
   setConsoleHeight(height: number): void;
+  notifyConsoleReady(): void;
   onConsoleReplayInProgress(
     cb: (event: IpcRendererEvent, commands: InProgressCommand[]) => void
   ): IpcUnsubscribe;
   onConsoleReset(cb: (event: IpcRendererEvent) => void): IpcUnsubscribe;
+  getConsoleInset(): Promise<number>;
   onConsoleSetInset(
     cb: (event: IpcRendererEvent, height: number) => void
   ): IpcUnsubscribe;
@@ -414,6 +416,7 @@ const api: Api = {
   // Console commands
   setConsoleHeight: (height) =>
     ipcRenderer.send(ipcEvent.CONSOLE_SET_HEIGHT, height),
+  notifyConsoleReady: () => ipcRenderer.send(ipcEvent.CONSOLE_READY),
   onConsoleReplayInProgress: (cb) => {
     ipcRenderer.on(ipcEvent.CONSOLE_REPLAY_IN_PROGRESS, cb);
     return () => {
@@ -426,6 +429,7 @@ const api: Api = {
       ipcRenderer.removeListener(ipcEvent.CONSOLE_RESET, cb);
     };
   },
+  getConsoleInset: () => ipcRenderer.invoke(ipcEvent.CONSOLE_GET_INSET),
   onConsoleSetInset: (cb) => {
     ipcRenderer.on(ipcEvent.CONSOLE_SET_INSET, cb);
     return () => ipcRenderer.removeListener(ipcEvent.CONSOLE_SET_INSET, cb);

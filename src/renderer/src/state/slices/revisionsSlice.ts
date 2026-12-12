@@ -4,6 +4,11 @@
 import { createSlice, original, prepareAutoBatched } from "@reduxjs/toolkit";
 
 import {
+  indexRevisionHashes,
+  internRevisionMetadata,
+  shareParentHashes,
+} from "./revisionCompaction";
+import {
   deleteBranchRevisions,
   ensureBranchRevisions,
   forEachBranchRevisions,
@@ -160,6 +165,7 @@ const revisionsSlice = createSlice({
     loreRevisionHistoryEntries: {
       prepare: prepareAutoBatched<RevisionHistoryEntriesPayload>(),
       reducer(state, action: PayloadAction<RevisionHistoryEntriesPayload>) {
+        const byHash = indexRevisionHashes(action.payload.entries);
         for (const { event, metadata } of action.payload.entries) {
           const { repositoryId, branchKey: branchKeyMeta, branch } = metadata;
           const { revision } = event;
@@ -180,7 +186,10 @@ const revisionsSlice = createSlice({
 
           branchMap[revision] = {
             ...event,
-            metadata,
+            ...(event.parent && {
+              parent: shareParentHashes(event.parent, byHash),
+            }),
+            metadata: internRevisionMetadata(metadata),
           };
         }
       },

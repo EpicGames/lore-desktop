@@ -52,10 +52,12 @@ export enum ipcEvent {
 
   CONSOLE_SET_HEIGHT = "console:set-height",
   CONSOLE_SET_INSET = "console:set-inset",
+  CONSOLE_GET_INSET = "console:get-inset",
   CONSOLE_SET_PROCESS_MONITOR_EXPANDED = "console:set-process-monitor-expanded",
   CONSOLE_GET_PROCESSES_STATE = "console:get-processes-state",
   CONSOLE_REPLAY_IN_PROGRESS = "console:replay-in-progress",
   CONSOLE_RESET = "console:reset",
+  CONSOLE_READY = "console:ready",
 
   SET_PROCESS_MONITOR_EXPANDED = "app:set-process-monitor-expanded",
   UPDATE_PROCESSES_STATE = "app:update-processes-state",
