@@ -26,9 +26,7 @@ import { getErrorMessage } from "@shared/loreErrors";
 import type { Revision } from "@lore-vcs/desktop-plugins-sdk";
 import type { AppDispatch, RootState } from "@renderer/state/store";
 
-// Each walk streams entries into Redux; more than a handful in flight
-// saturates the worker, IPC bridge and dispatch queue on 10k+ branch repos.
-export const HISTORY_WALK_CONCURRENCY = 6;
+export const HISTORY_WALK_CONCURRENCY = 64;
 
 export const HISTORY_WALK_INACTIVITY_TIMEOUT_MS = 30_000;
 export const HISTORY_WALK_PROGRESS_POLL_MS = 1_000;

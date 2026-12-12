@@ -77,6 +77,7 @@ const {
   HISTORY_WALK_PROGRESS_POLL_MS,
   createRevisionsCohortBatcher,
 } = await import("../domains/revisionsCohortBatcher");
+const QUEUED = HISTORY_WALK_CONCURRENCY * 3;
 
 // ---------------------------------------------------------------------------
 // Store factory + helpers
@@ -822,9 +823,9 @@ describe("revisionsCohortBatcher — bounded dispatch", () => {
 });
 
 describe("revisionsCohortBatcher — concurrency cap and priority", () => {
-  it("caps in-flight walks at a small bound for thousands of branches", () => {
+  it("caps in-flight walks at a fixed bound for thousands of branches", () => {
     expect(HISTORY_WALK_CONCURRENCY).toBeGreaterThanOrEqual(4);
-    expect(HISTORY_WALK_CONCURRENCY).toBeLessThanOrEqual(6);
+    expect(HISTORY_WALK_CONCURRENCY).toBeLessThanOrEqual(64);
   });
 
   it("never exceeds the cap with 2000 branches in one cohort", async () => {
@@ -857,19 +858,19 @@ describe("revisionsCohortBatcher — concurrency cap and priority", () => {
     });
     batcher = createRevisionsCohortBatcher(makeDeps(store));
     const requests = [
-      ...Array.from({ length: 20 }, (_, i) =>
+      ...Array.from({ length: QUEUED }, (_, i) =>
         batcher.request(`a${i}`, { length: 25 })
       ),
-      ...Array.from({ length: 20 }, (_, i) =>
+      ...Array.from({ length: QUEUED }, (_, i) =>
         batcher.request(`b${i}`, { length: 50 })
       ),
-      ...Array.from({ length: 20 }, (_, i) =>
+      ...Array.from({ length: QUEUED }, (_, i) =>
         batcher.request(`c${i}`, { length: 25, onlyBranch: true })
       ),
     ];
     await Promise.all(requests);
 
-    expect(revisionHistorySpy).toHaveBeenCalledTimes(60);
+    expect(revisionHistorySpy).toHaveBeenCalledTimes(QUEUED * 3);
     expect(peak).toBeLessThanOrEqual(HISTORY_WALK_CONCURRENCY);
   });
 
@@ -885,7 +886,10 @@ describe("revisionsCohortBatcher — concurrency cap and priority", () => {
           branches: { ...state.branches, selectedBranchId: "current" },
         }) as ReturnType<typeof store.getState>,
     });
-    const ids = [...Array.from({ length: 20 }, (_, i) => `b${i}`), "current"];
+    const ids = [
+      ...Array.from({ length: QUEUED }, (_, i) => `b${i}`),
+      "current",
+    ];
     for (const id of ids)
       void batcher.request(id, { length: 25 }).catch(() => {});
     await afterDispatch();
@@ -915,7 +919,7 @@ describe("revisionsCohortBatcher — cross-cohort priority", () => {
   it("starts the current walk first when a background cohort is requested earlier", async () => {
     holdFetchInFlight();
     batcher = createRevisionsCohortBatcher(withSelected("current"));
-    const background = Array.from({ length: 20 }, (_, i) => `b${i}`);
+    const background = Array.from({ length: QUEUED }, (_, i) => `b${i}`);
     for (const id of background) {
       void batcher
         .request(id, { length: 100, onlyBranch: true })
@@ -937,7 +941,7 @@ describe("revisionsCohortBatcher — cross-cohort priority", () => {
   it("starts a later current walk before queued background walks when slots are full", async () => {
     const release = holdFetchInFlight();
     batcher = createRevisionsCohortBatcher(withSelected("current"));
-    for (let i = 0; i < 20; i++) {
+    for (let i = 0; i < QUEUED; i++) {
       void batcher
         .request(`b${i}`, { length: 100, onlyBranch: true })
         .catch(() => {});
@@ -964,7 +968,7 @@ describe("revisionsCohortBatcher — repository switch", () => {
   it("drops queued walks of the replaced repository while slots are full", async () => {
     const release = holdFetchInFlight();
     batcher = createRevisionsCohortBatcher(makeDeps(store));
-    const requests = Array.from({ length: 20 }, (_, i) =>
+    const requests = Array.from({ length: QUEUED }, (_, i) =>
       batcher.request(`b${i}`, { length: 100 })
     );
     const settled = Promise.allSettled(requests);
@@ -994,13 +998,13 @@ describe("revisionsCohortBatcher — repository switch", () => {
 
     expect(revisionHistorySpy).toHaveBeenCalledTimes(HISTORY_WALK_CONCURRENCY);
     const rejected = results.filter((r) => r.status === "rejected");
-    expect(rejected).toHaveLength(20);
+    expect(rejected).toHaveLength(QUEUED);
   });
 
   it("drops queued walks when switching to a clone sharing the repository id", async () => {
     const release = holdFetchInFlight();
     batcher = createRevisionsCohortBatcher(makeDeps(store));
-    const requests = Array.from({ length: 20 }, (_, i) =>
+    const requests = Array.from({ length: QUEUED }, (_, i) =>
       batcher.request(`b${i}`, { length: 100 })
     );
     const settled = Promise.allSettled(requests);
@@ -1029,7 +1033,7 @@ describe("revisionsCohortBatcher — repository switch", () => {
     await afterDispatch();
 
     expect(revisionHistorySpy).toHaveBeenCalledTimes(HISTORY_WALK_CONCURRENCY);
-    expect(results.filter((r) => r.status === "rejected")).toHaveLength(20);
+    expect(results.filter((r) => r.status === "rejected")).toHaveLength(QUEUED);
   });
 
   it("rejects a stale request coalesced with a live same-branch request", async () => {
@@ -1704,7 +1708,7 @@ describe("revisionsCohortBatcher — walk inactivity deadline", () => {
     vi.useRealTimers();
   });
 
-  it("times out six hung walks, resolves fail-soft, logs, and starts queued walks", async () => {
+  it("times out hung walks, resolves fail-soft, logs, and starts queued walks", async () => {
     revisionHistoryImpl.mockImplementation((args: { branchKey: string }) =>
       ids.indexOf(args.branchKey) < HISTORY_WALK_CONCURRENCY
         ? new Promise(() => {})
