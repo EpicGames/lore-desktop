@@ -182,7 +182,7 @@ export function initFsIPC(
         repositoryPath,
         filePath
       );
-      await downloadAsset(fullPath);
+      await downloadAsset(fullPath, repositoryPath);
     }
   );
 

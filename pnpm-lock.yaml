@@ -10,6 +10,11 @@ overrides:
   esbuild@^0.25: ^0.28.1
   prismjs: '>=1.30.0'
 
+patchedDependencies:
+  yazl@3.3.1:
+    hash: 1f4afe4640c3ebb8da35b3bfec569d13bd5d5a76f0df089c6c081b4fc63f3063
+    path: patches/yazl@3.3.1.patch
+
 importers:
 
   .:
@@ -46,7 +51,7 @@ importers:
         version: 3.4.0
       yazl:
         specifier: ^3.3.1
-        version: 3.3.1
+        version: 3.3.1(patch_hash=1f4afe4640c3ebb8da35b3bfec569d13bd5d5a76f0df089c6c081b4fc63f3063)
     devDependencies:
       '@electron-toolkit/eslint-config-prettier':
         specifier: ^3.0.0
@@ -408,7 +413,7 @@ importers:
         version: 7.8.5
       yazl:
         specifier: ^3.3.1
-        version: 3.3.1
+        version: 3.3.1(patch_hash=1f4afe4640c3ebb8da35b3bfec569d13bd5d5a76f0df089c6c081b4fc63f3063)
     devDependencies:
       '@lore-vcs/sdk':
         specifier: 0.15.0
@@ -12829,7 +12834,7 @@ snapshots:
     dependencies:
       pend: 1.2.0
 
-  yazl@3.3.1:
+  yazl@3.3.1(patch_hash=1f4afe4640c3ebb8da35b3bfec569d13bd5d5a76f0df089c6c081b4fc63f3063):
     dependencies:
       buffer-crc32: 1.0.0
 

@@ -1,0 +1,21 @@
+diff --git a/index.js b/index.js
+index 6fddbbfb19d274b1e26de7efd0c01ece5513fcbc..0f57a2fd974fbc613b18fb6dc3f977980d935b2e 100644
+--- a/index.js
++++ b/index.js
+@@ -218,10 +218,14 @@ function pumpEntries(self) {
+   // pump entries
+   var entry = getFirstNotDoneEntry();
+   function getFirstNotDoneEntry() {
+-    for (var i = 0; i < self.entries.length; i++) {
++    for (var i = self.firstNotDoneIndex || 0; i < self.entries.length; i++) {
+       var entry = self.entries[i];
+-      if (entry.state < Entry.FILE_DATA_DONE) return entry;
++      if (entry.state < Entry.FILE_DATA_DONE) {
++        self.firstNotDoneIndex = i;
++        return entry;
++      }
+     }
++    self.firstNotDoneIndex = self.entries.length;
+     return null;
+   }
+   if (entry != null) {
