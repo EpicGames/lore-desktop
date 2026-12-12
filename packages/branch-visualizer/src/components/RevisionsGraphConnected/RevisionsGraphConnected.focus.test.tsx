@@ -644,6 +644,7 @@ describe("RevisionsGraphConnected focus request", () => {
     });
 
     it("a real commit on the current branch still refits after a focus", () => {
+      vi.useFakeTimers();
       const { store, load, resolveUser } = personalCurrent();
       const fit = vi.fn();
       renderGraph({ store, fitNodesInViewport: fit });
