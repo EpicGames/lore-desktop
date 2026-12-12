@@ -89,7 +89,7 @@ function harness(
 describe("open", () => {
   it("accepts a valid key and mints a UUID that is not the key", () => {
     const { registry, records, openOp, idOf } = harness();
-    const key = openOp({ key: "Ab3_-xYz0123456789abcd" });
+    const key = openOp({ key: "Valid_key-1" });
     expect(registry.openCount()).toBe(1);
     const id = idOf(key);
     expect(id).toMatch(UUID);
