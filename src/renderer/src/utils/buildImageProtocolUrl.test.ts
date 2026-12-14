@@ -99,4 +99,15 @@ describe("buildImageProtocolUrl", () => {
 
     expect(url).not.toContain("byteLength=");
   });
+  // btoa throws InvalidCharacterError on non-Latin-1 input.
+  it("encodes a non-ASCII (Korean) path as UTF-8 base64url", () => {
+    const url = buildImageProtocolUrl("/repo", "/Lore_현재_구성도.png");
+    const encoded = url.replace("lore-file://image/", "");
+    expect(encoded).toMatch(/^[A-Za-z0-9_-]+$/);
+    const decoded = Buffer.from(
+      encoded.replace(/-/g, "+").replace(/_/g, "/"),
+      "base64"
+    ).toString("utf8");
+    expect(decoded).toBe("/Lore_현재_구성도.png");
+  });
 });

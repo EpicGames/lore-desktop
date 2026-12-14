@@ -138,7 +138,8 @@ export function initProtocolHandlers(getRepositoryPath: () => string) {
 
       // Decode base64url to get the relative file path
       const base64 = encodedPath.replace(/-/g, "+").replace(/_/g, "/");
-      const relativePath = atob(base64);
+      // The path is UTF-8 bytes (see buildImageProtocolUrl.ts); ASCII decodes unchanged.
+      const relativePath = Buffer.from(base64, "base64").toString("utf8");
 
       const repositoryPath = getRepositoryPath();
       if (!repositoryPath) {
