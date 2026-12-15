@@ -4,21 +4,24 @@
 import i18n from "i18next";
 import { initReactI18next } from "react-i18next";
 
-import { en, zhCN } from "../translations";
+import { en, ja, ko, zhCN } from "../translations";
 
-export const SUPPORTED_LANGUAGES = ["en", "zh-CN"] as const;
+export const SUPPORTED_LANGUAGES = ["en", "zh-CN", "ja", "ko"] as const;
 
 export type SupportedLanguage = (typeof SUPPORTED_LANGUAGES)[number];
 
 // Only Simplified Chinese is translated, so every zh variant (zh-TW included)
-// resolves to it, as do older Windows tags like zh-Hans-CN. Anything else falls
-// back to English, which is also i18next's fallback language.
+// resolves to it, as do older Windows tags like zh-Hans-CN. Japanese and Korean
+// have a single script each, so their base tag is the resource key. Anything
+// else falls back to English, which is also i18next's fallback language.
 export const detectLanguage = (
   locales: readonly string[] | undefined
 ): SupportedLanguage => {
   for (const locale of locales ?? []) {
     const tag = locale.toLowerCase();
     if (tag.startsWith("zh")) return "zh-CN";
+    if (tag.startsWith("ja")) return "ja";
+    if (tag.startsWith("ko")) return "ko";
     if (tag.startsWith("en")) return "en";
   }
   return "en";
@@ -44,6 +47,8 @@ void i18nInstance.use(initReactI18next).init({
   resources: {
     en: { translation: en },
     "zh-CN": { translation: zhCN },
+    ja: { translation: ja },
+    ko: { translation: ko },
   },
   debug: false,
   keySeparator: false,

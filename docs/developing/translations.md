@@ -1,6 +1,6 @@
 # Translations
 
-Lore Desktop ships in English and Simplified Chinese. The app follows the operating system's UI language: a Chinese Windows or macOS starts in Chinese, everything else starts in English. There is no language setting to switch at runtime, so changing the OS UI language (and restarting the app) is how you get the other language.
+Lore Desktop ships in English, Simplified Chinese, Japanese, and Korean. The app follows the operating system's UI language: a Chinese, Japanese, or Korean OS starts in that language, everything else starts in English. There is no language setting to switch at runtime, so changing the OS UI language (and restarting the app) is how you get another language.
 
 ## Where the strings live
 
@@ -19,8 +19,8 @@ Plugins get the language pushed into them: the renderer publishes its resolved l
 ## Adding a language
 
 1. Copy `src/renderer/src/translations/en/common.json` to `<locale>/common.json` and translate the values, leaving keys, placeholders and HTML tags alone.
-2. Add the locale to `SUPPORTED_LANGUAGES` and `resources` in `src/renderer/src/utils/i18n.ts`, and extend `detectLanguage` if the OS reports the language under a different tag than the resource key (Chinese, for example, arrives as `zh-CN`, `zh-TW` or `zh-Hans-CN` and all resolve to `zh-CN`).
-3. Add the same locale to `uiStrings.ts` if the language is not English; that table is typed, so the compiler lists every string a new language owes.
+2. Add the locale to `SUPPORTED_LANGUAGES` and `resources` in `src/renderer/src/utils/i18n.ts`, and extend `detectLanguage` if the OS reports the language under a different tag than the resource key (Chinese, for example, arrives as `zh-CN`, `zh-TW` or `zh-Hans-CN` and all resolve to `zh-CN`; Japanese and Korean arrive as `ja-JP` and `ko-KR` and resolve to their base tags).
+3. Add the same locale to `uiStrings.ts` if the language is not English; that table is typed, so the compiler lists every string a new language owes. `uiLanguageFromLocale` maps the OS locale onto it.
 4. Repeat for the plugin resource sets above.
 
-`src/renderer/src/translations/__tests__/zhCnTranslations.test.ts` checks that the Chinese file has the same keys, no empty values, and identical placeholders and HTML tags as the English one. Point it at a new locale, or copy its shape, so a missing key fails a test instead of silently rendering English.
+`src/renderer/src/translations/__tests__/localesTranslations.test.ts` runs every shipped locale against the English file and checks that the key list matches, no value is empty, and placeholders and HTML tags survive. Add the new locale to its `locales` table, so a missing key fails a test instead of silently rendering English.

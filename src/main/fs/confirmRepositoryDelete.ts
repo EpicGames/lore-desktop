@@ -8,6 +8,8 @@ import { uiLanguage, uiStrings, type UiLanguage } from "../uiStrings";
 const trashName = (language: UiLanguage): string => {
   const isWindows = process.platform === "win32";
   if (language === "zh") return isWindows ? "回收站" : "废纸篓";
+  if (language === "ja") return "ゴミ箱";
+  if (language === "ko") return "휴지통";
   return isWindows ? "Recycle Bin" : "Trash";
 };
 

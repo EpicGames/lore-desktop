@@ -13,9 +13,13 @@ describe("detectLanguage", () => {
     // than dropping the whole UI back to English.
     [["zh-TW"], "zh-CN"],
     [["en-US"], "en"],
+    [["ja-JP"], "ja"],
+    [["ko-KR"], "ko"],
+    [["ja"], "ja"],
     // The OS list is in preference order: the first supported tag wins.
     [["en-US", "zh-CN"], "en"],
     [["fr-FR", "zh-CN"], "zh-CN"],
+    [["fr-FR", "ko-KR"], "ko"],
     [[], "en"],
     [undefined, "en"],
   ])("maps %j to %s", (locales, expected) => {
@@ -33,5 +37,10 @@ describe("i18n instance", () => {
   it("resolves Simplified Chinese keys", () => {
     expect(i18n.t("branches", { lng: "zh-CN" })).toBe("分支");
     expect(i18n.t("branches", { lng: "zh" })).toBe("分支");
+  });
+
+  it("resolves Japanese and Korean keys", () => {
+    expect(i18n.t("branches", { lng: "ja" })).toBe("ブランチ");
+    expect(i18n.t("branches", { lng: "ko" })).toBe("브랜치");
   });
 });

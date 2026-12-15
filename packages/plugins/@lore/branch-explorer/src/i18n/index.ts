@@ -10,6 +10,8 @@ import i18n, { type i18n as I18n } from "i18next";
 import { initReactI18next, useTranslation } from "react-i18next";
 
 import en from "./en.json";
+import ja from "./ja.json";
+import ko from "./ko.json";
 import zh from "./zh.json";
 
 const i18nInstance: I18n = i18n.createInstance();
@@ -17,7 +19,12 @@ const i18nInstance: I18n = i18n.createInstance();
 void i18nInstance.use(initReactI18next).init({
   lng: "en",
   fallbackLng: "en",
-  resources: { en: { translation: en }, "zh-CN": { translation: zh } },
+  resources: {
+    en: { translation: en },
+    "zh-CN": { translation: zh },
+    ja: { translation: ja },
+    ko: { translation: ko },
+  },
   debug: false,
   // Keys are literal dotted strings ("page.title"), not nested lookup paths.
   keySeparator: false,
