@@ -14,5 +14,6 @@ import pl from "./pl/common.json";
 import ptBR from "./pt-BR/common.json";
 import ru from "./ru/common.json";
 import tr from "./tr/common.json";
+import zhCN from "./zh-CN/common.json";
 
-export { ar, de, en, es, esMx, fr, it, ja, ko, pl, ptBR, ru, tr };
+export { ar, de, en, es, esMx, fr, it, ja, ko, pl, ptBR, ru, tr, zhCN };

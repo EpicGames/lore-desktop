@@ -115,6 +115,7 @@ import {
   takeTokenFromEnvironment,
 } from "./runtimeToken";
 import { setupShutDown } from "./shutdown";
+import { setUiLanguage, uiLanguageFromLocale, uiStrings } from "./uiStrings";
 import { callAsync } from "./utils/callAsync";
 import { childProcessEnv } from "./utils/childProcessEnv";
 import { displayPath } from "./utils/displayPath";
@@ -430,15 +431,15 @@ const debouncedStoreSettings = debounce(
 );
 
 async function askToAddRepository(shownPath: string): Promise<boolean> {
+  const strings = uiStrings().addRepository;
   const { response } = await dialog.showMessageBox(mainWindow, {
     type: "question",
-    buttons: ["Add Repository", "Cancel"],
+    buttons: [strings.add, strings.cancel],
     defaultId: 0,
     cancelId: 1,
-    title: "Add Repository",
-    message: `Add ${shownPath} to Lore Desktop's known repositories?`,
-    detail:
-      "Lore Desktop only opens or deletes folders it knows are repositories. Add this one only if you recognise it.",
+    title: strings.title,
+    message: strings.message(shownPath),
+    detail: strings.detail,
   });
   return response === 0;
 }
@@ -504,10 +505,11 @@ function rebuildMenuWithRecentProjects() {
       // Without a defaultPath, Electron 43+ opens in Downloads rather than
       // the folder the OS last showed, so start next to the latest project.
       const latestProject = projects[0]?.path;
+      const openFolderStrings = uiStrings().openFolder;
       const result = await dialog.showOpenDialog(window, {
-        title: "Open Folder",
+        title: openFolderStrings.title,
         properties: ["openDirectory"],
-        buttonLabel: "Open Folder",
+        buttonLabel: openFolderStrings.button,
         ...(latestProject ? { defaultPath: path.dirname(latestProject) } : {}),
       });
       if (!result.canceled && result.filePaths.length > 0) {
@@ -632,6 +634,10 @@ app
   .then(async () => {
     log.info("App ready.");
 
+    // app.getLocale() is only available once ready, so the menu and dialog
+    // wording picks up the OS language here rather than at import time.
+    setUiLanguage(uiLanguageFromLocale(app.getLocale()));
+
     const observability = startObservability({
       logsDir: app.getPath("logs"),
       log,
@@ -713,15 +719,15 @@ app
       (commandId) => trackCommandEnd(commandId),
       (commandId, events) => recordCommandEvents(commandId, events),
       async (target) => {
+        const strings = uiStrings().confirmRepositoryLocation;
         const { response } = await dialog.showMessageBox(mainWindow, {
           type: "question",
-          buttons: ["Continue", "Cancel"],
+          buttons: [strings.continue, strings.cancel],
           defaultId: 1,
           cancelId: 1,
-          title: "Confirm Repository Location",
-          message: `Put the repository in ${displayPath(target)}?`,
-          detail:
-            "This location was not chosen with Browse. Continue only if you entered it yourself.",
+          title: strings.title,
+          message: strings.message(displayPath(target)),
+          detail: strings.detail,
         });
         return response === 0;
       },

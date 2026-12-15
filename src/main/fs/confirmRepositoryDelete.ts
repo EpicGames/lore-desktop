@@ -3,15 +3,20 @@
 
 import { dialog, type BrowserWindow } from "electron";
 
-const TRASH_NAME = process.platform === "win32" ? "Recycle Bin" : "Trash";
+import { uiLanguage, uiStrings, type UiLanguage } from "../uiStrings";
+
+const trashName = (language: UiLanguage): string => {
+  const isWindows = process.platform === "win32";
+  if (language === "zh") return isWindows ? "回收站" : "废纸篓";
+  return isWindows ? "Recycle Bin" : "Trash";
+};
 
 export function uncommittedChangesWarning(count: number | null): string {
-  if (count === null) {
-    return "Lore Desktop could not check this repository for uncommitted changes.";
-  }
-  if (count === 0) return "There are no uncommitted changes.";
-  const noun = count === 1 ? "change" : "changes";
-  return `It has ${count} uncommitted ${noun}, which go to the ${TRASH_NAME} with it.`;
+  const strings = uiStrings().deleteRepository;
+  const trash = trashName(uiLanguage());
+  if (count === null) return strings.uncheckable;
+  if (count === 0) return strings.noChanges;
+  return strings.uncommitted(count, trash);
 }
 
 // Main's own confirmation, so a renderer cannot delete by calling the IPC
@@ -21,13 +26,15 @@ export async function confirmRepositoryDelete(
   shownPath: string,
   uncommittedChanges: number | null
 ): Promise<boolean> {
+  const strings = uiStrings().deleteRepository;
+  const trash = trashName(uiLanguage());
   const { response } = await dialog.showMessageBox(parent, {
     type: "warning",
-    buttons: [`Move to ${TRASH_NAME}`, "Cancel"],
+    buttons: [strings.moveToTrash(trash), strings.cancel],
     defaultId: 1,
     cancelId: 1,
-    title: "Delete Repository",
-    message: `Move ${shownPath} to the ${TRASH_NAME}?`,
+    title: strings.title,
+    message: strings.message(shownPath, trash),
     detail: uncommittedChangesWarning(uncommittedChanges),
   });
   return response === 0;

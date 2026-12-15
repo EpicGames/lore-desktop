@@ -22,6 +22,7 @@ import {
   validateRoot,
   verifyFilesAhead,
 } from "./exportFileChecks";
+import { uiStrings } from "../uiStrings";
 import { assertNotMetadataPath } from "../utils/repositoryMetadataPath";
 import { realpathWithVfsFallback } from "../utils/resolveInsideDirectory";
 
@@ -32,7 +33,7 @@ export const downloadAsset = async (
   const repositoryReal = await realpathWithVfsFallback(repositoryRoot);
 
   const { canceled, filePaths } = await dialog.showOpenDialog({
-    title: "Select destination folder",
+    title: uiStrings().downloadDestination.title,
     properties: ["openDirectory", "createDirectory"],
   });
 

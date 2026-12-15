@@ -1,0 +1,20 @@
+{
+  "error.title": "错误",
+  "error.reload": "重新加载",
+  "loading.fetchingBranches": "正在获取分支…",
+  "loading.branchesProgress": "正在加载分支 {{current}} / {{total}}",
+  "loading.branchesUpdating": "正在更新分支 {{current}} / {{total}}",
+  "loading.parentsResolving": "正在解析历史… {{done}}/{{total}}",
+  "loading.ariaLabel": "加载中",
+  "graph.noRevisions": "还没有修订。检入你的改动以创建第一个修订。",
+  "graph.unknownBranch": "未知分支",
+  "graph.unknownUser": "未知用户",
+  "zoomControls.zoomIn": "放大",
+  "zoomControls.zoomInDisabled": "已达最大缩放",
+  "zoomControls.zoomOut": "缩小",
+  "zoomControls.zoomOutDisabled": "已达最小缩放",
+  "zoomControls.graphFitsInView": "整个图已经完整显示在视图中",
+  "zoomControls.focusRevision": "聚焦到该修订",
+  "archive.displayName": "已归档_{{name}}",
+  "dateAxis.weekOf": "{{date}} 当周"
+}

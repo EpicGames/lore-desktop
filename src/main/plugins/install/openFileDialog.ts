@@ -7,6 +7,7 @@ import { BrowserWindow, dialog } from "electron";
 import log from "electron-log";
 
 import { pickedPaths } from "./pickedPaths";
+import { uiStrings } from "../../uiStrings";
 
 import type {
   OpenFileFilter,
@@ -30,7 +31,7 @@ export async function handleOpenFile(
   const { defaultPath, filters } = sanitizeOptions(options);
 
   const result = await dialog.showOpenDialog(window, {
-    title: "Open File",
+    title: uiStrings().openFile.title,
     properties: ["openFile"],
     ...(filters ? { filters } : {}),
     // Skip a stale (deleted) last-used path so the picker falls back cleanly.

@@ -5,6 +5,7 @@ import config from "@shared/config";
 import { app, Menu, shell } from "electron";
 
 import { showAboutWindow } from "./aboutWindow";
+import { uiStrings } from "./uiStrings";
 
 import type { RecentProject } from "./database/database";
 import type { MenuItemConstructorOptions } from "electron";
@@ -45,9 +46,11 @@ export function buildApplicationMenu(
   recentProjects?: RecentProject[],
   callbacks?: MenuCallbacks
 ): void {
+  const strings = uiStrings();
+
   const macAppMenu: MenuItem[] = [
     {
-      label: "About Lore Desktop",
+      label: strings.menu.aboutApp,
       click: () => showAboutWindow(),
     },
     separator,
@@ -79,7 +82,7 @@ export function buildApplicationMenu(
           ),
           separator,
           {
-            label: "Clear Recent Projects",
+            label: strings.menu.clearRecent,
             click: () => callbacks.onClearRecent(),
           },
         ]
@@ -89,14 +92,14 @@ export function buildApplicationMenu(
     ...(callbacks
       ? [
           {
-            label: "Open...",
+            label: strings.menu.open,
             accelerator: "CmdOrCtrl+O",
             click: () => callbacks.onOpen(),
           },
         ]
       : []),
     ...(recentSubmenu.length
-      ? [{ label: "Open Recent", submenu: recentSubmenu }, separator]
+      ? [{ label: strings.menu.openRecent, submenu: recentSubmenu }, separator]
       : []),
     isMac ? { role: "close" } : { role: "quit" },
   ];
@@ -105,12 +108,12 @@ export function buildApplicationMenu(
     ...(isMac ? [{ label: "Lore Desktop", submenu: macAppMenu }] : []),
 
     {
-      label: "File",
+      label: strings.menu.file,
       submenu: fileSubmenu,
     },
 
     {
-      label: "Edit",
+      label: strings.menu.edit,
       submenu: [
         { role: "undo" },
         { role: "redo" },
@@ -123,7 +126,7 @@ export function buildApplicationMenu(
     },
 
     {
-      label: "View",
+      label: strings.menu.view,
       submenu: [
         ...(isDev ? devViewItems : []),
         { role: "resetZoom" },
@@ -135,7 +138,7 @@ export function buildApplicationMenu(
     },
 
     {
-      label: "Window",
+      label: strings.menu.window,
       submenu: [
         { role: "minimize" },
         { role: "zoom" },
@@ -146,15 +149,15 @@ export function buildApplicationMenu(
     },
 
     {
-      label: "Help",
+      label: strings.menu.help,
       submenu: [
         {
-          label: "Join us on Discord",
+          label: strings.menu.discord,
           click: () => void shell.openExternal(config.urls.discord),
         },
         separator,
         {
-          label: "Privacy Policy",
+          label: strings.menu.privacyPolicy,
           click: () => void shell.openExternal(config.urls.privacyPolicy),
         },
       ],
