@@ -12,7 +12,13 @@ export const buildImageProtocolUrl = (
 ) => {
   // filePath is relative like "/src/image.png", combine with repo path
   const relativePath = filePath.startsWith("/") ? filePath : `/${filePath}`;
-  const encoded = btoa(relativePath)
+  // btoa only takes Latin-1; a non-ASCII name (e.g. Korean) threw and
+  // crashed the whole render. Encode the path's UTF-8 bytes instead; the main
+  // process decodes them as UTF-8 (protocol.ts).
+  const utf8 = new TextEncoder().encode(relativePath);
+  let binary = "";
+  for (const byte of utf8) binary += String.fromCharCode(byte);
+  const encoded = btoa(binary)
     .replace(/\+/g, "-")
     .replace(/\//g, "_")
     .replace(/=+$/, "");
