@@ -8,6 +8,7 @@ import { BrowserWindow, dialog } from "electron";
 import log from "electron-log";
 
 import { MAX_VIEW_FILE_BYTES, MAX_VIEW_RULES } from "../lore/viewFile";
+import { uiStrings } from "../uiStrings";
 
 import type { OpenViewFileResult } from "@shared/fs";
 
@@ -23,12 +24,13 @@ export async function handleOpenViewFile(
     return { canceled: true, content: null };
   }
 
+  const strings = uiStrings().openViewFile;
   const result = await dialog.showOpenDialog(window, {
-    title: "Load a View File",
+    title: strings.title,
     properties: ["openFile"],
     filters: [
-      { name: "View files", extensions: ["view", "txt"] },
-      { name: "All files", extensions: ["*"] },
+      { name: strings.viewFiles, extensions: ["view", "txt"] },
+      { name: strings.allFiles, extensions: ["*"] },
     ],
   });
 

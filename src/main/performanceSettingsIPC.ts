@@ -15,6 +15,7 @@ import { BrowserWindow, dialog } from "electron";
 import log from "electron-log";
 
 import { loadAppSettings, saveAppSettings } from "./database/database";
+import { uiStrings } from "./uiStrings";
 
 import type { LoreEvent } from "@lore-vcs/sdk/types/events";
 import type {
@@ -71,25 +72,18 @@ interface PerformanceSettingsDeps {
 const CONFIRM_DECLINE_COOLDOWN_MS = 30_000;
 
 function describePerformanceChange(update: PerformanceSettingsUpdate): string {
+  const strings = uiStrings().performanceSettings;
   const parts: string[] = [];
   if (update.useBackgroundService !== undefined) {
-    parts.push(
-      update.useBackgroundService
-        ? "enable and start the Lore background service"
-        : "disable and stop the Lore background service"
-    );
+    parts.push(strings.changeService(update.useBackgroundService));
   }
   if (update.useSharedStore !== undefined) {
-    parts.push(
-      update.useSharedStore
-        ? "use a shared store for new clones"
-        : "stop using a shared store for new clones"
-    );
+    parts.push(strings.changeSharedStore(update.useSharedStore));
   }
   if (update.clearSharedStorePath) {
-    parts.push("reset the shared store folder to the system default");
+    parts.push(strings.resetSharedStore);
   }
-  return parts.join(", and ");
+  return parts.join(strings.join);
 }
 
 interface ClonePerformanceOverrides {
@@ -238,14 +232,15 @@ export function createPerformanceSettingsController(
   ): Promise<boolean> => {
     if (now() - confirmDeclinedAt < CONFIRM_DECLINE_COOLDOWN_MS) return false;
     try {
+      const strings = uiStrings().performanceSettings;
       const { response } = await showMessageBox(window, {
         type: "question",
-        buttons: ["Apply change", "Cancel"],
+        buttons: [strings.apply, strings.cancel],
         defaultId: 1,
         cancelId: 1,
-        title: "Lore Desktop",
-        message: "Update Lore performance settings?",
-        detail: `Lore Desktop will ${describePerformanceChange(update)}.`,
+        title: strings.title,
+        message: strings.message,
+        detail: strings.detail(describePerformanceChange(update)),
       });
       const approved = response === 0;
       if (!approved) confirmDeclinedAt = now();
@@ -569,8 +564,8 @@ export function createPerformanceSettingsController(
     try {
       const current = loadSettings().performanceSharedStorePath;
       const picked = await showOpenDialog(window, {
-        title: "Choose Shared Store Folder",
-        buttonLabel: "Choose",
+        title: uiStrings().chooseSharedStoreFolder.title,
+        buttonLabel: uiStrings().chooseSharedStoreFolder.button,
         properties: ["openDirectory", "createDirectory"],
         ...(typeof current === "string" && current && pathExists(current)
           ? { defaultPath: current }

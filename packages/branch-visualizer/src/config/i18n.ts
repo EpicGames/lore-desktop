@@ -18,6 +18,7 @@ import {
   ptBR,
   ru,
   tr,
+  zhCN,
 } from "../translations";
 
 const i18nInstance: I18n = i18n.createInstance();
@@ -42,6 +43,7 @@ void i18nInstance.use(initReactI18next).init({
     "pt-BR": { translation: ptBR },
     ru: { translation: ru },
     tr: { translation: tr },
+    "zh-CN": { translation: zhCN },
   },
   debug: false,
   keySeparator: false,

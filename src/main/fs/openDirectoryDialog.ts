@@ -6,33 +6,21 @@ import { existsSync } from "fs";
 import { dialog } from "electron";
 import log from "electron-log";
 
+import { uiStrings } from "../uiStrings";
 import { recordDialogPick } from "./repositoryRegistry";
 
-import type { DirectoryPickPurpose, OpenDirectoryResult } from "@shared/fs";
+import type { OpenDirectoryResult } from "@shared/fs";
 import type { BrowserWindow } from "electron";
 
 // Main's wording, not the renderer's: the user sees what the pick is for, and
 // the pick grants only that (recordDialogPick).
-const DIALOG_TEXT: Record<
-  DirectoryPickPurpose,
-  { title: string; buttonLabel: string }
-> = {
-  "existing-repository": {
-    title: "Add an Existing Repository",
-    buttonLabel: "Add Repository",
-  },
-  "new-repository-location": {
-    title: "Choose Where to Create the Repository",
-    buttonLabel: "Choose",
-  },
-};
-const GENERIC_TEXT = { title: "Open Folder", buttonLabel: "Open Folder" };
-
 function dialogText(purpose: unknown) {
-  return purpose === "existing-repository" ||
-    purpose === "new-repository-location"
-    ? DIALOG_TEXT[purpose]
-    : GENERIC_TEXT;
+  const strings = uiStrings();
+  if (purpose === "existing-repository") return strings.pickRepository;
+  if (purpose === "new-repository-location") {
+    return strings.pickNewRepositoryLocation;
+  }
+  return strings.openFolder;
 }
 
 // OPEN_DIRECTORY.
@@ -46,8 +34,10 @@ export async function openDirectoryForPurpose(
     return { canceled: true, path: null };
   }
 
+  const text = dialogText(purpose);
   const result = await dialog.showOpenDialog(window, {
-    ...dialogText(purpose),
+    title: text.title,
+    buttonLabel: text.button,
     properties: ["openDirectory"],
     // Skip a stale (deleted) last-used path so the picker falls back cleanly.
     ...(typeof defaultPath === "string" &&

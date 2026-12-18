@@ -3,6 +3,7 @@
 
 import { BrowserWindow, dialog } from "electron";
 
+import { uiStrings } from "../../uiStrings";
 import { displayPath } from "../../utils/displayPath";
 
 import type { InstallApprovalRequest } from "./installPluginFromZip";
@@ -13,22 +14,25 @@ export function describeInstall(request: InstallApprovalRequest): {
   confirm: string;
 } {
   // Escaped: the id, version and file name all come from the zip.
+  const strings = uiStrings().installPlugin;
   const id = displayPath(request.pluginId);
   const version = displayPath(request.version);
   const zipName = displayPath(request.zipName);
-  const runsCode =
-    "Plugins run code inside Lore Desktop with access to your repositories. Continue only if you trust where this plugin came from.";
   if (request.existingVersion !== undefined) {
     return {
-      message: `Replace ${id} ${displayPath(request.existingVersion)} with version ${version}?`,
-      detail: `From ${zipName}. ${runsCode}`,
-      confirm: "Replace",
+      message: strings.replaceMessage(
+        id,
+        displayPath(request.existingVersion),
+        version
+      ),
+      detail: strings.from(zipName, strings.runsCode),
+      confirm: strings.replace,
     };
   }
   return {
-    message: `Install ${id} ${version}?`,
-    detail: `From ${zipName}. ${runsCode}`,
-    confirm: "Install",
+    message: strings.installMessage(id, version),
+    detail: strings.from(zipName, strings.runsCode),
+    confirm: strings.install,
   };
 }
 
@@ -37,13 +41,14 @@ export async function confirmPluginInstall(
   sender: Electron.WebContents | undefined,
   request: InstallApprovalRequest
 ): Promise<boolean> {
+  const strings = uiStrings().installPlugin;
   const { message, detail, confirm } = describeInstall(request);
   const options: Electron.MessageBoxOptions = {
     type: "warning",
-    buttons: [confirm, "Cancel"],
+    buttons: [confirm, strings.cancel],
     defaultId: 1,
     cancelId: 1,
-    title: "Install Plugin",
+    title: strings.title,
     message,
     detail,
   };

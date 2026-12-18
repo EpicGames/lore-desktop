@@ -3,6 +3,8 @@
 
 import { BrowserWindow, dialog } from "electron";
 
+import { uiStrings } from "../uiStrings";
+
 type ShowMessageBox = (
   opts: Electron.MessageBoxOptions
 ) => Promise<{ response: number }>;
@@ -11,15 +13,17 @@ type ShowMessageBox = (
 const DECLINE_COOLDOWN_MS = 30_000;
 
 // "Don't share" is the default and the cancel answer: Enter or Escape must not grant.
-const GRANT_DIALOG: Electron.MessageBoxOptions = {
-  type: "question",
-  buttons: ["Share diagnostics", "Don't share"],
-  defaultId: 1,
-  cancelId: 1,
-  title: "Lore Desktop",
-  message: "Share diagnostics with Epic?",
-  detail:
-    "Lore Desktop will send timings of Lore commands, with no file names, paths, branch names or commit messages.",
+const grantDialog = (): Electron.MessageBoxOptions => {
+  const strings = uiStrings().shareDiagnostics;
+  return {
+    type: "question",
+    buttons: [strings.share, strings.dontShare],
+    defaultId: 1,
+    cancelId: 1,
+    title: strings.title,
+    message: strings.message,
+    detail: strings.detail,
+  };
 };
 
 export const defaultShowMessageBox: ShowMessageBox = (opts) => {
@@ -42,7 +46,7 @@ export function createGrantConfirmer(deps: {
   async function ask(): Promise<boolean> {
     let granted = false;
     try {
-      const { response } = await deps.showMessageBox({ ...GRANT_DIALOG });
+      const { response } = await deps.showMessageBox(grantDialog());
       granted = response === 0;
     } catch {
       granted = false;

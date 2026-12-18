@@ -15,6 +15,7 @@ Lore Desktop is a desktop client for Lore version control. These docs cover usin
 ## Contributing to the app
 
 - [Build and run the app from source](developing/build-and-run-from-source.md) — install dependencies, run the app, run the checks, and build an installer.
+- [Translations](developing/translations.md) — where the UI strings live, how the app picks a language, and how to add one.
 - [Contributing](https://github.com/EpicGames/lore-desktop/blob/main/CONTRIBUTING.md) — how changes are proposed, reviewed, and accepted.
 
 ## Reference

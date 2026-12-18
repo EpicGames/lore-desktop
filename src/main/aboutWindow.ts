@@ -8,6 +8,7 @@ import config from "@shared/config";
 import { app, BrowserWindow, nativeTheme } from "electron";
 
 import { setWindowKind } from "./observability/windowKinds";
+import { uiStrings } from "./uiStrings";
 import { openHttpUrlExternally } from "./utils/openExternalLinks";
 
 let aboutWindow: BrowserWindow | null = null;
@@ -31,6 +32,7 @@ export function showAboutWindow(): void {
   }
 
   const isDark = nativeTheme.shouldUseDarkColors;
+  const strings = uiStrings();
   const bg = isDark ? "#2c2c2e" : "#ececec";
   const fg = isDark ? "#ffffff" : "#000000";
   const fgSub = isDark ? "#98989e" : "#6c6c70";
@@ -78,8 +80,8 @@ export function showAboutWindow(): void {
 <body>
   ${iconSrc ? `<img src="${iconSrc}" alt="">` : ""}
   <h1>Lore Desktop</h1>
-  <p class="sub">Version ${version}</p>
-  <a href="${config.urls.privacyPolicy}">Privacy Policy</a>
+  <p class="sub">${strings.aboutWindow.version(version)}</p>
+  <a href="${config.urls.privacyPolicy}">${strings.aboutWindow.privacyPolicy}</a>
   <p class="sub">Copyright &copy; ${new Date().getFullYear()} epicgames.com</p>
 </body>
 </html>`;
@@ -91,7 +93,7 @@ export function showAboutWindow(): void {
     minimizable: false,
     maximizable: false,
     fullscreenable: false,
-    title: "About Lore Desktop",
+    title: strings.aboutWindow.title,
     titleBarStyle: "hiddenInset",
     backgroundColor: bg,
     webPreferences: {

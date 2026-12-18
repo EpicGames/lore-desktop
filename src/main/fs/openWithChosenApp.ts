@@ -7,6 +7,8 @@ import { promisify } from "util";
 
 import { dialog, type BrowserWindow } from "electron";
 
+import { uiStrings } from "../uiStrings";
+
 const execFileAsync = promisify(execFile);
 
 // Full paths so a planted rundll32.exe or open earlier on PATH is never run.
@@ -43,12 +45,13 @@ export async function openWithChosenApp(
   }
 
   if (process.platform === "darwin") {
+    const strings = uiStrings().openWith;
     const options: Electron.OpenDialogOptions = {
-      title: "Open With",
-      buttonLabel: "Open",
+      title: strings.title,
+      buttonLabel: strings.button,
       defaultPath: "/Applications",
       properties: ["openFile"],
-      filters: [{ name: "Applications", extensions: ["app"] }],
+      filters: [{ name: strings.applications, extensions: ["app"] }],
     };
     const result = window
       ? await dialog.showOpenDialog(window, options)
