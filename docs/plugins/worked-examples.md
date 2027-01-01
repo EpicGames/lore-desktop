@@ -280,7 +280,9 @@ When the plugin needs revisions for a specific branch (a point-in-time read, not
 const revisions = await deps.data.get("repository.revisions", { branchId });
 ```
 
-The `{ branchId }` parameter scopes the read to a single branch's revision set. Without it, `data.get("repository.revisions")` would return the full revision dataset.
+The SDK requires `{ branchId }` for each read. The result contains the revisions currently in the renderer store for that branch. An empty array on the first read can mean the history has yet to load.
+
+To receive updates, use `deps.data.on("repository.revisions", { branchId }, callback)`. Dispose of the subscription when switching branches.
 
 ## Keep-alive pages
 
