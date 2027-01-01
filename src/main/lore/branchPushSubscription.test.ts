@@ -1,4 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
+// SPDX-FileCopyrightText: 2027 TheAngryPit
 // SPDX-License-Identifier: MIT
 
 import { LoreEventTag } from "@lore-vcs/sdk/types/enums";
@@ -611,6 +612,32 @@ describe("createBranchPushSubscription", () => {
   });
 
   describe("closeWithin", () => {
+    it("waits for a late Windows notification callback before quit", async () => {
+      vi.resetModules();
+      const platform = process.platform;
+      try {
+        Object.defineProperty(process, "platform", { value: "win32" });
+        const { QUIT_CLOSE_CAP_MS: budget } =
+          await import("./branchPushSubscription");
+        const { subscription, streams } = setup(async () => {});
+        subscription.open("/repo");
+        await vi.advanceTimersByTimeAsync(0);
+
+        const closed = vi.fn();
+        const drain = subscription.closeWithin(budget).then(closed);
+        await vi.advanceTimersByTimeAsync(9_000);
+        expect(closed).not.toHaveBeenCalled();
+
+        streams[0].end();
+        await drain;
+        expect(closed).toHaveBeenCalledWith(true);
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        Object.defineProperty(process, "platform", { value: platform });
+        vi.resetModules();
+      }
+    });
+
     it("lets quit proceed at the cap when unsubscribe hangs", async () => {
       const { subscription, unsubscribe } = setup(
         () => new Promise<void>(() => {})
