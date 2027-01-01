@@ -1,7 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
+// SPDX-FileCopyrightText: 2027 TheAngryPit
 // SPDX-License-Identifier: MIT
 
 import { LoreEventTag } from "@lore-vcs/sdk/types/enums";
+
+import { SHUTDOWN_CAP_MS } from "../shutdown";
 
 import type { LoreEvent } from "@lore-vcs/sdk/types/events";
 import type { BranchPush, BranchPushBatch } from "@shared/branchPushes";
@@ -9,7 +12,8 @@ import type { BranchPush, BranchPushBatch } from "@shared/branchPushes";
 export const BRANCH_PUSH_COALESCE_MS = 3_000;
 export const MAX_PENDING_BRANCH_PUSHES = 100;
 export const RESUBSCRIBE_DELAYS_MS = [5_000, 30_000, 120_000, 300_000];
-export const QUIT_CLOSE_CAP_MS = 1_000;
+export const QUIT_CLOSE_CAP_MS =
+  process.platform === "win32" ? SHUTDOWN_CAP_MS : 1_000;
 export const IDLE_RESUBSCRIBE_MS = 120_000;
 export const UNSUBSCRIBE_TIMEOUT_MS = 10_000;
 export const IDLE_RECONCILE_MIN_MS = 900_000;
