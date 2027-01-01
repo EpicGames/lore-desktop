@@ -1,4 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
+// SPDX-FileCopyrightText: 2027 TheAngryPit
 // SPDX-License-Identifier: MIT
 
 // Unit tests for the renderer-side repository domain
@@ -31,6 +32,7 @@ import usersReducer, { loreUserInfoEntry } from "../../state/slices/usersSlice";
 import {
   __resetReadScopesForTests,
   closeReadScope,
+  registerCancellableRead,
 } from "../../utils/loreReadCancellation";
 import { resetUserInfoBatcher } from "../../utils/userInfoBatcher";
 
@@ -1608,9 +1610,31 @@ describe("repository domain — ensure hooks", () => {
         branch: otherBranchId,
         branchKey: otherBranchId,
         onlyBranch: true,
-        surface: "branchExplorer",
       })
     );
+  });
+
+  it("admits a plugin revision read while Branch Explorer is closed", () => {
+    const store = makeStore();
+    seedRepository(store);
+    dispatchBranchEntry(store, "b1", "main", LoreBranchLocation.LOCAL);
+    closeReadScope("branchExplorer");
+
+    const entry = repository.data["repository.revisions"];
+    (entry as { ensure: (host: unknown, args?: unknown) => void }).ensure(
+      makeHost(store),
+      { branchId: "b1" }
+    );
+
+    expect(revisionHistorySpy).toHaveBeenCalledTimes(1);
+    const [{ surface }] = revisionHistorySpy.mock.calls[0];
+    const release = registerCancellableRead("revisionHistory", {
+      repositoryPath: REPO_PATH,
+      surface,
+      abort: vi.fn(),
+    });
+    release?.();
+    expect(release).not.toBeNull();
   });
 
   it("revisions ensure dispatches nothing when branchId is empty", () => {
