@@ -1,4 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
+// SPDX-FileCopyrightText: 2027 TheAngryPit
 // SPDX-License-Identifier: MIT
 
 import { LoreEventTag } from "@lore-vcs/sdk/types/enums";
@@ -25,41 +26,46 @@ export interface BranchInfoLookupArgs {
   branch: string;
 }
 
+export function readBranchInfo(
+  path: string,
+  branch: string,
+  { offline, force }: { offline: boolean; force?: boolean }
+): Promise<LoreBranchInfoEventData | null> {
+  return enqueueLoreCall(
+    `branchInfo:${path}:${branch}`,
+    async () => {
+      let info: LoreBranchInfoEventData | null = null;
+      await awaitLoreInvoke<LoreBranchInfoArgs>({
+        // The caller reads the slice on resolve, and the invoke reply can
+        // beat the streamed event.
+        resolveOnComplete: true,
+        onEvent: (event: LoreEvent) => {
+          if (event.tag === LoreEventTag.BRANCH_INFO) info = event.data;
+        },
+        args: {
+          commandId: ulid(),
+          loreLibCall: "branchInfo",
+          loreGlobalArgs: offline ? { offline: true } : undefined,
+          loreLibArgs: { branch },
+          repositoryPath: path,
+        },
+      });
+      return info;
+    },
+    { force, scope: path, priority: "background" }
+  );
+}
+
 export const loreBranchInfoLookup = createAsyncThunk<
   LoreBranchInfoEventData | null,
   BranchInfoLookupArgs,
   { state: RootState }
 >(
   "lore/branchInfoLookup",
-  async ({ path, branch }, { getState }) => {
-    let info: LoreBranchInfoEventData | null = null;
-    // Offline for local-only repos: resolving the remote would hang on a server
-    // that does not exist.
-    const isLocalOnly = repositoryIsLocalOnlySelector(getState(), path);
-
-    await enqueueLoreCall(
-      `branchInfo:${path}:${branch}`,
-      () =>
-        awaitLoreInvoke<LoreBranchInfoArgs>({
-          // The caller reads the slice on resolve, and the invoke reply can
-          // beat the streamed event.
-          resolveOnComplete: true,
-          onEvent: (event: LoreEvent) => {
-            if (event.tag === LoreEventTag.BRANCH_INFO) info = event.data;
-          },
-          args: {
-            commandId: ulid(),
-            loreLibCall: "branchInfo",
-            loreGlobalArgs: isLocalOnly ? { offline: true } : undefined,
-            loreLibArgs: { branch },
-            repositoryPath: path,
-          },
-        }),
-      { scope: path, priority: "background" }
-    );
-
-    return info;
-  },
+  ({ path, branch }, { getState }) =>
+    readBranchInfo(path, branch, {
+      offline: repositoryIsLocalOnlySelector(getState(), path),
+    }),
   {
     // A miss is remembered as null; a failed lookup is retried only after
     // LOOKUP_RETRY_MS so an unreachable branch is not retried on every load.

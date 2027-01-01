@@ -1,15 +1,18 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
+// SPDX-FileCopyrightText: 2027 TheAngryPit
 // SPDX-License-Identifier: MIT
 
 import { type Middleware, type MiddlewareAPI } from "@reduxjs/toolkit";
 import { isWouldBlockError } from "@renderer/utils/wouldBlockError";
 
 import { dispatchBranchListRefresh } from "./branchListRefreshRules";
+import { readBranchInfo } from "../actions/loreBranchInfoLookup";
 import {
   DEFAULT_REVISIONS_LIST,
   MAX_GAP_FILL_REVISIONS,
   loreRevisionHistory,
 } from "../actions/loreRevisionHistory";
+import { isRemoteBranchListingEnabledSelector } from "../selectors/branchFilterSelector";
 import {
   lastLoadedRepositoryBranchIdSelector,
   lastLoadedRepositorySelector,
@@ -91,6 +94,7 @@ export function createBranchPushHandler(
     ReturnType<typeof setTimeout>
   > = Object.create(null);
   let disposed = false;
+  let pendingTip: { branch: string } | undefined;
   let lastReconcileAt: number | undefined;
   let reconcileTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -98,6 +102,7 @@ export function createBranchPushHandler(
     const loaded = lastLoadedRepositorySelector(storeApi.getState());
     return (
       loaded?.id === repository.id &&
+      !loaded.isLocalOnly &&
       loaded.repositoryPath === repository.repositoryPath
     );
   };
@@ -192,9 +197,36 @@ export function createBranchPushHandler(
     });
   };
 
+  const reconcileTip = async (repository: Repository, branch: string) => {
+    const request = { branch };
+    pendingTip = request;
+    const info = await readBranchInfo(repository.repositoryPath, branch, {
+      offline: false,
+      force: true,
+    }).catch(() => null);
+    if (pendingTip !== request) return;
+    pendingTip = undefined;
+    if (disposed || !isLoaded(repository)) return;
+    const state = storeApi.getState();
+    if (revisionsHistorySelectedBranchIdSelector(state) !== branch) return;
+    const revision = info?.latestRemote;
+    if (info?.id !== branch || !revision || /^0+$/.test(revision)) {
+      lastReconcileAt = undefined;
+      return;
+    }
+    enqueueHistoryRead(repository, { branch, revision, revisionNumber: 0 });
+  };
+
   const reconcile = (repository: Repository): void => {
     if (disposed || !isLoaded(repository)) return;
+    pendingTip = undefined;
     lastReconcileAt = Date.now();
+    const state = storeApi.getState();
+    if (!isRemoteBranchListingEnabledSelector(state)) {
+      const branch = revisionsHistorySelectedBranchIdSelector(state);
+      if (branch) void reconcileTip(repository, branch);
+      return;
+    }
     void dispatchBranchListRefresh(
       storeApi.dispatch,
       repository,
@@ -248,6 +280,7 @@ export function createBranchPushHandler(
 
     const shown = shownBranchIds(storeApi.getState(), repository.id);
     for (const push of pushes) {
+      if (pendingTip?.branch === push.branch) pendingTip = undefined;
       if (!shown[push.branch]) continue;
       enqueueHistoryRead(repository, push);
     }

@@ -1,4 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
+// SPDX-FileCopyrightText: 2027 TheAngryPit
 // SPDX-License-Identifier: MIT
 
 import { LoreEventTag } from "@lore-vcs/sdk/types/enums";
@@ -90,7 +91,10 @@ const reducer = combineReducers({
   revisions: revisionsReducer,
 });
 
-function createTestStore(extraLocalBranches: string[] = []) {
+function createTestStore(
+  extraLocalBranches: string[] = [],
+  localFilter = false
+) {
   const base = reducer(undefined, { type: "init" });
   const key = getRepositoryEntryKey(repository);
   const store = configureStore({
@@ -99,12 +103,14 @@ function createTestStore(extraLocalBranches: string[] = []) {
       ...base,
       global: {
         ...base.global,
-        branchFilter: {
-          local: true,
-          remote: true,
-          archived: false,
-          remoteScope: "all",
-        },
+        branchFilter: localFilter
+          ? base.global.branchFilter
+          : {
+              local: true,
+              remote: true,
+              archived: false,
+              remoteScope: "all",
+            },
       },
       repositories: {
         ...base.repositories,
@@ -122,10 +128,12 @@ function createTestStore(extraLocalBranches: string[] = []) {
                 extraLocalBranches.map((id) => [id, branchEntry(id, `${id}-1`)])
               ),
             },
-            remote: {
-              "main-id": branchEntry("main-id", "m10"),
-              "other-id": branchEntry("other-id", "o1"),
-            },
+            remote: localFilter
+              ? {}
+              : {
+                  "main-id": branchEntry("main-id", "m10"),
+                  "other-id": branchEntry("other-id", "o1"),
+                },
             isListingBranches: false,
           },
         },
@@ -418,6 +426,101 @@ describe("branchPushMiddleware", () => {
     ).toEqual(["revisionHistory"]);
     expect(actions).toContain(remoteBranchTipsPushed.type);
     handler.dispose();
+  });
+
+  describe("reconnect with the default branch filter", () => {
+    const gap = { ...batch(), overflowed: true };
+    const tip =
+      (latestRemote: string) =>
+      async (options: AwaitLoreInvokeOptions<unknown>) => {
+        options.onEvent?.({
+          tag: LoreEventTag.BRANCH_INFO,
+          data: { id: "main-id", latest: "m10", latestRemote },
+        } as LoreEvent);
+        return { status: 0 };
+      };
+
+    it("recovers a missed revision without a later push or a remote listing", async () => {
+      const { store, storeApi } = createTestStore([], true);
+      const handler = createBranchPushHandler(storeApi);
+      awaitLoreInvokeMock.mockImplementationOnce(tip("m11"));
+      streamHistory(store, [
+        ["m11", 11],
+        ["m10", 10],
+      ]);
+      handler.handle(gap);
+      await flush();
+
+      const calls = awaitLoreInvokeMock.mock.calls.map(([o]) => o.args);
+      expect(calls.map((args) => args.loreLibCall)).toEqual([
+        "branchInfo",
+        "revisionHistory",
+      ]);
+      expect(calls[0].loreLibArgs.branch).toBe("main-id");
+      expect(calls[1].loreLibArgs.revision).toBe("m11");
+      expect(
+        getBranchRevisions(store.getState().revisions.list["repo-1"], "main-id")
+          ?.m11
+      ).toBeDefined();
+      expect(store.getState().global.branchFilter.remote).toBe(false);
+      expect(store.getState().branches.list["repo-1"].remote).toEqual({});
+      handler.dispose();
+    });
+
+    it("allows the next reconnect to recover after a failed lookup", async () => {
+      const { store, storeApi } = createTestStore([], true);
+      const handler = createBranchPushHandler(storeApi);
+      awaitLoreInvokeMock.mockRejectedValueOnce(new Error("offline"));
+      awaitLoreInvokeMock.mockImplementationOnce(tip("m11"));
+      streamHistory(store, [["m11", 11]]);
+      handler.handle(gap);
+      await flush();
+      handler.handle(gap);
+      await flush();
+      expect(
+        getBranchRevisions(store.getState().revisions.list["repo-1"], "main-id")
+          ?.m11
+      ).toBeDefined();
+      handler.dispose();
+    });
+
+    it("ignores an old lookup after a live push on the same branch", async () => {
+      const { store, storeApi } = createTestStore([], true);
+      const handler = createBranchPushHandler(storeApi);
+      let finish!: () => void;
+      awaitLoreInvokeMock.mockImplementationOnce(
+        (options: AwaitLoreInvokeOptions<unknown>) =>
+          new Promise((resolve) => {
+            finish = () => resolve(tip("m11")(options));
+          })
+      );
+      streamHistory(store, [["m12", 12]]);
+      handler.handle(gap);
+      await flush();
+      handler.handle(batch(["main-id", "m12", 12]));
+      finish();
+      await flush();
+      const anchors = awaitLoreInvokeMock.mock.calls
+        .filter(([o]) => o.args.loreLibCall === "revisionHistory")
+        .map(([o]) => o.args.loreLibArgs.revision);
+      expect(anchors).toEqual(["m12"]);
+      handler.dispose();
+    });
+
+    it.each(["m10", "0".repeat(64)])(
+      "does not fetch history for tip %s",
+      async (hash) => {
+        const { storeApi } = createTestStore([], true);
+        const handler = createBranchPushHandler(storeApi);
+        awaitLoreInvokeMock.mockImplementation(tip(hash));
+        handler.handle(gap);
+        await flush();
+        expect(
+          awaitLoreInvokeMock.mock.calls.map(([o]) => o.args.loreLibCall)
+        ).toEqual(["branchInfo"]);
+        handler.dispose();
+      }
+    );
   });
 
   it("answers overflow with one forced remote relist, at most once per window", async () => {
