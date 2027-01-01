@@ -1,4 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
+// SPDX-FileCopyrightText: 2027 TheAngryPit
 // SPDX-License-Identifier: MIT
 
 import {
@@ -116,7 +117,10 @@ describe("detectLocalOnlyFromConfig", () => {
 
     expect(await detectLocalOnlyFromConfig(REPO_PATH)).toBe(false);
     expect(awaitLoreInvokeMock).toHaveBeenCalledWith(
-      expect.objectContaining({ resolveOnComplete: true })
+      expect.objectContaining({
+        resolveOnComplete: true,
+        args: expect.objectContaining({ loreGlobalArgs: { offline: true } }),
+      })
     );
   });
 

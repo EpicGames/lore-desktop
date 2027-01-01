@@ -1,4 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
+// SPDX-FileCopyrightText: 2027 TheAngryPit
 // SPDX-License-Identifier: MIT
 
 import fs from "node:fs";
@@ -51,6 +52,10 @@ describe("readRepositoryVfsType", () => {
 
     expect(await readRepositoryVfsType("/repos/game")).toBe(
       LoreRepositoryInstanceVfs.SWFS
+    );
+    expect(repositoryInstanceList).toHaveBeenCalledWith(
+      expect.objectContaining({ repositoryPath: "/repos/game", offline: true }),
+      {}
     );
   });
 
