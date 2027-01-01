@@ -1,4 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
+// SPDX-FileCopyrightText: 2027 TheAngryPit
 // SPDX-License-Identifier: MIT
 
 import { LoreBranchLocation, LoreEventTag } from "@lore-vcs/sdk/types/enums";
@@ -9,12 +10,10 @@ import {
 import { branchListGlobalArgs } from "@renderer/utils/branchListScope";
 import { hashRepositoryPath } from "@renderer/utils/hashRepositoryPath";
 import { revisionGraphBranchToListEntry } from "@renderer/utils/revisionGraphBranchToListEntry";
+import { isLocalOnlyRemoteUrl } from "@shared/remoteServer";
 import { ulid } from "ulid";
 
-import {
-  isLocalOnlyRemoteUrl,
-  readRepositoryConfig,
-} from "./loreLoadRepository";
+import { readRepositoryConfig } from "./loreLoadRepository";
 import {
   loreBranchListBegin,
   loreBranchListEnd,

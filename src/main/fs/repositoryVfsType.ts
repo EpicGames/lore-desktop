@@ -1,4 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
+// SPDX-FileCopyrightText: 2027 TheAngryPit
 // SPDX-License-Identifier: MIT
 
 import { realpath } from "node:fs/promises";
@@ -87,7 +88,10 @@ async function listInstances(
   runningLists += 1;
   try {
     for await (const event of lore
-      .repositoryInstanceList({ repositoryPath: repositoryRoot }, {})
+      .repositoryInstanceList(
+        { repositoryPath: repositoryRoot, offline: true },
+        {}
+      )
       .asyncIter()) {
       if (event.tag === LoreEventTag.REPOSITORY_INSTANCE) {
         instances.push({ path: event.data.path, vfsType: event.data.vfsType });

@@ -19,6 +19,7 @@ export const UNSUBSCRIBE_TIMEOUT_MS = 10_000;
 export const IDLE_RECONCILE_MIN_MS = 900_000;
 
 export interface BranchPushSubscriptionDeps {
+  isLocalOnly?(repositoryPath: string): Promise<boolean>;
   subscribe(repositoryPath: string): AsyncIterable<LoreEvent>;
   unsubscribe(repositoryPath: string): Promise<void>;
   send(batch: BranchPushBatch): void;
@@ -36,6 +37,7 @@ export interface BranchPushSubscription {
 interface Session {
   repositoryPath: string;
   closed: boolean;
+  started: boolean;
   failures: number;
   pending: Record<string, BranchPush>;
   pendingCount: number;
@@ -168,8 +170,13 @@ export function createBranchPushSubscription(
 
   const run = async (current: Session): Promise<void> => {
     callStarted();
-    armIdleTimer(current);
     try {
+      if (!current.started && deps.isLocalOnly) {
+        const local = await deps.isLocalOnly(current.repositoryPath);
+        if (current.closed || local) return;
+      }
+      current.started = true;
+      armIdleTimer(current);
       for await (const event of deps.subscribe(current.repositoryPath)) {
         if (current.closed) break;
         armIdleTimer(current);
@@ -216,6 +223,7 @@ export function createBranchPushSubscription(
 
   const closeSession = async (current: Session): Promise<void> => {
     current.closed = true;
+    if (!current.started) return;
     if (current.flushTimer !== undefined) cancel(current.flushTimer);
     if (current.retryTimer !== undefined) cancel(current.retryTimer);
     stopIdleTimer(current);
@@ -322,6 +330,7 @@ export function createBranchPushSubscription(
     const current: Session = {
       repositoryPath,
       closed: false,
+      started: false,
       failures: 0,
       pending: Object.create(null),
       pendingCount: 0,
