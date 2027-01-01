@@ -1,7 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
+// SPDX-FileCopyrightText: 2027 TheAngryPit
 // SPDX-License-Identifier: MIT
 
 import { LoreEventTag } from "@lore-vcs/sdk/types/enums";
+
+import { SHUTDOWN_CAP_MS } from "../shutdown";
 
 import type { LoreEvent } from "@lore-vcs/sdk/types/events";
 import type { BranchPush, BranchPushBatch } from "@shared/branchPushes";
@@ -9,12 +12,14 @@ import type { BranchPush, BranchPushBatch } from "@shared/branchPushes";
 export const BRANCH_PUSH_COALESCE_MS = 3_000;
 export const MAX_PENDING_BRANCH_PUSHES = 100;
 export const RESUBSCRIBE_DELAYS_MS = [5_000, 30_000, 120_000, 300_000];
-export const QUIT_CLOSE_CAP_MS = 1_000;
+export const QUIT_CLOSE_CAP_MS =
+  process.platform === "win32" ? SHUTDOWN_CAP_MS : 1_000;
 export const IDLE_RESUBSCRIBE_MS = 120_000;
 export const UNSUBSCRIBE_TIMEOUT_MS = 10_000;
 export const IDLE_RECONCILE_MIN_MS = 900_000;
 
 export interface BranchPushSubscriptionDeps {
+  isLocalOnly?(repositoryPath: string): Promise<boolean>;
   subscribe(repositoryPath: string): AsyncIterable<LoreEvent>;
   unsubscribe(repositoryPath: string): Promise<void>;
   send(batch: BranchPushBatch): void;
@@ -32,6 +37,7 @@ export interface BranchPushSubscription {
 interface Session {
   repositoryPath: string;
   closed: boolean;
+  started: boolean;
   failures: number;
   pending: Record<string, BranchPush>;
   pendingCount: number;
@@ -164,8 +170,13 @@ export function createBranchPushSubscription(
 
   const run = async (current: Session): Promise<void> => {
     callStarted();
-    armIdleTimer(current);
     try {
+      if (!current.started && deps.isLocalOnly) {
+        const local = await deps.isLocalOnly(current.repositoryPath);
+        if (current.closed || local) return;
+      }
+      current.started = true;
+      armIdleTimer(current);
       for await (const event of deps.subscribe(current.repositoryPath)) {
         if (current.closed) break;
         armIdleTimer(current);
@@ -212,6 +223,7 @@ export function createBranchPushSubscription(
 
   const closeSession = async (current: Session): Promise<void> => {
     current.closed = true;
+    if (!current.started) return;
     if (current.flushTimer !== undefined) cancel(current.flushTimer);
     if (current.retryTimer !== undefined) cancel(current.retryTimer);
     stopIdleTimer(current);
@@ -318,6 +330,7 @@ export function createBranchPushSubscription(
     const current: Session = {
       repositoryPath,
       closed: false,
+      started: false,
       failures: 0,
       pending: Object.create(null),
       pendingCount: 0,

@@ -1,4 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
+// SPDX-FileCopyrightText: 2027 TheAngryPit
 // SPDX-License-Identifier: MIT
 
 // Bump libuv's async worker pool from its 4-thread default so koffi's async
@@ -1161,26 +1162,23 @@ setupShutDown(app, async () => {
   // Before shutdownDbIPC: a consent save still accepted would hit a closed
   // database. After the plugins, whose records go to the journal, not the DB.
   observabilityHooks?.beforeDatabaseClose();
-  const [branchPushesDrained, handleClosesDrained, vfsTypeReadsIdle] =
-    await Promise.all([
-      branchPushes.closeWithin(QUIT_CLOSE_CAP_MS),
-      drainHandleClosesWithin(QUIT_CLOSE_CAP_MS),
-      closeVfsTypeReadsWithin(QUIT_CLOSE_CAP_MS),
-    ]);
-  const branchPushesIdle = branchPushesDrained && handleClosesDrained;
-  await Promise.all([
-    callAsync(shutdownFsIPC),
-    callAsync(shutdownDescriptionImageIPC),
-    callAsync(shutdownDbIPC),
-    // Cancel+kill any in-flight scan/clone worker so no SDK child process leaks.
-    callAsync(shutdownLoreWorker),
-    callAsync(() =>
-      shutdownLoreIPC({
-        callsStillRunning: !branchPushesIdle || !vfsTypeReadsIdle,
-      })
-    ),
-    callAsync(shutdownAutoUpdaterIPC),
+  const nativeCalls = Promise.all([
+    branchPushes.closeWithin(QUIT_CLOSE_CAP_MS),
+    drainHandleClosesWithin(QUIT_CLOSE_CAP_MS),
+    closeVfsTypeReadsWithin(QUIT_CLOSE_CAP_MS),
   ]);
+  try {
+    await Promise.all([
+      callAsync(shutdownFsIPC),
+      callAsync(shutdownDescriptionImageIPC),
+      callAsync(shutdownDbIPC),
+      callAsync(shutdownLoreWorker),
+      callAsync(shutdownAutoUpdaterIPC),
+    ]);
+  } finally {
+    const drained = await nativeCalls;
+    shutdownLoreIPC({ callsStillRunning: drained.includes(false) });
+  }
   // After the workers stop, so their last records reach the journal.
   await observabilityHooks?.afterWorkersStopped(1500);
 });

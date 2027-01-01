@@ -1,4 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
+// SPDX-FileCopyrightText: 2027 TheAngryPit
 // SPDX-License-Identifier: MIT
 
 import { LoreEventTag } from "@lore-vcs/sdk/types/enums";
@@ -41,13 +42,13 @@ import {
 } from "@renderer/utils/repositoryWrites";
 import { getStatusFilesSummary } from "@renderer/utils/statusFilesSummary";
 import { isGrpcTransportLog } from "@shared/loreLogRelevance";
+import { isLocalOnlyRemoteUrl, isNoRemoteError } from "@shared/remoteServer";
 import { ulid } from "ulid";
 
 import {
   createNotAuthenticatedError,
   interpretAuthEvents,
   isAuthlessError,
-  isNoRemoteError,
   needsReauth,
 } from "./authResult";
 import { clearAuthIdentity } from "./clearAuthIdentity";
@@ -82,19 +83,6 @@ import type {
   IpcStepChannel,
   OperationTrigger,
 } from "@shared/observabilityOperations";
-
-// The placeholder remotes the offline create flow writes (loreRepositoryCreate.ts).
-// Lore stores remote_url host-only, so the repo-name path is not persisted.
-// urcs:// is the legacy scheme used before revision 1135 (ref 21037), which
-// switched the placeholder to lores:// and deliberately left existing repos
-// unmigrated — so both spellings must still count as local-only.
-const LOCAL_ONLY_REMOTE_URLS = ["lores://localhost", "urcs://localhost"];
-
-export function isLocalOnlyRemoteUrl(remoteUrl: string): boolean {
-  return LOCAL_ONLY_REMOTE_URLS.includes(
-    remoteUrl.trim().toLowerCase().replace(/\/+$/, "")
-  );
-}
 
 // Returns the ref for the thunk arg. An activating open becomes the active one,
 // which the file tree marks first-visible; a non-activating load (import,
@@ -146,6 +134,7 @@ export async function readRepositoryConfig(
     args: {
       commandId: ulid(),
       loreLibCall: "repositoryConfigGet",
+      loreGlobalArgs: { offline: true },
       repositoryPath,
       loreLibArgs: { key },
     },
