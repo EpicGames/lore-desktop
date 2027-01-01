@@ -1,4 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
+// SPDX-FileCopyrightText: 2027 TheAngryPit
 // SPDX-License-Identifier: MIT
 
 import { LoreBranchLocation, LoreEventTag } from "@lore-vcs/sdk/types/enums";
@@ -684,7 +685,6 @@ export const repository = defineRendererDomain({
             branch: args.branchId,
             branchKey: args.branchId,
             onlyBranch: true,
-            surface: "branchExplorer",
             ...(read && { operation: toOperationRef(read.operation) }),
           })
         );
